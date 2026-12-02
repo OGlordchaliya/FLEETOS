@@ -1,0 +1,28 @@
+{
+  "name": "fleetos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FleetOS — Commercial Multi-Tenant Fleet Management SaaS Platform",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace @fleetos/api run dev",
+    "dev:web": "npm --workspace @fleetos/web run dev",
+    "dev:mobile": "npm --workspace @fleetos/mobile run start",
+    "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,js,json,md}\" \"packages/**/*.{ts,tsx,js,json,md}\" \"*.md\""
+  },
+  "devDependencies": {
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3"
+  }
+}

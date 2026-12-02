@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "FleetOS",
+    "slug": "fleetos-mobile",
+    "version": "0.1.0",
+    "scheme": "fleetos",
+    "orientation": "portrait",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.fleetos.app"
+    },
+    "android": {
+      "package": "com.fleetos.app"
+    },
+    "plugins": ["expo-router", "expo-secure-store"]
+  }
+}
