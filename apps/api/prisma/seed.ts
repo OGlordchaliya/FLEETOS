@@ -1,4 +1,4 @@
-import { PrismaClient, RoleCode } from '@prisma/client';
+import { GpsIntegrationMode, PrismaClient, RoleCode } from '@prisma/client';
 import { PermissionCode, ROLE_PERMISSIONS, Role } from '@fleetos/shared-types';
 
 const ROLE_METADATA: Record<Role, { name: string; description: string }> = {
@@ -100,10 +100,41 @@ export async function seedRbacCatalog(prisma: PrismaClient): Promise<void> {
   }
 }
 
+async function seedGpsProviders(prisma: PrismaClient): Promise<void> {
+  const providers: Array<{
+    code: string;
+    name: string;
+    integrationMode: GpsIntegrationMode;
+    requiresApproval: boolean;
+  }> = [
+    {
+      code: 'SIMULATOR',
+      name: 'FleetOS Development GPS Simulator',
+      integrationMode: GpsIntegrationMode.SIMULATOR,
+      requiresApproval: false,
+    },
+    {
+      code: 'GENERIC_WEBHOOK',
+      name: 'Authorized Third-Party Telematics Webhook (HMAC-SHA256)',
+      integrationMode: GpsIntegrationMode.GENERIC_WEBHOOK,
+      requiresApproval: false,
+    },
+  ];
+
+  for (const p of providers) {
+    await prisma.gpsProvider.upsert({
+      where: { code: p.code },
+      update: { name: p.name, integrationMode: p.integrationMode },
+      create: p,
+    });
+  }
+}
+
 async function main(): Promise<void> {
   const prisma = new PrismaClient();
   try {
     await seedRbacCatalog(prisma);
+    await seedGpsProviders(prisma);
   } finally {
     await prisma.$disconnect();
   }

@@ -10,6 +10,8 @@ import { DocumentsModule } from './documents/documents.module';
 import { DriversModule } from './drivers/drivers.module';
 import { EntitlementsModule } from './entitlements/entitlements.module';
 import { FuelModule } from './fuel/fuel.module';
+import { GeofencesModule } from './geofences/geofences.module';
+import { GpsModule } from './gps/gps.module';
 import { HealthModule } from './health/health.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
 import { OrganizationsModule } from './organizations/organizations.module';
@@ -48,6 +50,8 @@ import { VehiclesModule } from './vehicles/vehicles.module';
     MaintenanceModule,
     DocumentsModule,
     AlertsModule,
+    GeofencesModule,
+    GpsModule,
   ],
   providers: [
     {

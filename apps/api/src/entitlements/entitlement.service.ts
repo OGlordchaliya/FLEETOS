@@ -148,4 +148,20 @@ export class EntitlementService {
       );
     }
   }
+
+  async assertGpsDeviceQuota(organizationId: string, tx?: Prisma.TransactionClient): Promise<void> {
+    const client = tx ?? this.prisma;
+    const [subscription, currentCount] = await Promise.all([
+      client.subscription.findUnique({ where: { organizationId } }),
+      client.gpsDevice.count({ where: { organizationId } }),
+    ]);
+
+    const maxDevices =
+      subscription?.maxGpsDevices ?? PLAN_LIMITS_TABLE[PlanTier.FREE_TRIAL].maxGpsDevices;
+    if (currentCount >= maxDevices) {
+      throw new ForbiddenException(
+        `Subscription GPS device limit reached (${currentCount}/${maxDevices}). Upgrade your plan to register more devices.`,
+      );
+    }
+  }
 }

@@ -147,6 +147,52 @@ enum NotificationChannel {
   PUSH
 }
 
+enum GpsIntegrationMode {
+  SIMULATOR
+  GENERIC_WEBHOOK
+  OEM_TELEMATICS
+  THIRD_PARTY_HARDWARE
+}
+
+enum HardwareOwnershipMode {
+  CUSTOMER_OWNED
+  FLEETOS_MANAGED
+  HYBRID
+}
+
+enum TelemetryDataSource {
+  SIMULATOR
+  OEM_API
+  THIRD_PARTY_HARDWARE
+  WEBHOOK
+}
+
+enum DeviceConnectionStatus {
+  ONLINE
+  STALE
+  OFFLINE
+  UNCONFIGURED
+}
+
+enum GeofenceZoneType {
+  DEPOT
+  CUSTOMER
+  RESTRICTED
+  TRANSIT
+  OTHER
+}
+
+enum GeofenceShapeType {
+  CIRCLE
+  POLYGON
+}
+
+enum GeofenceEventType {
+  ENTER
+  EXIT
+  UNEXPECTED_ACTIVITY
+}
+
 model User {
   id                   String                   @id @default(uuid()) @db.Uuid
   email                String                   @unique @db.VarChar(320)
@@ -207,6 +253,13 @@ model Organization {
   documents            Document[]
   alerts               Alert[]
   notifications        Notification[]
+  integrationConfigs   IntegrationConfig[]
+  gpsDevices           GpsDevice[]
+  vehicleLocations     VehicleLocation[]
+  telemetryEvents      TelemetryEvent[]
+  geofences            Geofence[]
+  geofenceVehicles     GeofenceVehicle[]
+  geofenceEvents       GeofenceEvent[]
 
   @@index([status])
   @@map("organizations")
@@ -407,6 +460,11 @@ model Vehicle {
   maintenanceSchedules MaintenanceSchedule[]
   maintenanceRecords   MaintenanceRecord[]
   alerts               Alert[]
+  gpsDevices           GpsDevice[]
+  location             VehicleLocation?
+  telemetryEvents      TelemetryEvent[]
+  geofenceVehicles     GeofenceVehicle[]
+  geofenceEvents       GeofenceEvent[]
 
   @@unique([organizationId, registrationNumber])
   @@index([organizationId, status])
@@ -666,4 +724,172 @@ model Notification {
 
   @@index([organizationId, userId, readAt])
   @@map("notifications")
+}
+
+model GpsProvider {
+  id              String             @id @default(uuid()) @db.Uuid
+  code            String             @unique @db.VarChar(60)
+  name            String             @db.VarChar(120)
+  integrationMode GpsIntegrationMode @map("integration_mode")
+  requiresApproval Boolean           @default(false) @map("requires_approval")
+  isActive        Boolean            @default(true) @map("is_active")
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  integrationConfigs IntegrationConfig[]
+
+  @@map("gps_providers")
+}
+
+model IntegrationConfig {
+  id                   String                @id @default(uuid()) @db.Uuid
+  organizationId       String                @map("organization_id") @db.Uuid
+  providerId           String                @map("provider_id") @db.Uuid
+  name                 String                @db.VarChar(120)
+  ownershipMode        HardwareOwnershipMode @default(CUSTOMER_OWNED) @map("ownership_mode")
+  credentialsEncrypted String                @map("credentials_encrypted") @db.Text
+  webhookSecretHash    String?               @map("webhook_secret_hash") @db.VarChar(128)
+  status               String                @default("ACTIVE") @db.VarChar(40)
+  lastSyncedAt         DateTime?             @map("last_synced_at") @db.Timestamptz(6)
+  createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider     GpsProvider  @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  devices      GpsDevice[]
+
+  @@index([organizationId, status])
+  @@map("integration_configs")
+}
+
+model GpsDevice {
+  id                  String                 @id @default(uuid()) @db.Uuid
+  organizationId      String                 @map("organization_id") @db.Uuid
+  integrationConfigId String                 @map("integration_config_id") @db.Uuid
+  vehicleId           String?                @map("vehicle_id") @db.Uuid
+  deviceIdentifier    String                 @map("device_identifier") @db.VarChar(120)
+  imeiOrSerial        String?                @map("imei_or_serial") @db.VarChar(80)
+  hardwareModel       String?                @map("hardware_model") @db.VarChar(120)
+  connectionStatus    DeviceConnectionStatus @default(UNCONFIGURED) @map("connection_status")
+  lastTelemetryAt     DateTime?              @map("last_telemetry_at") @db.Timestamptz(6)
+  isSimulated         Boolean                @default(false) @map("is_simulated")
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integrationConfig IntegrationConfig @relation(fields: [integrationConfigId], references: [id], onDelete: Cascade)
+  vehicle           Vehicle?          @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  vehicleLocations  VehicleLocation[]
+  telemetryEvents   TelemetryEvent[]
+
+  @@unique([organizationId, deviceIdentifier])
+  @@index([organizationId, vehicleId])
+  @@map("gps_devices")
+}
+
+model VehicleLocation {
+  id               String                 @id @default(uuid()) @db.Uuid
+  organizationId   String                 @map("organization_id") @db.Uuid
+  vehicleId        String                 @unique @map("vehicle_id") @db.Uuid
+  deviceId         String                 @map("device_id") @db.Uuid
+  latitude         Float
+  longitude        Float
+  speedKmh         Float                  @default(0) @map("speed_kmh")
+  heading          Float?
+  ignitionOn       Boolean?               @map("ignition_on")
+  odometerKm       Float?                 @map("odometer_km")
+  accuracyMeters   Float?                 @map("accuracy_meters")
+  dataSource       TelemetryDataSource    @map("data_source")
+  isSimulated      Boolean                @default(false) @map("is_simulated")
+  connectionStatus DeviceConnectionStatus @default(ONLINE) @map("connection_status")
+  recordedAt       DateTime               @map("recorded_at") @db.Timestamptz(6)
+  updatedAt        DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  device       GpsDevice    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, recordedAt(sort: Desc)])
+  @@map("vehicle_locations")
+}
+
+model TelemetryEvent {
+  id               String                 @id @default(uuid()) @db.Uuid
+  organizationId   String                 @map("organization_id") @db.Uuid
+  vehicleId        String                 @map("vehicle_id") @db.Uuid
+  deviceId         String                 @map("device_id") @db.Uuid
+  latitude         Float
+  longitude        Float
+  speedKmh         Float                  @default(0) @map("speed_kmh")
+  heading          Float?
+  ignitionOn       Boolean?               @map("ignition_on")
+  odometerKm       Float?                 @map("odometer_km")
+  accuracyMeters   Float?                 @map("accuracy_meters")
+  dataSource       TelemetryDataSource    @map("data_source")
+  isSimulated      Boolean                @default(false) @map("is_simulated")
+  connectionStatus DeviceConnectionStatus @default(ONLINE) @map("connection_status")
+  recordedAt       DateTime               @map("recorded_at") @db.Timestamptz(6)
+  receivedAt       DateTime               @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  device       GpsDevice    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, recordedAt])
+  @@index([organizationId, vehicleId, recordedAt(sort: Desc)])
+  @@map("telemetry_events")
+}
+
+model Geofence {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  name           String            @db.VarChar(120)
+  zoneType       GeofenceZoneType  @default(OTHER) @map("zone_type")
+  shapeType      GeofenceShapeType @map("shape_type")
+  centerLat      Float?            @map("center_lat")
+  centerLng      Float?            @map("center_lng")
+  radiusMeters   Float?            @map("radius_meters")
+  polygonJson    Json?             @map("polygon_json")
+  isEnabled      Boolean           @default(true) @map("is_enabled")
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicles     GeofenceVehicle[]
+  events       GeofenceEvent[]
+
+  @@index([organizationId, isEnabled])
+  @@map("geofences")
+}
+
+model GeofenceVehicle {
+  geofenceId     String   @map("geofence_id") @db.Uuid
+  vehicleId      String   @map("vehicle_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  lastInside     Boolean  @default(false) @map("last_inside")
+  assignedAt     DateTime @default(now()) @map("assigned_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  geofence     Geofence     @relation(fields: [geofenceId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  @@id([geofenceId, vehicleId])
+  @@index([organizationId, vehicleId])
+  @@map("geofence_vehicles")
+}
+
+model GeofenceEvent {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  geofenceId     String            @map("geofence_id") @db.Uuid
+  vehicleId      String            @map("vehicle_id") @db.Uuid
+  eventType      GeofenceEventType @map("event_type")
+  occurredAt     DateTime          @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  geofence     Geofence     @relation(fields: [geofenceId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, geofenceId, occurredAt(sort: Desc)])
+  @@index([organizationId, vehicleId, occurredAt(sort: Desc)])
+  @@map("geofence_events")
 }

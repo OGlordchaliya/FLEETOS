@@ -38,6 +38,12 @@
 | `GET`/`POST` | `/api/v1/maintenance/schedules`, `/records` | `maintenance:read` / `maintenance:write` | Implemented (cost tested) | `apps/api/src/maintenance/maintenance.controller.ts` |
 | `GET`/`POST`/`DELETE` | `/api/v1/documents` | `documents:read` / `documents:write` | Implemented (MIME/size tested) | `apps/api/src/documents/documents.controller.ts` |
 | `GET`/`POST` | `/api/v1/alerts`, `/api/v1/alerts/:id/resolve` | `alerts:read` / `alerts:manage` | Implemented (dedup tested) | `apps/api/src/alerts/alerts.controller.ts` |
+| `GET`/`POST`/`DELETE` | `/api/v1/geofences`, `/:id/vehicles`, `/events` | `geofences:read` / `geofences:write` | Implemented (spatial + anti-flap tested) | `apps/api/src/geofences/geofences.controller.ts` |
+| `GET`/`POST` | `/api/v1/gps/providers`, `/integrations`, `/devices`, `/:id/pair` | `integrations:read` / `integrations:manage` | Implemented (encrypted creds + quota) | `apps/api/src/gps/gps.controller.ts` |
+| `GET` | `/api/v1/gps/live`, `/vehicles/:vehicleId/history` | `telemetry:read` | Implemented (ONLINE/STALE/OFFLINE + sim badge) | `apps/api/src/gps/gps.controller.ts` |
+| `POST` | `/api/v1/gps/simulator/tick` | `integrations:manage` (non-prod / explicit flag) | Implemented (`isSimulated: true`) | `apps/api/src/gps/gps.controller.ts` |
+| `POST` | `/api/v1/gps/webhooks/:configId` | Public + HMAC-SHA256 signature | Implemented (verified timing-safe) | `apps/api/src/gps/gps.controller.ts` |
+| `WS` | `/telemetry` (`telemetry:update`) | JWT Bearer + active session + org membership | Implemented (`org:<id>` room) | `apps/api/src/gps/telemetry.gateway.ts` |
 
 ---
 

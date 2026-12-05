@@ -2,6 +2,13 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.4.0-phase5] - 2026-12-05
+### Added
+- Extended Prisma schema & RLS migration (`20261205000003_gps_geofencing`) with `GpsProvider`, `IntegrationConfig`, `GpsDevice`, `VehicleLocation`, `TelemetryEvent`, `Geofence`, `GeofenceVehicle`, and `GeofenceEvent`.
+- Implemented `GpsAdapterRegistry` (`SIMULATOR`, `GENERIC_WEBHOOK`), `TelemetryProcessorService` (coordinate/speed/timestamp validation, deduplication, out-of-order guard, speed threshold alerts), `TelemetryGateway` (`/telemetry` Socket.IO with JWT & strict `org:<id>` isolation), and 10-step onboarding + live/history APIs.
+- Implemented `GeofencesModule` with circular/polygonal spatial evaluation and anti-flap `ENTER`/`EXIT` transition tracking.
+- Added 3 GPS/Geofencing Vitest suites (`40` total passing tests).
+
 ## [0.3.0-phase3-4] - 2026-12-05
 ### Added
 - Upgraded `argon2` to `^0.43.1`, added single-use email verification & password reset flows, organization invitations, and subscription `EntitlementService` (`FREE_TRIAL`..`ENTERPRISE` backend quota enforcement).
