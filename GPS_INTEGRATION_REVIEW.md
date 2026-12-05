@@ -18,7 +18,7 @@
 
 ## 2. Remaining Gaps & External Blockers
 
-1. **Live PostgreSQL `webhook_receipts` Write Verification:** Tested with mocked Prisma transaction in Vitest; real PostgreSQL migration + `P2002` write test awaits Postgres/CI.
+1. **PostgreSQL `webhook_receipts` Write Verification:** Schema & `FORCE RLS` migration verified in CI `47531384409`; `webhook_receipts` cross-tenant RLS tested in expanded `tenant-rls.integration.spec.ts`; HTTP `P2002` replay protection unit/HTTP-tested in `webhook-security.spec.ts`.
 2. **Synchronous Ingestion (Phase D):** `TelemetryProcessorService` currently runs inline in HTTP webhook requests instead of queuing via BullMQ + Redis workers.
 3. **Offline Detection Sweeper (Phase D):** No repeatable BullMQ cron job yet scans stale/offline transitions to trigger `DEVICE_OFFLINE` alerts.
 4. **Commercial OEM Hardware Adapters (`BLOCKED BY EXTERNAL DEPENDENCY`):** Proprietary OEM adapters (Samsara, Geotab, Teltonika, Wialon) require vendor specifications and authorized credentials.

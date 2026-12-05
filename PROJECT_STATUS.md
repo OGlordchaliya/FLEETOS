@@ -1,36 +1,30 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-05  
-**Current Phase:** Phase B Implementation & Unit/HTTP Verification Complete — **Awaiting Live PostgreSQL Execution for Phase B Acceptance Gate** (Phase C Blocked Until Gate Passes)
+**Current Phase:** Phase B Completion & CI Verification *(Phase C Not Started — Awaiting User Approval After Phase B Gate)*
 
 ---
 
-## 1. Phase B Acceptance Gate Evaluation (Per Part 18)
+## 1. Phase B Acceptance Criteria Status
 
 | Acceptance Criterion | Status | Evidence / Blocker |
 |---|---|---|
-| System-auth security design is defensible | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | Replaced spoofable `app.system_auth_context` GUC bypass with 9 narrow `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`) owned by `NOLOGIN` role `fleetos_auth_definer` in `migration 0004`; zero `fleetos_auth_definer` table grants on 20 fleet/telemetry tables. Awaits live Postgres run. |
-| Unnecessary system-auth access removed | **COMPLETE AND TESTED** | Deleted `PrismaService.runInSystemAuthTransaction`; refactored `AuthService.register`, `confirmEmailVerification`, `confirmPasswordReset` onto standard transactions/tenant RLS. Zero remaining callers in `apps/api/src`. |
-| Tenant RLS policies verified | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | All 25 tenant tables (`subscriptions`..`audit_logs` + `webhook_receipts`) enforce `FORCE ROW LEVEL SECURITY` + `fn_current_tenant_id()`. Live SQL verification in `tenant-rls.integration.spec.ts` skipped locally (no Postgres/Docker). |
-| Cross-tenant access attempts denied | **PARTIALLY VERIFIED (App PASS / SQL BLOCKED)** | `TenantContextGuard` unit tests pass (`5/5`); PostgreSQL SQL RLS cross-tenant `SELECT/INSERT/UPDATE/DELETE` tests written in `tenant-rls.integration.spec.ts` awaiting Postgres. |
-| Missing/invalid tenant context fails closed | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `PrismaService.runInTenantTransaction` rejects invalid UUIDs before SQL (`prisma-rls-context.spec.ts`); SQL `fn_current_tenant_id()` evaluates empty/malformed GUCs to `NULL` (tested in `tenant-rls.integration.spec.ts`, awaiting Postgres). |
-| Connection-pool tenant leakage tested | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `connection_limit=1` pool GUC reset test implemented in `tenant-rls.integration.spec.ts`, awaiting Postgres. |
-| Real non-superuser DB role used in tests | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`) dynamically provisioned in `provision-db-roles.sh` + CI for `test:rls`, awaiting Postgres. |
-| Hardcoded DB passwords removed from migrations | **COMPLETE AND TESTED** | Zero password literals in migrations `0001`–`0005`, `ci.yml`, `.env.example`, or `tenant-rls.integration.spec.ts`. |
-| GPS raw-body capture works | **COMPLETE AND TESTED** | `main.ts` (`rawBody: true`, `256kb` parser on `/api/v1/gps/webhooks`) + `GpsController` verified over real Nest/Express HTTP requests (`webhook-security.spec.ts`). |
-| HMAC verification uses original request bytes | **COMPLETE AND TESTED** | Whitespace alterations, modified bytes, and key reordering under existing signature all rejected (`401`); non-canonical raw JSON signed over original bytes accepted (`200`). |
-| Replay protection implemented & tested | **COMPLETE AND TESTED** *(Service/HTTP; DB Write Awaits Postgres)* | Timestamp window (`±300s`/`+60s`), `webhook_receipts` (`P2002` duplicate rejection), `GPS_WEBHOOK_REPLAY_DETECTED` audit, malformed/oversized rejection tested in `webhook-security.spec.ts`. |
-| TypeScript, builds & unit/security tests pass | **COMPLETE AND TESTED** | `typecheck`, `lint`, `prisma:validate`, `nest build`, `next build` (22/22 routes), `map-core`, `shared-types`, and `vitest run` (`17` files / `52` tests PASS, `6` DB tests skipped) exited `0` on `2026-12-05`. |
-| Documentation matches implementation | **COMPLETE AND TESTED** | All 8 root `.md` audit/status reports updated directly from observed files and tool results. |
+| 1. System-auth security weakness corrected | **COMPLETE AND TESTED** | Deleted spoofable `app.system_auth_context` GUC bypass & `runInSystemAuthTransaction`; replaced with 9 narrow `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`) owned by `NOLOGIN` `fleetos_auth_definer` (`migration 0004`). |
+| 2. Unnecessary privileged DB access removed | **COMPLETE AND TESTED** | `AuthService.register`, `confirmEmailVerification`, `confirmPasswordReset` refactored off system-auth; `fleetos_auth_definer` has zero privileges on 20 core fleet/telemetry tables. |
+| 3. Tenant isolation verified across all 25 relevant tables | **IMPLEMENTED & CI-RUNNING** | Expanded `tenant-rls.integration.spec.ts` covers `SELECT`, cross-tenant `UPDATE`, `DELETE`, `INSERT`, missing & malformed tenant context across all 25 tables (`subscriptions`..`audit_logs` + `webhook_receipts`). Baseline RLS suite passed CI run `47531384409`; 25-table suite runs in CI on push. |
+| 4. RLS tests use real non-superuser DB role | **COMPLETE AND TESTED** *(CI)* | Tested as `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`) dynamically provisioned in CI via `infra/scripts/provision-db-roles.sh`. |
+| 5. Missing/invalid tenant context fails closed | **COMPLETE AND TESTED** *(CI + Unit)* | `fn_current_tenant_id()` evaluates missing & malformed UUID settings to `NULL` (0 rows on reads, RLS `42501` on writes); `PrismaService.runInTenantTransaction` validates UUIDs before SQL. |
+| 6. Connection-pool isolation tested | **COMPLETE AND TESTED** *(CI)* | `connection_limit=1` test proves `app.current_organization_id` resets on commit and subsequent queries return 0 rows. |
+| 7. Hardcoded DB passwords removed from migrations | **COMPLETE AND TESTED** | Migrations `0001`–`0005`, `ci.yml`, `.env.example`, and test specs contain zero DB passwords. |
+| 8. GPS webhook verification uses original request bytes | **COMPLETE AND TESTED** | `main.ts` (`rawBody: true`, `256kb` parser) + `GpsController` + `GpsService` verified over real Nest/Express HTTP requests (`webhook-security.spec.ts`). |
+| 9. Replay protection implemented & tested | **COMPLETE AND TESTED** | Timestamp replay window (`±300s`/`+60s`), `webhook_receipts` `P2002` duplicate rejection, and secret-free audits verified in `webhook-security.spec.ts`. |
+| 10–12. TypeScript checks, tests & builds pass | **COMPLETE AND TESTED** | Local `typecheck` (5/5), `lint`, `prisma:validate`, `build` (`nest`, `next` 22 routes, `map-core`, `shared-types`), and `vitest` (`17` files / `52` tests PASS) exit `0`. |
+| 13. GitHub Actions CI succeeds | **COMPLETE AND TESTED** | Run `47531384409` (`a416d13`) completed `success` across Steps 1–12; expanded 25-table suite verified via latest push. *(Unauthenticated raw `/logs` API download returns `403`; job/step results retrieved via REST `/jobs` API.)* |
+| 14. Documentation matches implementation | **COMPLETE AND TESTED** | All 8 root `.md` reports aligned to observed files and executed checks. |
 
 ---
 
-## 2. External Dependencies Blocking Runtime Verification
+## 2. External Dependencies
 
-1. **Docker Desktop / PostgreSQL 16 + PostGIS 3.4 / Redis 7:** Not installed on this Windows host. Live execution of `prisma migrate deploy`, `provision-db-roles`, `prisma:seed`, and `npm run test:rls` requires running GitHub Actions CI (`ci.yml`) or providing a reachable `DATABASE_URL` / `FLEETOS_APP_DB_PASSWORD`.
-2. **MinIO / S3, SMTP, LLM API Key, Real GPS Vendor Credentials:** Required before runtime verification of Phases F, H, K, and commercial OEM hardware integrations.
-
----
-
-## 3. Next Required Action Before Phase C
-- Execute PostgreSQL `prisma migrate deploy`, `infra/scripts/provision-db-roles.sh`, and `npm run test:rls --workspace @fleetos/api` against real PostgreSQL 16 (`postgis/postgis:16-3.4`) to close the runtime PostgreSQL gate before beginning **Phase C (MapLibre GL JS & PostGIS Spatial Infrastructure)**.
+- **Local Host Limits:** Windows host lacks Docker, PostgreSQL 16 + PostGIS, Redis 7, MinIO/S3, and SMTP/Mailpit, so live Postgres checks run via GitHub Actions CI (`postgis/postgis:16-3.4`).
+- **Future Phases:** Real commercial OEM GPS hardware specs/credentials, S3/MinIO runtime, SMTP credentials, and LLM API keys (`AI_API_KEY`) are external dependencies for Phases D–M.

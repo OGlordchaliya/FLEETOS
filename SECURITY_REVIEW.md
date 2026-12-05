@@ -45,4 +45,4 @@ Every caller of the legacy `runInSystemAuthTransaction` helper was audited:
 - **Document Binary Storage (`Phase F`):** `DocumentsService` validates metadata/MIME/10MB limit only; S3/MinIO private buckets, magic-byte inspection, and AV scan hooks remain unimplemented.
 - **Session Management (`Phase G`):** `POST /auth/logout-all` and user session UI remain unimplemented.
 - **Super Admin Isolation (`Phase K`):** `TenantContextGuard` audits `SUPER_ADMIN_TENANT_ACCESS`; dedicated `SuperAdminGuard` & Super Admin console routes remain unimplemented.
-- **Live PostgreSQL Execution (`Blocked Locally`):** `tenant-rls.integration.spec.ts` awaits live PostgreSQL/Docker runtime to verify SQL RLS policies end-to-end.
+- **Live PostgreSQL Execution:** Locally blocked (`docker`/`psql` absent on host); baseline RLS & `SECURITY DEFINER` checks verified in GitHub Actions CI run `47531384409` (`postgis/postgis:16-3.4`) and expanded to all 25 tables in `tenant-rls.integration.spec.ts`.
