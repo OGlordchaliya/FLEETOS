@@ -10,7 +10,19 @@
 
 | Method | Path | Auth | Status | Source |
 |---|---|---|---|---|
-| `GET` | `/api/v1/health` | Public | Implemented (unit tested via `HealthService`) | `apps/api/src/health/health.controller.ts` |
+| `GET` | `/api/v1/health` | Public | Implemented (unit tested) | `apps/api/src/health/health.controller.ts` |
+| `GET` | `/api/v1/health/ready` | Public | Implemented (DB probe) | `apps/api/src/health/health.controller.ts` |
+| `POST` | `/api/v1/auth/register` | Public (throttled) | Implemented (unit tested) | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/login` | Public (throttled) | Implemented (unit tested) | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/refresh` | Public (throttled) | Implemented (unit tested) | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/logout` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/mfa/setup` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/mfa/enable` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `GET` | `/api/v1/auth/me` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `GET` | `/api/v1/organizations/current` | `org:read` | Implemented | `apps/api/src/organizations/organizations.controller.ts` |
+| `GET` | `/api/v1/organizations/members` | `users:read` | Implemented (RLS scoped) | `apps/api/src/organizations/organizations.controller.ts` |
+| `GET` | `/api/v1/organizations/audit-logs` | `audit:read` | Implemented (RLS scoped) | `apps/api/src/organizations/organizations.controller.ts` |
+| `POST` | `/api/v1/organizations/switch` | Bearer + Membership | Implemented | `apps/api/src/organizations/organizations.controller.ts` |
 
 ---
 

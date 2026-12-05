@@ -1,6 +1,6 @@
 # FleetOS — Database Design
 
-**Current Implementation Status:** `MISSING` (No Prisma schema, SQL migrations, or database client exist in `apps/api` yet; only `docker-compose.yml` and `infra/docker/postgres-init.sql` exist).
+**Current Implementation Status:** `FOUNDATION IMPLEMENTED (Phase 2)` — Prisma schema (`apps/api/prisma/schema.prisma`), initial SQL migration (`apps/api/prisma/migrations/20261205000001_init_security_foundation/migration.sql` with PostgreSQL RLS policies), RBAC seed (`apps/api/prisma/seed.ts`), and `PrismaService` (`runInTenantTransaction`) are implemented and generated (`@prisma/client 6.5.0`). Live migration execution awaits a running PostgreSQL instance.
 
 ---
 

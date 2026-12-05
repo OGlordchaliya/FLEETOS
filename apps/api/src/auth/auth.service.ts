@@ -1,0 +1,622 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import {
+  MembershipStatus,
+  OrganizationStatus,
+  RoleCode,
+  UserStatus,
+} from '@prisma/client';
+import {
+  AuthContext,
+  getPermissionsForRole,
+  LoginOutcome,
+  MembershipSummary,
+  MfaSetupResponse,
+  OrganizationSummary,
+  PermissionCode,
+  Role,
+  UserSummary,
+} from '@fleetos/shared-types';
+import { AuditService } from '../audit/audit.service';
+import { getSecurityConfig } from '../common/config/security.config';
+import { EncryptionService } from '../common/crypto/encryption.service';
+import { PrismaService } from '../prisma/prisma.service';
+import type { VerifiedJwtClaims } from '../security/types/authenticated-request.type';
+import { LoginDto, RegisterDto } from './dto/auth.dto';
+import { PasswordService } from './password.service';
+
+export interface RequestClientMeta {
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+export interface AuthMeResponse {
+  user: UserSummary;
+  activeOrganization: OrganizationSummary;
+  role: Role;
+  permissions: readonly PermissionCode[];
+  memberships: MembershipSummary[];
+}
+
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_MINUTES = 15;
+
+function slugifyOrganizationName(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return base.length >= 2 ? base : 'fleet-org';
+}
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly passwordService: PasswordService,
+    private readonly encryptionService: EncryptionService,
+    private readonly jwtService: JwtService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  async register(dto: RegisterDto, meta: RequestClientMeta): Promise<LoginOutcome> {
+    const normalizedEmail = dto.email.trim().toLowerCase();
+
+    const existingUser = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true },
+    });
+    if (existingUser) {
+      throw new ConflictException('An account with that email already exists.');
+    }
+
+    const passwordHash = await this.passwordService.hash(dto.password);
+    const baseSlug = slugifyOrganizationName(dto.organizationName);
+    const slugSuffix = this.encryptionService.generateOpaqueToken(4).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6);
+    const slug = `${baseSlug}-${slugSuffix}`;
+    const security = getSecurityConfig();
+
+    const rawRefreshToken = this.encryptionService.generateOpaqueToken();
+    const refreshTokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
+    const refreshExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const ownerRole = await tx.role.upsert({
+        where: { code: RoleCode.ORG_OWNER },
+        update: {},
+        create: {
+          code: RoleCode.ORG_OWNER,
+          name: 'Organization Owner',
+          description: 'Full administrative and operational control of an organization.',
+          isSystem: true,
+        },
+        select: { id: true, code: true },
+      });
+
+      const user = await tx.user.create({
+        data: {
+          email: normalizedEmail,
+          passwordHash,
+          fullName: dto.fullName.trim(),
+          phone: dto.phone?.trim() ?? null,
+          status: UserStatus.ACTIVE,
+          lastLoginAt: new Date(),
+        },
+      });
+
+      const organization = await tx.organization.create({
+        data: {
+          name: dto.organizationName.trim(),
+          slug,
+          timezone: dto.timezone?.trim() || 'UTC',
+          status: OrganizationStatus.TRIAL,
+        },
+      });
+
+      await tx.organizationMembership.create({
+        data: {
+          organizationId: organization.id,
+          userId: user.id,
+          roleId: ownerRole.id,
+          status: MembershipStatus.ACTIVE,
+        },
+      });
+
+      const session = await tx.userSession.create({
+        data: {
+          userId: user.id,
+          activeOrganizationId: organization.id,
+          refreshTokenHash,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          expiresAt: refreshExpiresAt,
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: organization.id,
+          actorUserId: user.id,
+          action: 'AUTH_REGISTER',
+          resourceType: 'User',
+          resourceId: user.id,
+          metadata: { organizationSlug: organization.slug },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+
+      return { user, organization, session };
+    });
+
+    const role = Role.ORG_OWNER;
+    const permissions = getPermissionsForRole(role);
+    const accessToken = await this.signAccessToken({
+      sub: created.user.id,
+      sid: created.session.id,
+      orgId: created.organization.id,
+      email: created.user.email,
+      isSuperAdmin: created.user.isPlatformSuperAdmin,
+      tokenType: 'access',
+    });
+
+    return {
+      status: 'AUTHENTICATED',
+      accessToken,
+      refreshToken: rawRefreshToken,
+      expiresInSeconds: security.jwtAccessTtlSeconds,
+      user: this.toUserSummary(created.user),
+      activeOrganization: this.toOrganizationSummary(created.organization),
+      role,
+      permissions,
+    };
+  }
+
+  async login(dto: LoginDto, meta: RequestClientMeta): Promise<LoginOutcome> {
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      include: {
+        memberships: {
+          where: { status: MembershipStatus.ACTIVE },
+          orderBy: { joinedAt: 'asc' },
+          include: {
+            organization: true,
+            role: {
+              include: {
+                permissions: {
+                  include: { permission: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('Invalid email or password.');
+    }
+
+    if (user.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('Account is suspended or inactive.');
+    }
+
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      throw new ForbiddenException({
+        code: 'ACCOUNT_LOCKED',
+        message: 'Account temporarily locked due to repeated failed login attempts.',
+      });
+    }
+
+    const passwordValid = await this.passwordService.verify(user.passwordHash, dto.password);
+    if (!passwordValid) {
+      const nextAttempts = user.failedLoginAttempts + 1;
+      const shouldLock = nextAttempts >= MAX_FAILED_ATTEMPTS;
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginAttempts: nextAttempts,
+          lockedUntil: shouldLock
+            ? new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000)
+            : null,
+        },
+      });
+      await this.auditService.record({
+        organizationId: user.memberships[0]?.organizationId ?? null,
+        actorUserId: user.id,
+        action: shouldLock ? 'AUTH_ACCOUNT_LOCKED' : 'AUTH_LOGIN_FAILED',
+        resourceType: 'User',
+        resourceId: user.id,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+      throw new UnauthorizedException('Invalid email or password.');
+    }
+
+    if (user.mfaEnabled) {
+      if (!dto.totpCode) {
+        const challengeToken = await this.jwtService.signAsync(
+          { sub: user.id, purpose: 'mfa_challenge' },
+          { secret: getSecurityConfig().jwtAccessSecret, expiresIn: '5m' },
+        );
+        return {
+          status: 'MFA_REQUIRED',
+          mfaChallengeToken: challengeToken,
+        };
+      }
+
+      if (!user.mfaSecretEncrypted) {
+        throw new UnauthorizedException('MFA configuration missing.');
+      }
+
+      const secret = this.encryptionService.decryptSecret(user.mfaSecretEncrypted, user.id);
+      if (!this.encryptionService.verifyTotpCode(secret, dto.totpCode)) {
+        await this.auditService.record({
+          organizationId: user.memberships[0]?.organizationId ?? null,
+          actorUserId: user.id,
+          action: 'AUTH_MFA_FAILED',
+          resourceType: 'User',
+          resourceId: user.id,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        });
+        throw new UnauthorizedException('Invalid multi-factor authentication code.');
+      }
+    }
+
+    const activeMembership = user.memberships.find(
+      (m) => m.organization.status !== OrganizationStatus.SUSPENDED,
+    );
+    if (!activeMembership) {
+      throw new ForbiddenException('No active organization membership found for this account.');
+    }
+
+    const security = getSecurityConfig();
+    const rawRefreshToken = this.encryptionService.generateOpaqueToken();
+    const refreshTokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
+    const refreshExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
+
+    const session = await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          lastLoginAt: new Date(),
+        },
+      });
+
+      const createdSession = await tx.userSession.create({
+        data: {
+          userId: user.id,
+          activeOrganizationId: activeMembership.organizationId,
+          refreshTokenHash,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          expiresAt: refreshExpiresAt,
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: activeMembership.organizationId,
+          actorUserId: user.id,
+          action: 'AUTH_LOGIN_SUCCESS',
+          resourceType: 'UserSession',
+          resourceId: createdSession.id,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+
+      return createdSession;
+    });
+
+    const role = activeMembership.role.code as unknown as Role;
+    const dbPermissions = activeMembership.role.permissions.map(
+      (rp) => rp.permission.code as PermissionCode,
+    );
+    const permissions = dbPermissions.length > 0 ? dbPermissions : getPermissionsForRole(role);
+
+    const accessToken = await this.signAccessToken({
+      sub: user.id,
+      sid: session.id,
+      orgId: activeMembership.organizationId,
+      email: user.email,
+      isSuperAdmin: user.isPlatformSuperAdmin,
+      tokenType: 'access',
+    });
+
+    return {
+      status: 'AUTHENTICATED',
+      accessToken,
+      refreshToken: rawRefreshToken,
+      expiresInSeconds: security.jwtAccessTtlSeconds,
+      user: this.toUserSummary(user),
+      activeOrganization: this.toOrganizationSummary(activeMembership.organization),
+      role,
+      permissions,
+    };
+  }
+
+  async refresh(rawRefreshToken: string, meta: RequestClientMeta): Promise<LoginOutcome> {
+    if (!rawRefreshToken) {
+      throw new UnauthorizedException('Missing refresh token.');
+    }
+
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
+    const existingSession = await this.prisma.userSession.findUnique({
+      where: { refreshTokenHash: tokenHash },
+      include: {
+        user: true,
+        activeOrganization: true,
+      },
+    });
+
+    if (!existingSession) {
+      throw new UnauthorizedException('Invalid refresh session.');
+    }
+
+    // Reuse detection: if an already-rotated session token is presented again, revoke all sessions for this user.
+    if (existingSession.revokedAt !== null) {
+      await this.prisma.userSession.updateMany({
+        where: { userId: existingSession.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await this.auditService.record({
+        organizationId: existingSession.activeOrganizationId,
+        actorUserId: existingSession.userId,
+        action: 'AUTH_REFRESH_REUSE_DETECTED',
+        resourceType: 'UserSession',
+        resourceId: existingSession.id,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+      throw new UnauthorizedException('Refresh token reuse detected. All sessions revoked.');
+    }
+
+    if (
+      existingSession.expiresAt <= new Date() ||
+      existingSession.user.status !== UserStatus.ACTIVE
+    ) {
+      throw new UnauthorizedException('Refresh session has expired.');
+    }
+
+    const membership = await this.prisma.organizationMembership.findUnique({
+      where: {
+        organizationId_userId: {
+          organizationId: existingSession.activeOrganizationId,
+          userId: existingSession.userId,
+        },
+      },
+      include: {
+        role: {
+          include: {
+            permissions: { include: { permission: true } },
+          },
+        },
+      },
+    });
+
+    if (!membership || membership.status !== MembershipStatus.ACTIVE) {
+      throw new ForbiddenException('Organization membership is no longer active.');
+    }
+
+    const security = getSecurityConfig();
+    const nextRawRefreshToken = this.encryptionService.generateOpaqueToken();
+    const nextHash = this.encryptionService.hashOpaqueToken(nextRawRefreshToken);
+    const nextExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
+
+    const rotatedSession = await this.prisma.$transaction(async (tx) => {
+      const nextSession = await tx.userSession.create({
+        data: {
+          userId: existingSession.userId,
+          activeOrganizationId: existingSession.activeOrganizationId,
+          refreshTokenHash: nextHash,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          expiresAt: nextExpiresAt,
+        },
+      });
+
+      await tx.userSession.update({
+        where: { id: existingSession.id },
+        data: {
+          revokedAt: new Date(),
+          replacedBySessionId: nextSession.id,
+        },
+      });
+
+      return nextSession;
+    });
+
+    const role = membership.role.code as unknown as Role;
+    const dbPermissions = membership.role.permissions.map(
+      (rp) => rp.permission.code as PermissionCode,
+    );
+    const permissions = dbPermissions.length > 0 ? dbPermissions : getPermissionsForRole(role);
+
+    const accessToken = await this.signAccessToken({
+      sub: existingSession.user.id,
+      sid: rotatedSession.id,
+      orgId: existingSession.activeOrganizationId,
+      email: existingSession.user.email,
+      isSuperAdmin: existingSession.user.isPlatformSuperAdmin,
+      tokenType: 'access',
+    });
+
+    return {
+      status: 'AUTHENTICATED',
+      accessToken,
+      refreshToken: nextRawRefreshToken,
+      expiresInSeconds: security.jwtAccessTtlSeconds,
+      user: this.toUserSummary(existingSession.user),
+      activeOrganization: this.toOrganizationSummary(existingSession.activeOrganization),
+      role,
+      permissions,
+    };
+  }
+
+  async logout(auth: AuthContext, meta: RequestClientMeta): Promise<void> {
+    await this.prisma.userSession.updateMany({
+      where: { id: auth.sessionId, userId: auth.userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+
+    await this.auditService.record({
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action: 'AUTH_LOGOUT',
+      resourceType: 'UserSession',
+      resourceId: auth.sessionId,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+  }
+
+  async setupMfa(auth: AuthContext): Promise<MfaSetupResponse> {
+    const secret = this.encryptionService.generateTotpSecret();
+    const encrypted = this.encryptionService.encryptSecret(secret, auth.userId);
+
+    await this.prisma.user.update({
+      where: { id: auth.userId },
+      data: {
+        mfaSecretEncrypted: encrypted,
+      },
+    });
+
+    return {
+      otpauthUri: this.encryptionService.buildOtpAuthUri(auth.email, 'FleetOS', secret),
+      manualEntryKey: secret,
+    };
+  }
+
+  async enableMfa(
+    auth: AuthContext,
+    totpCode: string,
+    meta: RequestClientMeta,
+  ): Promise<{ mfaEnabled: boolean }> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: auth.userId },
+      select: { id: true, mfaSecretEncrypted: true },
+    });
+    if (!user?.mfaSecretEncrypted) {
+      throw new BadRequestException('Initialize MFA setup before verifying.');
+    }
+
+    const secret = this.encryptionService.decryptSecret(user.mfaSecretEncrypted, user.id);
+    if (!this.encryptionService.verifyTotpCode(secret, totpCode)) {
+      throw new BadRequestException('Invalid verification code.');
+    }
+
+    await this.prisma.user.update({
+      where: { id: auth.userId },
+      data: { mfaEnabled: true },
+    });
+
+    await this.auditService.record({
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action: 'AUTH_MFA_ENABLED',
+      resourceType: 'User',
+      resourceId: auth.userId,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return { mfaEnabled: true };
+  }
+
+  async getMe(auth: AuthContext): Promise<AuthMeResponse> {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: auth.userId },
+      include: {
+        memberships: {
+          where: { status: MembershipStatus.ACTIVE },
+          include: {
+            organization: true,
+            role: true,
+          },
+        },
+      },
+    });
+
+    const activeOrg = user.memberships.find((m) => m.organizationId === auth.organizationId);
+    if (!activeOrg) {
+      throw new ForbiddenException('Active organization membership not found.');
+    }
+
+    return {
+      user: this.toUserSummary(user),
+      activeOrganization: this.toOrganizationSummary(activeOrg.organization),
+      role: auth.role,
+      permissions: auth.permissions,
+      memberships: user.memberships.map((m) => {
+        const mRole = m.role.code as unknown as Role;
+        return {
+          organizationId: m.organizationId,
+          organizationName: m.organization.name,
+          organizationSlug: m.organization.slug,
+          role: mRole,
+          permissions: getPermissionsForRole(mRole),
+        };
+      }),
+    };
+  }
+
+  async signAccessToken(claims: VerifiedJwtClaims): Promise<string> {
+    const security = getSecurityConfig();
+    return this.jwtService.signAsync(claims, {
+      secret: security.jwtAccessSecret,
+      expiresIn: security.jwtAccessTtlSeconds,
+    });
+  }
+
+  private toUserSummary(user: {
+    id: string;
+    email: string;
+    fullName: string;
+    phone: string | null;
+    mfaEnabled: boolean;
+    emailVerifiedAt: Date | null;
+    isPlatformSuperAdmin: boolean;
+  }): UserSummary {
+    return {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      phone: user.phone,
+      mfaEnabled: user.mfaEnabled,
+      emailVerified: user.emailVerifiedAt !== null,
+      isPlatformSuperAdmin: user.isPlatformSuperAdmin,
+    };
+  }
+
+  private toOrganizationSummary(org: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    currency: string;
+    distanceUnit: 'KM' | 'MI';
+  }): OrganizationSummary {
+    return {
+      id: org.id,
+      name: org.name,
+      slug: org.slug,
+      timezone: org.timezone,
+      currency: org.currency,
+      distanceUnit: org.distanceUnit,
+    };
+  }
+}

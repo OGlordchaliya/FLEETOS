@@ -1,0 +1,219 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+}
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+  TRIAL
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+}
+
+enum DistanceUnit {
+  KM
+  MI
+}
+
+enum RoleCode {
+  PLATFORM_SUPER_ADMIN
+  ORG_OWNER
+  ORG_ADMIN
+  FLEET_MANAGER
+  OPERATIONS_MANAGER
+  DISPATCHER
+  MAINTENANCE_MANAGER
+  DRIVER
+  ACCOUNTANT
+  VIEWER
+}
+
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+model User {
+  id                   String                   @id @default(uuid()) @db.Uuid
+  email                String                   @unique @db.VarChar(320)
+  passwordHash         String                   @map("password_hash") @db.VarChar(512)
+  fullName             String                   @map("full_name") @db.VarChar(160)
+  phone                String?                  @db.VarChar(40)
+  emailVerifiedAt      DateTime?                @map("email_verified_at") @db.Timestamptz(6)
+  mfaEnabled           Boolean                  @default(false) @map("mfa_enabled")
+  mfaSecretEncrypted   String?                  @map("mfa_secret_encrypted") @db.Text
+  isPlatformSuperAdmin Boolean                  @default(false) @map("is_platform_super_admin")
+  status               UserStatus               @default(ACTIVE)
+  failedLoginAttempts  Int                      @default(0) @map("failed_login_attempts")
+  lockedUntil          DateTime?                @map("locked_until") @db.Timestamptz(6)
+  lastLoginAt          DateTime?                @map("last_login_at") @db.Timestamptz(6)
+  createdAt            DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships          OrganizationMembership[] @relation("UserMemberships")
+  invitedMemberships   OrganizationMembership[] @relation("InvitedByUser")
+  sessions             UserSession[]
+  authTokens           AuthToken[]
+  auditLogs            AuditLog[]               @relation("ActorAuditLogs")
+
+  @@index([status])
+  @@map("users")
+}
+
+model Organization {
+  id           String                   @id @default(uuid()) @db.Uuid
+  name         String                   @db.VarChar(160)
+  slug         String                   @unique @db.VarChar(120)
+  timezone     String                   @default("UTC") @db.VarChar(64)
+  currency     String                   @default("USD") @db.VarChar(8)
+  distanceUnit DistanceUnit             @default(KM) @map("distance_unit")
+  status       OrganizationStatus       @default(TRIAL)
+  createdAt    DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships  OrganizationMembership[]
+  sessions     UserSession[]
+  auditLogs    AuditLog[]
+
+  @@index([status])
+  @@map("organizations")
+}
+
+model Role {
+  id          String                   @id @default(uuid()) @db.Uuid
+  code        RoleCode                 @unique
+  name        String                   @db.VarChar(100)
+  description String                   @db.VarChar(400)
+  isSystem    Boolean                  @default(true) @map("is_system")
+  createdAt   DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  permissions RolePermission[]
+  memberships OrganizationMembership[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  code        String           @unique @db.VarChar(100)
+  resource    String           @db.VarChar(60)
+  action      String           @db.VarChar(60)
+  description String           @db.VarChar(300)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  roles       RolePermission[]
+
+  @@index([resource])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id") @db.Uuid
+  permissionId String     @map("permission_id") @db.Uuid
+  assignedAt   DateTime   @default(now()) @map("assigned_at") @db.Timestamptz(6)
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model OrganizationMembership {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @map("organization_id") @db.Uuid
+  userId         String           @map("user_id") @db.Uuid
+  roleId         String           @map("role_id") @db.Uuid
+  status         MembershipStatus @default(ACTIVE)
+  invitedById    String?          @map("invited_by_id") @db.Uuid
+  joinedAt       DateTime         @default(now()) @map("joined_at") @db.Timestamptz(6)
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation("UserMemberships", fields: [userId], references: [id], onDelete: Cascade)
+  role           Role             @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  invitedBy      User?            @relation("InvitedByUser", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, userId])
+  @@index([userId, status])
+  @@index([organizationId, status])
+  @@index([roleId])
+  @@map("organization_memberships")
+}
+
+model UserSession {
+  id                   String       @id @default(uuid()) @db.Uuid
+  userId               String       @map("user_id") @db.Uuid
+  activeOrganizationId String       @map("active_organization_id") @db.Uuid
+  refreshTokenHash     String       @unique @map("refresh_token_hash") @db.VarChar(128)
+  ipAddress            String?      @map("ip_address") @db.VarChar(64)
+  userAgent            String?      @map("user_agent") @db.VarChar(512)
+  expiresAt            DateTime     @map("expires_at") @db.Timestamptz(6)
+  revokedAt            DateTime?    @map("revoked_at") @db.Timestamptz(6)
+  replacedBySessionId  String?      @map("replaced_by_session_id") @db.Uuid
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user                 User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganization   Organization @relation(fields: [activeOrganizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([activeOrganizationId])
+  @@index([expiresAt])
+  @@map("user_sessions")
+}
+
+model AuthToken {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @map("user_id") @db.Uuid
+  type      AuthTokenType
+  tokenHash String        @unique @map("token_hash") @db.VarChar(128)
+  expiresAt DateTime      @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime?     @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([expiresAt])
+  @@map("auth_tokens")
+}
+
+model AuditLog {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @map("organization_id") @db.Uuid
+  actorUserId    String?       @map("actor_user_id") @db.Uuid
+  action         String        @db.VarChar(120)
+  resourceType   String        @map("resource_type") @db.VarChar(80)
+  resourceId     String?       @map("resource_id") @db.VarChar(120)
+  metadataJson   Json?         @map("metadata_json")
+  ipAddress      String?       @map("ip_address") @db.VarChar(64)
+  userAgent      String?       @map("user_agent") @db.VarChar(512)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  actorUser      User?         @relation("ActorAuditLogs", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([actorUserId, createdAt(sort: Desc)])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+}

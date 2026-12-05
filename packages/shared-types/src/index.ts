@@ -1,17 +1,9 @@
 /**
- * Shared domain enums and telemetry contracts across FleetOS Web, API, and Mobile.
+ * Shared domain enums, security contracts, and telemetry models across FleetOS Web, API, and Mobile.
  */
 
-export enum Role {
-  PLATFORM_SUPER_ADMIN = 'PLATFORM_SUPER_ADMIN',
-  ORG_OWNER = 'ORG_OWNER',
-  ORG_ADMIN = 'ORG_ADMIN',
-  FLEET_MANAGER = 'FLEET_MANAGER',
-  OPERATIONS_MANAGER = 'OPERATIONS_MANAGER',
-  MAINTENANCE_MANAGER = 'MAINTENANCE_MANAGER',
-  DRIVER = 'DRIVER',
-  READ_ONLY = 'READ_ONLY',
-}
+export * from './security.js';
+export * from './api.js';
 
 export enum PlanTier {
   FREE_TRIAL = 'FREE_TRIAL',

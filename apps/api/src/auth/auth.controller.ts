@@ -1,0 +1,130 @@
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import type { AuthContext, LoginOutcome, MfaSetupResponse } from '@fleetos/shared-types';
+import type { Request, Response } from 'express';
+import { getSecurityConfig } from '../common/config/security.config';
+import { CurrentAuth } from '../security/decorators/current-auth.decorator';
+import { Public } from '../security/decorators/public.decorator';
+import { AuthMeResponse, AuthService, RequestClientMeta } from './auth.service';
+import { LoginDto, MfaVerifyDto, RefreshDto, RegisterDto } from './dto/auth.dto';
+
+const REFRESH_COOKIE_NAME = 'fleetos_refresh';
+
+function extractClientMeta(req: Request): RequestClientMeta {
+  return {
+    ipAddress: req.ip ?? null,
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+  };
+}
+
+@ApiTags('Authentication')
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly authService: AuthService) {}
+
+  @Public()
+  @Post('register')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Register a new user and initial organization' })
+  async register(
+    @Body() dto: RegisterDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LoginOutcome> {
+    const outcome = await this.authService.register(dto, extractClientMeta(req));
+    if (outcome.status === 'AUTHENTICATED') {
+      this.setRefreshCookie(res, outcome.refreshToken);
+    }
+    return outcome;
+  }
+
+  @Public()
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Authenticate user and issue tenant-scoped session tokens' })
+  async login(
+    @Body() dto: LoginDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LoginOutcome> {
+    const outcome = await this.authService.login(dto, extractClientMeta(req));
+    if (outcome.status === 'AUTHENTICATED') {
+      this.setRefreshCookie(res, outcome.refreshToken);
+    }
+    return outcome;
+  }
+
+  @Public()
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Rotate refresh token and issue a fresh access token' })
+  async refresh(
+    @Body() dto: RefreshDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LoginOutcome> {
+    const cookieToken =
+      typeof req.cookies?.[REFRESH_COOKIE_NAME] === 'string'
+        ? req.cookies[REFRESH_COOKIE_NAME]
+        : '';
+    const token = dto.refreshToken?.trim() || cookieToken;
+    const outcome = await this.authService.refresh(token, extractClientMeta(req));
+    if (outcome.status === 'AUTHENTICATED') {
+      this.setRefreshCookie(res, outcome.refreshToken);
+    }
+    return outcome;
+  }
+
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Revoke current user session and clear refresh cookie' })
+  async logout(
+    @CurrentAuth() auth: AuthContext,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    await this.authService.logout(auth, extractClientMeta(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+  }
+
+  @Post('mfa/setup')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Generate encrypted TOTP secret for multi-factor authentication' })
+  async setupMfa(@CurrentAuth() auth: AuthContext): Promise<MfaSetupResponse> {
+    return this.authService.setupMfa(auth);
+  }
+
+  @Post('mfa/enable')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Verify TOTP code and enable MFA on account' })
+  async enableMfa(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: MfaVerifyDto,
+    @Req() req: Request,
+  ): Promise<{ mfaEnabled: boolean }> {
+    return this.authService.enableMfa(auth, dto.totpCode, extractClientMeta(req));
+  }
+
+  @Get('me')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Return authenticated user, active organization, and RBAC permissions' })
+  async getMe(@CurrentAuth() auth: AuthContext): Promise<AuthMeResponse> {
+    return this.authService.getMe(auth);
+  }
+
+  private setRefreshCookie(res: Response, refreshToken: string): void {
+    const security = getSecurityConfig();
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
+      httpOnly: true,
+      secure: security.cookieSecure,
+      sameSite: 'lax',
+      path: '/api/v1/auth',
+      maxAge: security.jwtRefreshTtlDays * 86400 * 1000,
+    });
+  }
+}
