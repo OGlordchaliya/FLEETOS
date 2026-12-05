@@ -123,18 +123,15 @@ describe('TelemetryProcessor & GPS Security', () => {
       `${orgId}:GENERIC_WEBHOOK`,
     );
 
-    const integrationFindUnique = vi.fn().mockResolvedValue({
+    const resolvedConfig = {
       id: cfgId,
       organizationId: orgId,
       status: 'ACTIVE',
       credentialsEncrypted: encrypted,
-      provider: { code: 'GENERIC_WEBHOOK' },
-    });
+      provider: { code: 'GENERIC_WEBHOOK', integrationMode: 'GENERIC_WEBHOOK' },
+    };
     const prisma = {
-      runInSystemAuthTransaction: vi.fn(
-        (_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
-          fn({ integrationConfig: { findUnique: integrationFindUnique } }),
-      ),
+      resolveActiveWebhookIntegration: vi.fn().mockResolvedValue(resolvedConfig),
     } as unknown as PrismaService;
 
     const gpsService = new GpsService(
@@ -145,8 +142,16 @@ describe('TelemetryProcessor & GPS Security', () => {
       {} as TelemetryProcessorService,
     );
 
+    const timestamp = String(Math.floor(Date.now() / 1000));
     await expect(
-      gpsService.ingestWebhook(cfgId, 'sha256=badsignature', '{}', {}),
+      gpsService.ingestWebhook({
+        integrationConfigId: cfgId,
+        rawBody: Buffer.from('{}', 'utf8'),
+        headers: {
+          fleetosSignature: `sha256=${'a'.repeat(64)}`,
+          fleetosTimestamp: timestamp,
+        },
+      }),
     ).rejects.toThrow(UnauthorizedException);
   });
 

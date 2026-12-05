@@ -1,15 +1,15 @@
 # FleetOS — Complete Codebase Audit
 
 **Audit Date:** 2026-12-05  
-**Git Commit:** `82decb0` (`main` synced with `origin/main`)  
-**Host Runtime:** Windows x64, Node `v26.13.0`, `npm.cmd` `11.20.0`, `git` `2.56.0`. (`docker`, `psql`, `redis-server` are NOT installed in `PATH`.)
+**Current Revision:** Phase B Security Hardening & GPS Webhook Raw-Body Remediation (Post-`98142d6` working verification)  
+**Host Runtime:** Windows x64, Node `v26.13.0`, `npm.cmd` `11.20.0`, `git` `2.56.0`. (`docker`, `psql`, `redis-server`, and WSL Linux distros are NOT installed on this host.)
 
 ---
 
 ## 1. Status Legend (Per Engineering Standard)
 
 - **COMPLETE AND TESTED:** Implementation, validation, authorization, and automated tests pass against real dependencies.
-- **IMPLEMENTED BUT NOT RUNTIME-VERIFIED:** Source code, types, and unit tests pass (`typecheck`/`lint`/`build`/Vitest with mocked DB), but live database/browser/device runtime has not been executed.
+- **IMPLEMENTED BUT NOT RUNTIME-VERIFIED:** Source code, types, production builds, and unit/Express tests pass, while live PostgreSQL / Redis / browser / mobile emulator execution has not run locally.
 - **PARTIALLY IMPLEMENTED:** Core structure exists, but critical capabilities or production integrations remain missing.
 - **NOT IMPLEMENTED:** Feature does not exist in code yet.
 - **BLOCKED BY EXTERNAL DEPENDENCY:** Requires external binary, service, hardware, or credentials unavailable in the current host environment.
@@ -18,24 +18,25 @@
 
 ## 2. Module-by-Module Audit Matrix
 
-| Module / Area | Status | File Paths & Evidence |
+| Module / Area | Status | File Paths & Verification Evidence |
 |---|---|---|
-| Monorepo TypeScript, Lint & Build | **COMPLETE AND TESTED** | `tsconfig.base.json`, `apps/api/tsconfig.json`, `apps/web/tsconfig.json`, `apps/mobile/tsconfig.json`; `typecheck`, `lint`, `nest build`, `next build` (22/22 routes) all exit `0`. |
-| Shared Contracts (`@fleetos/shared-types`) | **COMPLETE AND TESTED** | `packages/shared-types/src/{index,security,api,fleet,telemetry,analytics}.ts`; zero `any`, strict TS, tested via `rbac-matrix.spec.ts`. |
-| Multi-Tenant RLS & DB Isolation | **PARTIALLY IMPLEMENTED** *(CRITICAL SECURITY FLAW)* | `apps/api/prisma/migrations/20261205000001..003/migration.sql` use **fail-open** `COALESCE(current_setting('app.current_organization_id', true), '') = '' OR ...`, omit `FORCE ROW LEVEL SECURITY`, lack a `NOBYPASSRLS` role, and have not been tested against live PostgreSQL. |
-| Authentication, Sessions, Argon2id & MFA | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `apps/api/src/auth/{auth.service.ts,auth.controller.ts,password.service.ts}`, `apps/api/src/common/crypto/encryption.service.ts`, `apps/api/test/security/*`. Unit-tested (Argon2id, 5-attempt lockout, refresh reuse revocation, TOTP); live DB & SMTP delivery not verified. |
-| RBAC & Guards (`JWT`, `Tenant`, `Permissions`) | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `apps/api/src/security/guards/*`, `apps/api/test/security/tenant-rbac-guards.spec.ts`. Missing audited Super Admin platform endpoints. |
+| Monorepo TypeScript, Lint & Build | **COMPLETE AND TESTED** | `tsconfig.base.json`, `apps/{api,web,mobile}/tsconfig.json`, `packages/{map-core,shared-types}/tsconfig.json`; `typecheck`, `lint`, `nest build`, `next build` (22/22 routes), `map-core`, and `shared-types` build cleanly. |
+| Shared Contracts (`@fleetos/shared-types`) | **COMPLETE AND TESTED** | `packages/shared-types/src/{index,security,api,fleet,telemetry,analytics}.ts`; strict TS, tested via `rbac-matrix.spec.ts`. |
+| Multi-Tenant Fail-Closed PostgreSQL RLS & `SECURITY DEFINER` Boundary | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** *(Blocked Locally on Postgres)* | `apps/api/prisma/migrations/20261205000004_harden_fail_closed_rls/migration.sql` + `000005_gps_webhook_replay_protection`; `PrismaService`, `JwtAuthGuard`, `TenantContextGuard`, `AuditService`, `AuthService`, `OrganizationsService`, `GpsService`, `TelemetryGateway`. Custom GUC `app.system_auth_context` and hardcoded DB passwords removed; unit-tested in `prisma-rls-context.spec.ts`; 25-table `FORCE RLS` + `fleetos_app` (`NOBYPASSRLS`) live test in `apps/api/test/integration/tenant-rls.integration.spec.ts` awaits PostgreSQL/CI execution. |
+| Database Credential Provisioning & Fail-Closed Secret Config | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `infra/scripts/provision-db-roles.{sh,ps1}`, `.github/workflows/ci.yml`, `apps/api/src/common/config/security.config.ts` (enforces non-placeholder secrets and distinct JWT secrets in `staging` and `production`). `provision-db-roles` not executed locally (no `psql`). |
+| GPS Webhook Raw-Body Capture, HMAC & Replay Protection | **COMPLETE AND TESTED** *(Service/HTTP Level; Live DB Replay Write Awaits Postgres)* | `apps/api/src/main.ts` (`rawBody: true`, `256kb` webhook body limit), `apps/api/src/gps/gps.controller.ts`, `apps/api/src/gps/gps.service.ts`, `apps/api/src/gps/adapters/gps-provider-adapter.interface.ts` (`GENERIC_WEBHOOK` & `THIRD_PARTY_WEBHOOK`). Verified over real Nest/Express HTTP requests in `apps/api/test/gps/webhook-security.spec.ts`. |
+| Authentication, Sessions, Argon2id & MFA | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `apps/api/src/auth/{auth.service.ts,auth.controller.ts,password.service.ts}`, `apps/api/src/common/crypto/encryption.service.ts`, `apps/api/test/security/*`. Unit-tested (Argon2id, lockout, MFA challenge, refresh reuse detection); missing `POST /auth/logout-all` (Phase G) & SMTP delivery (Phase K). |
+| RBAC & Guards (`JWT`, `Tenant`, `Permissions`) | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `apps/api/src/security/guards/*`, `apps/api/test/security/tenant-rbac-guards.spec.ts`. Audits both cross-tenant violations and `SUPER_ADMIN_TENANT_ACCESS`; dedicated Super Admin console endpoints planned for Phase K. |
 | Core Fleet CRUD (Vehicles, Drivers, Trips, Routes, Fuel, Maintenance, Alerts, Dashboard) | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `apps/api/src/{vehicles,drivers,trips,fuel,maintenance,alerts,dashboard}/*`, `apps/api/test/fleet/*`. Unit-tested with mocked Prisma; live PostgreSQL integration tests pending. |
-| PostGIS Spatial Schema & Queries | **PARTIALLY IMPLEMENTED** | `apps/api/prisma/schema.prisma` stores scalar `latitude`/`longitude` and `polygonJson`; `geofence-geometry.ts` computes spatial checks in TS. Real PostGIS `geometry` columns (`Point`, `LineString`, `Polygon`) and `GiST` indexes are **missing** from SQL migrations. |
-| Redis & BullMQ Background Workers | **NOT IMPLEMENTED** | `docker-compose.yml` defines Redis 7, but `bullmq` and `ioredis` are not installed in `apps/api` and no queues/workers exist. |
-| GPS Integration Engine & Webhook Security | **PARTIALLY IMPLEMENTED** | `apps/api/src/gps/*`: `SIMULATOR` & `GENERIC_WEBHOOK` adapters, deduplication, out-of-order guard, `ONLINE/STALE/OFFLINE` status, Socket.IO `/telemetry` implemented. **Defect:** `gps.controller.ts` hashes `JSON.stringify(body)` instead of raw request bytes (`rawBody`) and lacks replay timestamp window checks. Real hardware/OEM adapters are blocked pending vendor docs/credentials. |
-| Geographic Map UI (`@fleetos/map-core`, `FleetMapPanel`) | **PARTIALLY IMPLEMENTED** | `apps/web/src/components/map/FleetMapPanel.tsx` renders an SVG grid rather than MapLibre GL JS with real geographic tiles/clustering/routes. |
-| Private Document Storage (MinIO / S3) | **PARTIALLY IMPLEMENTED** | `apps/api/src/documents/documents.service.ts` validates MIME & 10MB limit and generates `org/<id>/docs/<uuid>` keys, but performs **no** actual MinIO/S3 binary upload, download, magic-byte inspection, or AV scan. |
-| Reports & Exports (CSV / PDF) | **PARTIALLY IMPLEMENTED** | `apps/api/src/reports/reports.service.ts` implements 7 reports + formula-safe CSV export (`reports-ai.spec.ts`). PDF export is **not implemented**. |
-| AI Fleet Assistant | **PARTIALLY IMPLEMENTED** | `apps/api/src/ai/ai-assistant.service.ts` enforces RBAC & tenant scope without raw SQL, but relies on keyword matching (`q.includes(...)`) with no real LLM tool-calling provider (`AI_PROVIDER` unused). |
-| Notifications & Email Delivery | **PARTIALLY IMPLEMENTED** | `Notification` model exists in `schema.prisma`, `AuthToken` creates hashed verification/reset tokens, but **no** SMTP/Mailpit/Push dispatch or user notification preferences exist. |
-| Web Frontend (`apps/web`) | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | 22 Next.js App Router pages (`login`, `register`, and all 17 nav sections) connected to `/api/v1/*` and build cleanly (`next build`), but live browser/Playwright E2E tests have not run. |
-| Mobile App (`apps/mobile`) | **PARTIALLY IMPLEMENTED** | `apps/mobile/app/*` + `src/lib/*` implement Expo Router screens and `expo-secure-store` token rotation (`tsc --noEmit` passes), but lack offline read cache/sync queue, push registration, and Android/iOS runtime verification. |
-| Subscriptions & Super Admin | **PARTIALLY IMPLEMENTED** | `EntitlementService` enforces `FREE_TRIAL`..`ENTERPRISE` vehicle/user/device quotas in backend; Super Admin platform console & audited tenant-support workflows are **missing**. |
-| CI/CD, Dockerfiles & Backups | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `.github/workflows/ci.yml`, `apps/{api,web}/Dockerfile`, `infra/scripts/{backup,restore}-postgres.sh` created; not yet executed in Docker/CI runtime. |
-| Live PostgreSQL + Redis + Hardware Execution | **BLOCKED BY EXTERNAL DEPENDENCY** | Host lacks `docker`, `psql`, `redis-server`, real GPS devices/OEM credentials, LLM API keys, and S3/SMTP runtime. |
+| PostGIS Spatial Schema & Queries | **PARTIALLY IMPLEMENTED** | `geofence-geometry.ts` computes spatial checks in TS over scalar coords/JSON; PostGIS `geometry` columns (`Point`, `LineString`, `Polygon`) and `GiST` indexes are scheduled for Phase C. |
+| Redis & BullMQ Background Workers | **NOT IMPLEMENTED** | `docker-compose.yml` defines Redis 7, but `bullmq` and `ioredis` are not installed in `apps/api` yet (Phase D). |
+| Commercial OEM GPS Connectors (Live Hardware/Vendor APIs) | **BLOCKED BY EXTERNAL DEPENDENCY** | `SIMULATOR`, `GENERIC_WEBHOOK`, and `THIRD_PARTY_WEBHOOK` adapters exist; real OEM adapters (Samsara, Geotab, Teltonika, etc.) require vendor specifications & authorized credentials. |
+| Geographic Map UI (`@fleetos/map-core`, `FleetMapPanel`) | **PARTIALLY IMPLEMENTED** | `apps/web/src/components/map/FleetMapPanel.tsx` still renders an SVG grid rather than MapLibre GL JS (Phase C). |
+| Private Document Storage (MinIO / S3) | **PARTIALLY IMPLEMENTED** | `apps/api/src/documents/documents.service.ts` validates MIME & 10MB limit and generates tenant-prefixed keys without real MinIO/S3 object storage (Phase F). |
+| Reports & Exports (CSV / PDF) | **PARTIALLY IMPLEMENTED** | `apps/api/src/reports/reports.service.ts` implements 7 reports + CSV export; PDF export is not implemented (Phase I). |
+| AI Fleet Assistant | **PARTIALLY IMPLEMENTED** | `apps/api/src/ai/ai-assistant.service.ts` uses RBAC-scoped keyword matching without an LLM provider (Phase H). |
+| Notifications & Email Delivery | **PARTIALLY IMPLEMENTED** | Schema & alert persistence exist without SMTP/Mailpit or push dispatch (Phase K). |
+| Web Frontend (`apps/web`) | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | 22 Next.js App Router pages build cleanly (`next build`); Playwright browser E2E suite pending (Phase L). |
+| Mobile App (`apps/mobile`) | **PARTIALLY IMPLEMENTED** | Expo Router screens & SecureStore auth exist (`tsc --noEmit` passes); offline cache/sync queue & Android/iOS build checks pending (Phase J). |
+| Subscriptions & Super Admin | **PARTIALLY IMPLEMENTED** | `EntitlementService` enforces quotas; billing webhooks & isolated Super Admin console pending (Phase K). |
+| Live PostgreSQL + Redis + MinIO Execution | **BLOCKED BY EXTERNAL DEPENDENCY** | Local Windows host lacks Docker, PostgreSQL, Redis, MinIO, SMTP, and external API credentials. |

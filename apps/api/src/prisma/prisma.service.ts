@@ -1,32 +1,102 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { Prisma, PrismaClient } from '@prisma/client';
+import {
+  DistanceUnit,
+  GpsIntegrationMode,
+  OrganizationStatus,
+  Prisma,
+  PrismaClient,
+  RoleCode,
+  UserStatus,
+} from '@prisma/client';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type SystemAuthPurpose =
-  | 'AUTH_LOGIN'
-  | 'AUTH_REGISTER'
-  | 'AUTH_SESSION_VERIFY'
-  | 'AUTH_REFRESH'
-  | 'AUTH_EMAIL_VERIFY'
-  | 'AUTH_PASSWORD_RESET'
-  | 'ORG_SWITCH'
-  | 'INVITE_ACCEPT'
-  | 'WEBHOOK_RESOLVE'
-  | 'AUDIT_SYSTEM';
+export interface VerifiedSessionRecord {
+  id: string;
+  userId: string;
+  activeOrganizationId: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  user: {
+    id: string;
+    email: string;
+    status: UserStatus;
+    isPlatformSuperAdmin: boolean;
+  };
+}
 
-const ALLOWED_SYSTEM_PURPOSES = new Set<SystemAuthPurpose>([
-  'AUTH_LOGIN',
-  'AUTH_REGISTER',
-  'AUTH_SESSION_VERIFY',
-  'AUTH_REFRESH',
-  'AUTH_EMAIL_VERIFY',
-  'AUTH_PASSWORD_RESET',
-  'ORG_SWITCH',
-  'INVITE_ACCEPT',
-  'WEBHOOK_RESOLVE',
-  'AUDIT_SYSTEM',
-]);
+export interface RefreshSessionRecord {
+  id: string;
+  userId: string;
+  activeOrganizationId: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  user: {
+    id: string;
+    email: string;
+    fullName: string;
+    phone: string | null;
+    mfaEnabled: boolean;
+    emailVerifiedAt: Date | null;
+    isPlatformSuperAdmin: boolean;
+    status: UserStatus;
+  };
+  activeOrganization: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    currency: string;
+    distanceUnit: DistanceUnit;
+  };
+}
+
+export interface ActiveUserMembershipRecord {
+  organizationId: string;
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    currency: string;
+    distanceUnit: DistanceUnit;
+    status: OrganizationStatus;
+  };
+  roleCode: RoleCode;
+  permissionCodes: string[];
+}
+
+export interface InvitationLookupRecord {
+  id: string;
+  organizationId: string;
+  email: string;
+  roleId: string;
+  roleCode: RoleCode;
+  invitedById: string | null;
+  expiresAt: Date;
+  acceptedAt: Date | null;
+}
+
+export interface ActiveWebhookIntegrationRecord {
+  id: string;
+  organizationId: string;
+  status: string;
+  credentialsEncrypted: string;
+  provider: {
+    code: string;
+    integrationMode: GpsIntegrationMode;
+  };
+}
+
+export interface SystemAuditLogRecordInput {
+  actorUserId: string | null;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  metadataJson?: Prisma.InputJsonValue;
+  ipAddress: string | null;
+  userAgent: string | null;
+}
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -35,7 +105,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   async onModuleInit(): Promise<void> {
     if (process.env.SKIP_DB_CONNECT === 'true' || !process.env.DATABASE_URL) {
-      this.logger.warn('Skipping eager PostgreSQL connection (DATABASE_URL unset or SKIP_DB_CONNECT=true).');
+      this.logger.warn(
+        'Skipping eager PostgreSQL connection (DATABASE_URL unset or SKIP_DB_CONNECT=true).',
+      );
       return;
     }
     try {
@@ -67,7 +139,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   /**
    * Executes database work inside a PostgreSQL transaction bound to a verified tenant organization ID.
-   * Sets transaction-local `app.current_organization_id` for PostgreSQL RLS defense in depth.
+   * Sets transaction-local `app.current_organization_id` for fail-closed PostgreSQL RLS.
    */
   async runInTenantTransaction<T>(
     organizationId: string,
@@ -84,20 +156,296 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow, transaction-local system context strictly for pre-tenant identity/session/webhook lookups.
-   * Core fleet & telemetry tables NEVER allow system bypass and remain 100% tenant-locked.
+   * Narrow SECURITY DEFINER boundary: resolves one session by primary key + matching user ID.
    */
-  async runInSystemAuthTransaction<T>(
-    purpose: SystemAuthPurpose,
-    fn: (tx: Prisma.TransactionClient) => Promise<T>,
-  ): Promise<T> {
-    if (!ALLOWED_SYSTEM_PURPOSES.has(purpose)) {
-      throw new Error(`Disallowed system auth context purpose: ${String(purpose)}`);
+  async verifyAccessSessionById(
+    sessionId: string,
+    userId: string,
+  ): Promise<VerifiedSessionRecord | null> {
+    if (!UUID_REGEX.test(sessionId) || !UUID_REGEX.test(userId)) {
+      return null;
     }
 
-    return this.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT set_config('app.system_auth_context', 'fleetos_auth_lookup', true)`;
-      return fn(tx);
-    });
+    const rows = await this.$queryRaw<
+      Array<{
+        id: string;
+        user_id: string;
+        active_organization_id: string;
+        expires_at: Date;
+        revoked_at: Date | null;
+        user_email: string;
+        user_status: UserStatus;
+        is_platform_super_admin: boolean;
+      }>
+    >`SELECT * FROM "public"."fn_auth_get_session_by_id"(CAST(${sessionId} AS uuid), CAST(${userId} AS uuid))`;
+
+    const row = rows[0];
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      userId: row.user_id,
+      activeOrganizationId: row.active_organization_id,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+      user: {
+        id: row.user_id,
+        email: row.user_email,
+        status: row.user_status,
+        isPlatformSuperAdmin: row.is_platform_super_admin,
+      },
+    };
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: resolves a refresh session exclusively by SHA-256 token hash.
+   */
+  async findSessionByRefreshHash(
+    refreshTokenHash: string,
+  ): Promise<RefreshSessionRecord | null> {
+    const rows = await this.$queryRaw<
+      Array<{
+        id: string;
+        user_id: string;
+        active_organization_id: string;
+        expires_at: Date;
+        revoked_at: Date | null;
+        user_email: string;
+        user_full_name: string;
+        user_phone: string | null;
+        user_mfa_enabled: boolean;
+        user_email_verified_at: Date | null;
+        user_is_platform_super_admin: boolean;
+        user_status: UserStatus;
+        org_name: string;
+        org_slug: string;
+        org_timezone: string;
+        org_currency: string;
+        org_distance_unit: DistanceUnit;
+      }>
+    >`SELECT * FROM "public"."fn_auth_find_session_by_refresh_hash"(${refreshTokenHash})`;
+
+    const row = rows[0];
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      userId: row.user_id,
+      activeOrganizationId: row.active_organization_id,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+      user: {
+        id: row.user_id,
+        email: row.user_email,
+        fullName: row.user_full_name,
+        phone: row.user_phone,
+        mfaEnabled: row.user_mfa_enabled,
+        emailVerifiedAt: row.user_email_verified_at,
+        isPlatformSuperAdmin: row.user_is_platform_super_admin,
+        status: row.user_status,
+      },
+      activeOrganization: {
+        id: row.active_organization_id,
+        name: row.org_name,
+        slug: row.org_slug,
+        timezone: row.org_timezone,
+        currency: row.org_currency,
+        distanceUnit: row.org_distance_unit,
+      },
+    };
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: lists ONLY active organization memberships belonging to userId.
+   */
+  async listUserActiveMemberships(userId: string): Promise<ActiveUserMembershipRecord[]> {
+    if (!UUID_REGEX.test(userId)) {
+      return [];
+    }
+
+    const rows = await this.$queryRaw<
+      Array<{
+        organization_id: string;
+        organization_name: string;
+        organization_slug: string;
+        organization_timezone: string;
+        organization_currency: string;
+        organization_distance_unit: DistanceUnit;
+        organization_status: OrganizationStatus;
+        role_code: RoleCode;
+        permission_codes: string[];
+      }>
+    >`SELECT * FROM "public"."fn_auth_list_user_memberships"(CAST(${userId} AS uuid))`;
+
+    return rows.map((row) => ({
+      organizationId: row.organization_id,
+      organization: {
+        id: row.organization_id,
+        name: row.organization_name,
+        slug: row.organization_slug,
+        timezone: row.organization_timezone,
+        currency: row.organization_currency,
+        distanceUnit: row.organization_distance_unit,
+        status: row.organization_status,
+      },
+      roleCode: row.role_code,
+      permissionCodes: row.permission_codes ?? [],
+    }));
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: revokes one explicit user session.
+   */
+  async revokeUserSession(sessionId: string, userId: string): Promise<number> {
+    if (!UUID_REGEX.test(sessionId) || !UUID_REGEX.test(userId)) {
+      return 0;
+    }
+
+    const rows = await this.$queryRaw<Array<{ revoked_count: number }>>`
+      SELECT "public"."fn_auth_revoke_session"(CAST(${sessionId} AS uuid), CAST(${userId} AS uuid)) AS "revoked_count"
+    `;
+    return rows[0]?.revoked_count ?? 0;
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: revokes all active sessions for one user (reuse detection / reset).
+   */
+  async revokeAllUserSessions(
+    userId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<number> {
+    if (!UUID_REGEX.test(userId)) {
+      return 0;
+    }
+
+    const client = tx ?? this;
+    const rows = await client.$queryRaw<Array<{ revoked_count: number }>>`
+      SELECT "public"."fn_auth_revoke_all_user_sessions"(CAST(${userId} AS uuid)) AS "revoked_count"
+    `;
+    return rows[0]?.revoked_count ?? 0;
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: atomically validates active membership in SQL and updates active org.
+   */
+  async switchUserSessionOrganization(
+    sessionId: string,
+    userId: string,
+    targetOrganizationId: string,
+  ): Promise<boolean> {
+    if (
+      !UUID_REGEX.test(sessionId) ||
+      !UUID_REGEX.test(userId) ||
+      !UUID_REGEX.test(targetOrganizationId)
+    ) {
+      return false;
+    }
+
+    const rows = await this.$queryRaw<Array<{ switched: boolean }>>`
+      SELECT "public"."fn_auth_switch_session_org"(
+        CAST(${sessionId} AS uuid),
+        CAST(${userId} AS uuid),
+        CAST(${targetOrganizationId} AS uuid)
+      ) AS "switched"
+    `;
+    return rows[0]?.switched === true;
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: resolves one invitation by SHA-256 token hash.
+   */
+  async findInvitationByTokenHash(
+    tokenHash: string,
+  ): Promise<InvitationLookupRecord | null> {
+    const rows = await this.$queryRaw<
+      Array<{
+        id: string;
+        organization_id: string;
+        email: string;
+        role_id: string;
+        role_code: RoleCode;
+        invited_by_id: string | null;
+        expires_at: Date;
+        accepted_at: Date | null;
+      }>
+    >`SELECT * FROM "public"."fn_auth_find_invitation_by_token_hash"(${tokenHash})`;
+
+    const row = rows[0];
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      organizationId: row.organization_id,
+      email: row.email,
+      roleId: row.role_id,
+      roleCode: row.role_code,
+      invitedById: row.invited_by_id,
+      expiresAt: row.expires_at,
+      acceptedAt: row.accepted_at,
+    };
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: resolves one active webhook integration config by UUID.
+   */
+  async resolveActiveWebhookIntegration(
+    configId: string,
+  ): Promise<ActiveWebhookIntegrationRecord | null> {
+    if (!UUID_REGEX.test(configId)) {
+      return null;
+    }
+
+    const rows = await this.$queryRaw<
+      Array<{
+        id: string;
+        organization_id: string;
+        status: string;
+        credentials_encrypted: string;
+        provider_code: string;
+        provider_integration_mode: GpsIntegrationMode;
+      }>
+    >`SELECT * FROM "public"."fn_gps_resolve_active_webhook_config"(CAST(${configId} AS uuid))`;
+
+    const row = rows[0];
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      organizationId: row.organization_id,
+      status: row.status,
+      credentialsEncrypted: row.credentials_encrypted,
+      provider: {
+        code: row.provider_code,
+        integrationMode: row.provider_integration_mode,
+      },
+    };
+  }
+
+  /**
+   * Narrow SECURITY DEFINER boundary: writes null-organization system audit events without bypassing tenant read/write RLS.
+   */
+  async insertSystemAuditLog(
+    entry: SystemAuditLogRecordInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    if (entry.actorUserId !== null && !UUID_REGEX.test(entry.actorUserId)) {
+      throw new Error('Invalid actorUserId for system audit log');
+    }
+
+    const metadataString =
+      entry.metadataJson !== undefined ? JSON.stringify(entry.metadataJson) : null;
+    const client = tx ?? this;
+
+    await client.$executeRaw`
+      SELECT "public"."fn_audit_insert_system_log"(
+        CAST(${entry.actorUserId} AS uuid),
+        ${entry.action},
+        ${entry.resourceType},
+        ${entry.resourceId},
+        CAST(${metadataString} AS jsonb),
+        ${entry.ipAddress},
+        ${entry.userAgent}
+      )
+    `;
   }
 }

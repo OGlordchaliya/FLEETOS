@@ -59,6 +59,21 @@ export class AuditService {
 
     try {
       if (tx) {
+        if (entry.organizationId === null) {
+          await this.prisma.insertSystemAuditLog(
+            {
+              actorUserId: data.actorUserId,
+              action: data.action,
+              resourceType: data.resourceType,
+              resourceId: data.resourceId,
+              metadataJson: data.metadataJson,
+              ipAddress: data.ipAddress,
+              userAgent: data.userAgent,
+            },
+            tx,
+          );
+          return;
+        }
         await tx.auditLog.create({ data });
         return;
       }
@@ -70,8 +85,14 @@ export class AuditService {
         return;
       }
 
-      await this.prisma.runInSystemAuthTransaction('AUDIT_SYSTEM', async (sysTx) => {
-        await sysTx.auditLog.create({ data });
+      await this.prisma.insertSystemAuditLog({
+        actorUserId: data.actorUserId,
+        action: data.action,
+        resourceType: data.resourceType,
+        resourceId: data.resourceId,
+        metadataJson: data.metadataJson,
+        ipAddress: data.ipAddress,
+        userAgent: data.userAgent,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';

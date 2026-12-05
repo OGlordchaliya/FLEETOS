@@ -254,6 +254,7 @@ model Organization {
   alerts               Alert[]
   notifications        Notification[]
   integrationConfigs   IntegrationConfig[]
+  webhookReceipts      WebhookReceipt[]
   gpsDevices           GpsDevice[]
   vehicleLocations     VehicleLocation[]
   telemetryEvents      TelemetryEvent[]
@@ -753,12 +754,30 @@ model IntegrationConfig {
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  provider     GpsProvider  @relation(fields: [providerId], references: [id], onDelete: Restrict)
-  devices      GpsDevice[]
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider        GpsProvider      @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  devices         GpsDevice[]
+  webhookReceipts WebhookReceipt[]
 
   @@index([organizationId, status])
   @@map("integration_configs")
+}
+
+model WebhookReceipt {
+  id                  String   @id @default(uuid()) @db.Uuid
+  organizationId      String   @map("organization_id") @db.Uuid
+  integrationConfigId String   @map("integration_config_id") @db.Uuid
+  replayKey           String   @map("replay_key") @db.VarChar(128)
+  requestTimestamp    DateTime @map("request_timestamp") @db.Timestamptz(6)
+  receivedAt          DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+  expiresAt           DateTime @map("expires_at") @db.Timestamptz(6)
+
+  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integrationConfig IntegrationConfig @relation(fields: [integrationConfigId], references: [id], onDelete: Cascade)
+
+  @@unique([integrationConfigId, replayKey])
+  @@index([organizationId, expiresAt])
+  @@map("webhook_receipts")
 }
 
 model GpsDevice {

@@ -1,23 +1,23 @@
 # FleetOS — Testing and Verification Report
 
-**Report Date:** 2026-12-05  
-**Latest Verified Commit:** `82decb0`
+**Execution Date:** 2026-12-05 (19:35–19:38 IST)  
+**Verified Revision:** Uncommitted Phase B working tree on top of `98142d6`
 
 ## 1. Executed Checks & Observed Results
 
-| Suite / Check | Command | Exit Code | Status | Scope / Limitations |
+| Suite / Check | Exact Command | Exit Code | Result | Scope & Limitations |
 |---|---|---|---|---|
 | TypeScript Typecheck | `npm.cmd run typecheck` | `0` | **PASS** | All 5 workspaces (`api`, `mobile`, `web`, `map-core`, `shared-types`). |
 | ESLint | `npm.cmd run lint` | `0` | **PASS** | `@fleetos/api` & `@fleetos/web` (zero warnings/errors). |
-| Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (22/22 routes), `map-core`, `shared-types`. |
-| Prisma Validate | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Validated with placeholder `DATABASE_URL`; no live DB connected. |
-| Unit & Security Tests | `npm.cmd test` | `0` | **PASS (46/46 unit, 5 skipped DB integration)** | 16 Vitest files passed (mocked Prisma/services); `test/integration/tenant-rls.integration.spec.ts` (5 tests) skipped locally when `RUN_DB_INTEGRATION_TESTS != true`. |
+| Prisma Schema Validation | `$env:DATABASE_URL='postgresql://fleetos:placeholder@localhost:5432/fleetos?schema=public'; npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Validated schema syntax cleanly; no live DB connected. |
+| Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (22/22 routes), `@fleetos/map-core`, `@fleetos/shared-types`. |
+| Unit, Security & HTTP Raw-Body Tests | `npm.cmd test` | `0` | **PASS (52/52 executed; 6 skipped)** | 17 Vitest files passed (includes real Express/Nest HTTP raw-body capture, whitespace/key-order HMAC, replay rejection, `256kb` limit, `SECURITY DEFINER` wrapper UUID guards, staging/prod secret validation, and mocked services). |
+| Live PostgreSQL RLS & `SECURITY DEFINER` Integration | `npm.cmd run test:rls --workspace @fleetos/api` *(via `test/integration/tenant-rls.integration.spec.ts`)* | `N/A` *(Skipped)* | **BLOCKED BY EXTERNAL DEPENDENCY** | **NOT EXECUTED locally:** `docker`, `psql`, WSL distros, and `redis-server` are absent on this Windows host. Suite is wired into `.github/workflows/ci.yml` against `postgis/postgis:16-3.4`. |
 
-## 2. Unverified / Missing Test Categories
+## 2. Other Unverified Test Categories (Scheduled Later Phases)
 
-- **Real PostgreSQL + RLS Integration Tests:** Suite **implemented** (`apps/api/test/integration/tenant-rls.integration.spec.ts`) and wired into `.github/workflows/ci.yml` (`npm run test:rls --workspace @fleetos/api` against `postgis/postgis:16-3.4` using non-superuser `fleetos_app`), **NOT EXECUTED locally** because `docker` / `psql` are absent on the host.
-- **PostGIS Spatial Tests:** NOT IMPLEMENTED / NOT EXECUTED.
-- **Redis & BullMQ Worker Recovery Tests:** NOT IMPLEMENTED / NOT EXECUTED.
-- **Playwright Web E2E Tests:** NOT IMPLEMENTED.
-- **Mobile Android/iOS Emulator & Offline Sync Tests:** NOT EXECUTED.
-- **Load, Performance & Backup Restore Execution Tests:** NOT EXECUTED.
+- **PostGIS Spatial Queries & MapLibre E2E:** Scheduled for Phase C.
+- **Redis & BullMQ Queue/Retry/Shutdown Tests:** Scheduled for Phase D.
+- **S3 / MinIO Document Upload & Magic-Byte Integration Tests:** Scheduled for Phase F.
+- **Playwright Web E2E Tests & Mobile Emulator/EAS Builds:** Scheduled for Phases J & L.
+- **Load, Performance & Backup Restore Drills:** Scheduled for Phase M.

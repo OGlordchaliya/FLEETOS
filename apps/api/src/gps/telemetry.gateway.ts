@@ -50,20 +50,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
         return;
       }
 
-      const session = await this.prisma.runInSystemAuthTransaction(
-        'AUTH_SESSION_VERIFY',
-        (tx) =>
-          tx.userSession.findUnique({
-            where: { id: claims.sid },
-            select: {
-              userId: true,
-              activeOrganizationId: true,
-              revokedAt: true,
-              expiresAt: true,
-              user: { select: { status: true } },
-            },
-          }),
-      );
+      const session = await this.prisma.verifyAccessSessionById(claims.sid, claims.sub);
 
       if (
         !session ||

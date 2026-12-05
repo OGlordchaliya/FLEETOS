@@ -22,5 +22,6 @@ if [ -f "${DUMP_FILE}.sha256" ]; then
   sha256sum -c "${DUMP_FILE}.sha256"
 fi
 
-pg_restore --no-owner --no-acl --clean --if-exists --dbname="${TARGET_DATABASE_URL}" "${DUMP_FILE}"
+PG_TARGET_URL="$(printf '%s' "${TARGET_DATABASE_URL}" | sed -E 's/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//g; s/[?&]$//')"
+pg_restore --no-owner --no-acl --clean --if-exists --dbname="${PG_TARGET_URL}" "${DUMP_FILE}"
 echo "Restore completed into target database."

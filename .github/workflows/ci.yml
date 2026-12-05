@@ -69,8 +69,11 @@ jobs:
       - name: Run unit and security test suites
         run: npm test
 
-      - name: Run PostgreSQL fail-closed RLS integration suite
-        env:
-          RUN_DB_INTEGRATION_TESTS: 'true'
-          APP_DATABASE_URL: postgresql://fleetos_app:fleetos_app_dev_only_change_me@localhost:5432/fleetos_test?schema=public
-        run: npm run test:rls --workspace @fleetos/api
+      - name: Provision ephemeral non-superuser DB role and run RLS integration suite
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          APP_PW="$(openssl rand -hex 24)"
+          FLEETOS_APP_DB_PASSWORD="${APP_PW}" bash infra/scripts/provision-db-roles.sh
+          export RUN_DB_INTEGRATION_TESTS=true
+          export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
+          npm run test:rls --workspace @fleetos/api

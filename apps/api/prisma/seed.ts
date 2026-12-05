@@ -1,44 +1,49 @@
-import { GpsIntegrationMode, PrismaClient, RoleCode } from '@prisma/client';
-import { PermissionCode, ROLE_PERMISSIONS, Role } from '@fleetos/shared-types';
+import prismaPkg from '@prisma/client';
+import sharedTypes from '@fleetos/shared-types';
+import type { GpsIntegrationMode, PrismaClient, RoleCode } from '@prisma/client';
+import type { Role } from '@fleetos/shared-types';
+
+const { GpsIntegrationMode: GpsModeEnum, PrismaClient: PrismaClientCtor } = prismaPkg;
+const { PermissionCode, ROLE_PERMISSIONS, Role: RoleEnum } = sharedTypes;
 
 const ROLE_METADATA: Record<Role, { name: string; description: string }> = {
-  [Role.PLATFORM_SUPER_ADMIN]: {
+  [RoleEnum.PLATFORM_SUPER_ADMIN]: {
     name: 'Platform Super Admin',
     description: 'Audited platform-wide administration across FleetOS.',
   },
-  [Role.ORG_OWNER]: {
+  [RoleEnum.ORG_OWNER]: {
     name: 'Organization Owner',
     description: 'Full administrative, billing, and operational control of an organization.',
   },
-  [Role.ORG_ADMIN]: {
+  [RoleEnum.ORG_ADMIN]: {
     name: 'Organization Admin',
     description: 'Organization user, fleet, and integration management excluding billing ownership.',
   },
-  [Role.FLEET_MANAGER]: {
+  [RoleEnum.FLEET_MANAGER]: {
     name: 'Fleet Manager',
     description: 'Manages vehicles, drivers, trips, fuel, maintenance, documents, and reports.',
   },
-  [Role.OPERATIONS_MANAGER]: {
+  [RoleEnum.OPERATIONS_MANAGER]: {
     name: 'Operations Manager',
     description: 'Manages live operations, trips, geofences, alerts, and operational analytics.',
   },
-  [Role.DISPATCHER]: {
+  [RoleEnum.DISPATCHER]: {
     name: 'Dispatcher',
     description: 'Creates and assigns trips and monitors live vehicle tracking.',
   },
-  [Role.MAINTENANCE_MANAGER]: {
+  [RoleEnum.MAINTENANCE_MANAGER]: {
     name: 'Maintenance Manager',
     description: 'Manages vehicle service schedules, repair records, and compliance documents.',
   },
-  [Role.ACCOUNTANT]: {
+  [RoleEnum.ACCOUNTANT]: {
     name: 'Accountant',
     description: 'Accesses fuel, maintenance, billing, and financial export reports.',
   },
-  [Role.DRIVER]: {
+  [RoleEnum.DRIVER]: {
     name: 'Driver',
     description: 'Views assigned vehicles and trips and updates own trip/fuel entries.',
   },
-  [Role.VIEWER]: {
+  [RoleEnum.VIEWER]: {
     name: 'Viewer',
     description: 'Read-only access to authorized fleet dashboards and reports.',
   },
@@ -64,7 +69,7 @@ export async function seedRbacCatalog(prisma: PrismaClient): Promise<void> {
     permissionMap.set(code, record.id);
   }
 
-  for (const roleKey of Object.values(Role)) {
+  for (const roleKey of Object.values(RoleEnum)) {
     const meta = ROLE_METADATA[roleKey];
     const roleCode = roleKey as unknown as RoleCode;
     const role = await prisma.role.upsert({
@@ -110,13 +115,19 @@ async function seedGpsProviders(prisma: PrismaClient): Promise<void> {
     {
       code: 'SIMULATOR',
       name: 'FleetOS Development GPS Simulator',
-      integrationMode: GpsIntegrationMode.SIMULATOR,
+      integrationMode: GpsModeEnum.SIMULATOR,
       requiresApproval: false,
     },
     {
       code: 'GENERIC_WEBHOOK',
       name: 'Authorized Third-Party Telematics Webhook (HMAC-SHA256)',
-      integrationMode: GpsIntegrationMode.GENERIC_WEBHOOK,
+      integrationMode: GpsModeEnum.GENERIC_WEBHOOK,
+      requiresApproval: false,
+    },
+    {
+      code: 'THIRD_PARTY_WEBHOOK',
+      name: 'Provider-Signed Webhook Adapter (x-webhook-signature + timestamp)',
+      integrationMode: GpsModeEnum.THIRD_PARTY_HARDWARE,
       requiresApproval: false,
     },
   ];
@@ -131,7 +142,7 @@ async function seedGpsProviders(prisma: PrismaClient): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const prisma = new PrismaClient();
+  const prisma = new PrismaClientCtor();
   try {
     await seedRbacCatalog(prisma);
     await seedGpsProviders(prisma);
@@ -140,6 +151,10 @@ async function main(): Promise<void> {
   }
 }
 
-if (require.main === module) {
-  void main();
+const invokedScript = (process.argv[1] ?? '').replace(/\\/g, '/');
+if (invokedScript.endsWith('/seed.ts') || invokedScript.endsWith('/seed.js')) {
+  void main().catch((error: unknown) => {
+    console.error('Database seed failed:', error);
+    process.exitCode = 1;
+  });
 }

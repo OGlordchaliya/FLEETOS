@@ -1,20 +1,36 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-05  
-**Current Phase:** Phase A (Audit Complete) & Phase B (Fail-Closed RLS & Security Hardening Code Complete -> Ready for Phase C)
+**Current Phase:** Phase B Implementation & Unit/HTTP Verification Complete — **Awaiting Live PostgreSQL Execution for Phase B Acceptance Gate** (Phase C Blocked Until Gate Passes)
 
-## Completed & Verified (Code, Build & Unit/Security Test Level)
-- **Phase A Audit Deliverables:** Generated all 8 architectural, security, database, GPS, testing, roadmap, and status documents.
-- **Phase B Multi-Tenant Fail-Closed RLS Hardening:**
-  - Added migration `apps/api/prisma/migrations/20261205000004_harden_fail_closed_rls/migration.sql` creating non-superuser `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`), enabling `FORCE ROW LEVEL SECURITY`, and replacing all fail-open `COALESCE(...) = ''` clauses with strict `NULLIF(current_setting('app.current_organization_id', true), '')::uuid` policies on 19 core tables plus narrow `app.system_auth_context = 'fleetos_auth_lookup'` lookup policies on the 5 pre-tenant identity/config tables.
-  - Added `PrismaService.runInSystemAuthTransaction(purpose, fn)` and refactored `JwtAuthGuard`, `TenantContextGuard`, `AuditService`, `AuthService`, `OrganizationsService`, `GpsService`, and `TelemetryGateway` to eliminate all raw `this.prisma.*` queries on RLS-protected tables and audit `SUPER_ADMIN_TENANT_ACCESS`.
-  - Added `apps/api/test/security/prisma-rls-context.spec.ts` and `apps/api/test/integration/tenant-rls.integration.spec.ts` (wired into `.github/workflows/ci.yml` against `postgis/postgis:16-3.4`).
-- **Workspace Checks:** `typecheck` (5/5 workspaces PASS), `lint` (PASS), `build` (`nest build`, `next build` 22/22 routes, `map-core`, `shared-types` PASS), `prisma:validate` (PASS), Vitest unit/security suites (**16 files / 46 tests PASS**, **1 file / 5 DB integration tests skipped locally**).
+---
 
-## External Dependencies Blocking Local Live Runtime
-- **Docker / PostgreSQL 16 + PostGIS 3.4 / Redis 7:** Not installed in local Windows `PATH`; live execution of `prisma migrate deploy`, `tenant-rls.integration.spec.ts` against `fleetos_app`, and future BullMQ runtime tests require Docker Desktop or external `DATABASE_URL`/`REDIS_URL` (CI runs PostgreSQL/PostGIS RLS checks automatically on push).
-- **MinIO / S3, SMTP, LLM API Key, Real GPS Vendor Credentials:** Required for live end-to-end verification of Phases F, H, K, and real hardware telematics.
+## 1. Phase B Acceptance Gate Evaluation (Per Part 18)
 
-## Next Immediate Phase (Phase C)
-1. Replace SVG `apps/web/src/components/map/FleetMapPanel.tsx` with real MapLibre GL JS + OSM tiles + clustering + route/geofence overlays + live/stale/offline/simulated vehicle state distinction.
-2. Add PostGIS extension (`CREATE EXTENSION IF NOT EXISTS postgis`) + geometry columns (`Point`, `LineString`, `Geometry`) + GiST spatial indexes and spatial query helpers in API migrations/services.
+| Acceptance Criterion | Status | Evidence / Blocker |
+|---|---|---|
+| System-auth security design is defensible | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | Replaced spoofable `app.system_auth_context` GUC bypass with 9 narrow `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`) owned by `NOLOGIN` role `fleetos_auth_definer` in `migration 0004`; zero `fleetos_auth_definer` table grants on 20 fleet/telemetry tables. Awaits live Postgres run. |
+| Unnecessary system-auth access removed | **COMPLETE AND TESTED** | Deleted `PrismaService.runInSystemAuthTransaction`; refactored `AuthService.register`, `confirmEmailVerification`, `confirmPasswordReset` onto standard transactions/tenant RLS. Zero remaining callers in `apps/api/src`. |
+| Tenant RLS policies verified | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | All 25 tenant tables (`subscriptions`..`audit_logs` + `webhook_receipts`) enforce `FORCE ROW LEVEL SECURITY` + `fn_current_tenant_id()`. Live SQL verification in `tenant-rls.integration.spec.ts` skipped locally (no Postgres/Docker). |
+| Cross-tenant access attempts denied | **PARTIALLY VERIFIED (App PASS / SQL BLOCKED)** | `TenantContextGuard` unit tests pass (`5/5`); PostgreSQL SQL RLS cross-tenant `SELECT/INSERT/UPDATE/DELETE` tests written in `tenant-rls.integration.spec.ts` awaiting Postgres. |
+| Missing/invalid tenant context fails closed | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `PrismaService.runInTenantTransaction` rejects invalid UUIDs before SQL (`prisma-rls-context.spec.ts`); SQL `fn_current_tenant_id()` evaluates empty/malformed GUCs to `NULL` (tested in `tenant-rls.integration.spec.ts`, awaiting Postgres). |
+| Connection-pool tenant leakage tested | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `connection_limit=1` pool GUC reset test implemented in `tenant-rls.integration.spec.ts`, awaiting Postgres. |
+| Real non-superuser DB role used in tests | **IMPLEMENTED BUT NOT RUNTIME-VERIFIED** | `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`) dynamically provisioned in `provision-db-roles.sh` + CI for `test:rls`, awaiting Postgres. |
+| Hardcoded DB passwords removed from migrations | **COMPLETE AND TESTED** | Zero password literals in migrations `0001`–`0005`, `ci.yml`, `.env.example`, or `tenant-rls.integration.spec.ts`. |
+| GPS raw-body capture works | **COMPLETE AND TESTED** | `main.ts` (`rawBody: true`, `256kb` parser on `/api/v1/gps/webhooks`) + `GpsController` verified over real Nest/Express HTTP requests (`webhook-security.spec.ts`). |
+| HMAC verification uses original request bytes | **COMPLETE AND TESTED** | Whitespace alterations, modified bytes, and key reordering under existing signature all rejected (`401`); non-canonical raw JSON signed over original bytes accepted (`200`). |
+| Replay protection implemented & tested | **COMPLETE AND TESTED** *(Service/HTTP; DB Write Awaits Postgres)* | Timestamp window (`±300s`/`+60s`), `webhook_receipts` (`P2002` duplicate rejection), `GPS_WEBHOOK_REPLAY_DETECTED` audit, malformed/oversized rejection tested in `webhook-security.spec.ts`. |
+| TypeScript, builds & unit/security tests pass | **COMPLETE AND TESTED** | `typecheck`, `lint`, `prisma:validate`, `nest build`, `next build` (22/22 routes), `map-core`, `shared-types`, and `vitest run` (`17` files / `52` tests PASS, `6` DB tests skipped) exited `0` on `2026-12-05`. |
+| Documentation matches implementation | **COMPLETE AND TESTED** | All 8 root `.md` audit/status reports updated directly from observed files and tool results. |
+
+---
+
+## 2. External Dependencies Blocking Runtime Verification
+
+1. **Docker Desktop / PostgreSQL 16 + PostGIS 3.4 / Redis 7:** Not installed on this Windows host. Live execution of `prisma migrate deploy`, `provision-db-roles`, `prisma:seed`, and `npm run test:rls` requires running GitHub Actions CI (`ci.yml`) or providing a reachable `DATABASE_URL` / `FLEETOS_APP_DB_PASSWORD`.
+2. **MinIO / S3, SMTP, LLM API Key, Real GPS Vendor Credentials:** Required before runtime verification of Phases F, H, K, and commercial OEM hardware integrations.
+
+---
+
+## 3. Next Required Action Before Phase C
+- Execute PostgreSQL `prisma migrate deploy`, `infra/scripts/provision-db-roles.sh`, and `npm run test:rls --workspace @fleetos/api` against real PostgreSQL 16 (`postgis/postgis:16-3.4`) to close the runtime PostgreSQL gate before beginning **Phase C (MapLibre GL JS & PostGIS Spatial Infrastructure)**.

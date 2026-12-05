@@ -2,17 +2,19 @@
 
 **Review Date:** 2026-12-05
 
-## 1. Inspected Schema & Migrations
+## 1. Schema & Migrations (`apps/api/prisma`)
 
-- **Schema:** `apps/api/prisma/schema.prisma` (25 models, 17 enums, UUID primary keys, composite tenant indexes, unique constraints, cascade/restrict FKs).
+- **Schema:** `apps/api/prisma/schema.prisma` (26 models, 17 enums, UUID primary keys, composite tenant indexes, unique constraints, cascade/restrict FKs).
 - **Migrations:**
   1. `20261205000001_init_security_foundation` — Users, Organizations, Roles, Permissions, RolePermissions, OrganizationMemberships, UserSessions, AuthTokens, AuditLogs.
   2. `20261205000002_core_fleet_modules` — Subscriptions, OrganizationInvitations, Vehicles, Drivers, VehicleAssignments, Routes, Trips, TripEvents, FuelRecords, MaintenanceSchedules, MaintenanceRecords, Documents, Alerts, Notifications.
   3. `20261205000003_gps_geofencing` — GpsProviders, IntegrationConfigs, GpsDevices, VehicleLocations, TelemetryEvents, Geofences, GeofenceVehicles, GeofenceEvents.
-  4. `20261205000004_harden_fail_closed_rls` — Non-superuser `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`), `FORCE ROW LEVEL SECURITY`, fail-closed UUID-cast RLS policies across all 19 fleet/telemetry tables, and narrow `app.system_auth_context = 'fleetos_auth_lookup'` policies on the 5 pre-tenant identity/config tables.
+  4. `20261205000004_harden_fail_closed_rls` — Password-free role provisioning (`fleetos_app`, `fleetos_auth_definer`), immutable `public.fn_current_tenant_id()`, `FORCE ROW LEVEL SECURITY` across all 24 initial tenant tables, elimination of fail-open `COALESCE` / user-settable GUC bypasses, and 9 least-privilege `SECURITY DEFINER` auth/bootstrap functions (`SET search_path = pg_catalog, public`).
+  5. `20261205000005_gps_webhook_replay_protection` — Adds tenant-scoped `webhook_receipts` table (`(integration_config_id, replay_key)` unique constraint, `(organization_id, expires_at)` index) with `FORCE ROW LEVEL SECURITY` and strict tenant-only policy.
 
-## 2. Verified Gaps & Remediation Status
+## 2. Database Verification Status
 
-1. **RLS Fail-Open & Missing `FORCE ROW LEVEL SECURITY` (Phase B — Code/SQL Implemented, Live DB Run Pending):** Replaced in `20261205000004_harden_fail_closed_rls`, backed by `PrismaService.runInSystemAuthTransaction` and `apps/api/test/integration/tenant-rls.integration.spec.ts` (wired into `.github/workflows/ci.yml` against `postgis/postgis:16-3.4`).
-2. **PostGIS Not Yet Enabled in Migrations (Phase C):** Neither `CREATE EXTENSION IF NOT EXISTS postgis;` nor `geometry(Point, 4326)` (`vehicle_locations`, `telemetry_events`), `geometry(LineString, 4326)` (`trips`), `geometry(Geometry, 4326)` (`geofences`), nor `USING GIST` spatial indexes exist in SQL migrations yet.
-3. **Runtime Verification Blocked Locally:** `prisma validate` and `prisma generate` pass, but `prisma migrate deploy`, `prisma:seed`, and `test:rls` have NOT executed locally because PostgreSQL/Docker are absent on this Windows host.
+- **Schema Validation & Prisma Client Generation:** **PASS** (`prisma validate`, `prisma generate` exit `0` after adding `WebhookReceipt`).
+- **Role Provisioning Security:** Migrations contain **zero hardcoded passwords**; `infra/scripts/provision-db-roles.sh` and `.ps1` bind `FLEETOS_APP_DB_PASSWORD` via `psql -v app_password=...`.
+- **PostgreSQL Live RLS Integration (`apps/api/test/integration/tenant-rls.integration.spec.ts`):** Covers all 25 RLS tables, missing & malformed (`'not-a-valid-uuid'`) tenant context failure, custom GUC & `SET ROLE` spoofing denial, read/insert/update/delete cross-tenant isolation, `connection_limit=1` pool cleanup, and `SECURITY DEFINER` constraints. **NOT EXECUTED locally** (`docker` / `psql` absent on Windows host; wired into `.github/workflows/ci.yml` against `postgis/postgis:16-3.4`).
+- **PostGIS Spatial Columns & Indexes (Phase C):** Not yet added (`CREATE EXTENSION IF NOT EXISTS postgis` in `infra/docker/postgres-init.sql` only; table geometry columns + GiST indexes pending Phase C).

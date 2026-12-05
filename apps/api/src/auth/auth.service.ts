@@ -90,7 +90,7 @@ export class AuthService {
     const refreshTokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
     const refreshExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
 
-    const created = await this.prisma.runInSystemAuthTransaction('AUTH_REGISTER', async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       const ownerRole = await tx.role.upsert({
         where: { code: RoleCode.ORG_OWNER },
         update: {},
@@ -193,27 +193,9 @@ export class AuthService {
 
   async login(dto: LoginDto, meta: RequestClientMeta): Promise<LoginOutcome> {
     const normalizedEmail = dto.email.trim().toLowerCase();
-    const user = await this.prisma.runInSystemAuthTransaction('AUTH_LOGIN', (tx) =>
-      tx.user.findUnique({
-        where: { email: normalizedEmail },
-        include: {
-          memberships: {
-            where: { status: MembershipStatus.ACTIVE },
-            orderBy: { joinedAt: 'asc' },
-            include: {
-              organization: true,
-              role: {
-                include: {
-                  permissions: {
-                    include: { permission: true },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
-    );
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+    });
 
     if (!user) {
       throw new UnauthorizedException('Invalid email or password.');
@@ -230,6 +212,8 @@ export class AuthService {
       });
     }
 
+    const memberships = await this.prisma.listUserActiveMemberships(user.id);
+
     const passwordValid = await this.passwordService.verify(user.passwordHash, dto.password);
     if (!passwordValid) {
       const nextAttempts = user.failedLoginAttempts + 1;
@@ -244,7 +228,7 @@ export class AuthService {
         },
       });
       await this.auditService.record({
-        organizationId: user.memberships[0]?.organizationId ?? null,
+        organizationId: memberships[0]?.organizationId ?? null,
         actorUserId: user.id,
         action: shouldLock ? 'AUTH_ACCOUNT_LOCKED' : 'AUTH_LOGIN_FAILED',
         resourceType: 'User',
@@ -274,7 +258,7 @@ export class AuthService {
       const secret = this.encryptionService.decryptSecret(user.mfaSecretEncrypted, user.id);
       if (!this.encryptionService.verifyTotpCode(secret, dto.totpCode)) {
         await this.auditService.record({
-          organizationId: user.memberships[0]?.organizationId ?? null,
+          organizationId: memberships[0]?.organizationId ?? null,
           actorUserId: user.id,
           action: 'AUTH_MFA_FAILED',
           resourceType: 'User',
@@ -286,7 +270,7 @@ export class AuthService {
       }
     }
 
-    const activeMembership = user.memberships.find(
+    const activeMembership = memberships.find(
       (m) => m.organization.status !== OrganizationStatus.SUSPENDED,
     );
     if (!activeMembership) {
@@ -337,10 +321,8 @@ export class AuthService {
       return createdSession;
     });
 
-    const role = activeMembership.role.code as unknown as Role;
-    const dbPermissions = activeMembership.role.permissions.map(
-      (rp) => rp.permission.code as PermissionCode,
-    );
+    const role = activeMembership.roleCode as unknown as Role;
+    const dbPermissions = activeMembership.permissionCodes as PermissionCode[];
     const permissions = dbPermissions.length > 0 ? dbPermissions : getPermissionsForRole(role);
 
     const accessToken = await this.signAccessToken({
@@ -370,15 +352,7 @@ export class AuthService {
     }
 
     const tokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
-    const existingSession = await this.prisma.runInSystemAuthTransaction('AUTH_REFRESH', (tx) =>
-      tx.userSession.findUnique({
-        where: { refreshTokenHash: tokenHash },
-        include: {
-          user: true,
-          activeOrganization: true,
-        },
-      }),
-    );
+    const existingSession = await this.prisma.findSessionByRefreshHash(tokenHash);
 
     if (!existingSession) {
       throw new UnauthorizedException('Invalid refresh session.');
@@ -386,12 +360,7 @@ export class AuthService {
 
     // Reuse detection: if an already-rotated session token is presented again, revoke all sessions for this user.
     if (existingSession.revokedAt !== null) {
-      await this.prisma.runInSystemAuthTransaction('AUTH_REFRESH', (tx) =>
-        tx.userSession.updateMany({
-          where: { userId: existingSession.userId, revokedAt: null },
-          data: { revokedAt: new Date() },
-        }),
-      );
+      await this.prisma.revokeAllUserSessions(existingSession.userId);
       await this.auditService.record({
         organizationId: existingSession.activeOrganizationId,
         actorUserId: existingSession.userId,
@@ -493,12 +462,7 @@ export class AuthService {
   }
 
   async logout(auth: AuthContext, meta: RequestClientMeta): Promise<void> {
-    await this.prisma.runInSystemAuthTransaction('AUTH_SESSION_VERIFY', (tx) =>
-      tx.userSession.updateMany({
-        where: { id: auth.sessionId, userId: auth.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      }),
-    );
+    await this.prisma.revokeUserSession(auth.sessionId, auth.userId);
 
     await this.auditService.record({
       organizationId: auth.organizationId,
@@ -601,7 +565,7 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification token.');
     }
 
-    await this.prisma.runInSystemAuthTransaction('AUTH_EMAIL_VERIFY', async (tx) => {
+    await this.prisma.$transaction(async (tx) => {
       await tx.authToken.update({
         where: { id: record.id },
         data: { usedAt: new Date() },
@@ -683,7 +647,7 @@ export class AuthService {
 
     const newHash = await this.passwordService.hash(newPassword);
 
-    await this.prisma.runInSystemAuthTransaction('AUTH_PASSWORD_RESET', async (tx) => {
+    await this.prisma.$transaction(async (tx) => {
       await tx.authToken.update({
         where: { id: record.id },
         data: { usedAt: new Date() },
@@ -696,10 +660,7 @@ export class AuthService {
           lockedUntil: null,
         },
       });
-      await tx.userSession.updateMany({
-        where: { userId: record.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      await this.prisma.revokeAllUserSessions(record.userId, tx);
       await this.auditService.record(
         {
           organizationId: null,
@@ -718,22 +679,14 @@ export class AuthService {
   }
 
   async getMe(auth: AuthContext): Promise<AuthMeResponse> {
-    const user = await this.prisma.runInSystemAuthTransaction('AUTH_SESSION_VERIFY', (tx) =>
-      tx.user.findUniqueOrThrow({
+    const [user, memberships] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({
         where: { id: auth.userId },
-        include: {
-          memberships: {
-            where: { status: MembershipStatus.ACTIVE },
-            include: {
-              organization: true,
-              role: true,
-            },
-          },
-        },
       }),
-    );
+      this.prisma.listUserActiveMemberships(auth.userId),
+    ]);
 
-    const activeOrg = user.memberships.find((m) => m.organizationId === auth.organizationId);
+    const activeOrg = memberships.find((m) => m.organizationId === auth.organizationId);
     if (!activeOrg) {
       throw new ForbiddenException('Active organization membership not found.');
     }
@@ -743,8 +696,8 @@ export class AuthService {
       activeOrganization: this.toOrganizationSummary(activeOrg.organization),
       role: auth.role,
       permissions: auth.permissions,
-      memberships: user.memberships.map((m) => {
-        const mRole = m.role.code as unknown as Role;
+      memberships: memberships.map((m) => {
+        const mRole = m.roleCode as unknown as Role;
         return {
           organizationId: m.organizationId,
           organizationName: m.organization.name,

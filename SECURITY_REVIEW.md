@@ -2,21 +2,47 @@
 
 **Review Date:** 2026-12-05
 
-## 1. Confirmed Critical & High Security Findings
+## 1. Phase B Security Remediations
 
-1. **[CRITICAL — REMEDIATED IN CODE, PENDING LIVE DB RUN] Fail-Open PostgreSQL RLS Policies (`migrations/20261205000001..003`)**
-   - **Defect:** Prior migrations evaluated `COALESCE(current_setting('app.current_organization_id', true), '') = '' OR organization_id::text = current_setting('app.current_organization_id', true)`, omitted `FORCE ROW LEVEL SECURITY`, and only defined a superuser role (`fleetos`) which bypasses RLS.
-   - **Implemented Phase B Fix:** Added `apps/api/prisma/migrations/20261205000004_harden_fail_closed_rls/migration.sql` which creates non-superuser `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`), enables `FORCE ROW LEVEL SECURITY`, and enforces strict fail-closed `organization_id = NULLIF(current_setting('app.current_organization_id', true), '')::uuid` on all 19 core fleet/telemetry tables. Added narrow `PrismaService.runInSystemAuthTransaction(purpose, fn)` (`app.system_auth_context = 'fleetos_auth_lookup'`) exclusively for pre-tenant auth/session/invite/webhook lookups across the 5 identity/config tables (`organization_memberships`, `user_sessions`, `organization_invitations`, `integration_configs`, and null-org `audit_logs` inserts). Refactored `JwtAuthGuard`, `TenantContextGuard`, `AuditService`, `AuthService`, `OrganizationsService`, `GpsService`, and `TelemetryGateway` to eliminate raw `this.prisma.*` calls on RLS-protected tables.
-   - **Remaining Runtime Verification:** Execute `20261205000004_harden_fail_closed_rls` and `apps/api/test/integration/tenant-rls.integration.spec.ts` against live PostgreSQL (`postgis/postgis:16-3.4` in CI or local Docker).
-2. **[HIGH] Webhook HMAC Computed Over Re-Serialized JSON (`apps/api/src/gps/gps.controller.ts:143`)**
-   - **Defect:** Uses `JSON.stringify(body)` instead of raw HTTP request bytes, breaking real vendor signatures and omitting replay timestamp checks.
-   - **Fix (Phase E):** Enable `rawBody: true` in NestJS `NestFactory.create(AppModule, { rawBody: true })`, verify HMAC over exact `req.rawBody` bytes, and reject stale/replayed webhook timestamps.
-3. **[HIGH] Document Storage Metadata-Only (`apps/api/src/documents/documents.service.ts`)**
-   - **Defect:** Validates MIME strings in DTOs only without binary upload, magic-byte inspection, private S3/MinIO object storage, or malware scanning hooks.
-   - **Fix (Phase F):** Implement `@aws-sdk/client-s3` (MinIO locally), magic-byte validation, private bucket streaming/presigned URLs, and AV scanner integration interface.
-4. **[MEDIUM — PARTIALLY REMEDIATED IN PHASE B] Super Admin & Audit Boundaries (`apps/api/src/security/guards/tenant-context.guard.ts`)**
-   - **Implemented:** `TenantContextGuard` now validates UUID format on `x-organization-id`, runs membership checks inside `runInTenantTransaction(targetOrganizationId, ...)`, and explicitly records `SUPER_ADMIN_TENANT_ACCESS` audit events when `isSuperAdmin` switches organizations via header.
-   - **Remaining (Phase K):** Build a dedicated, isolated Super Admin API controller and console guarded by `SuperAdminGuard`.
-5. **[MEDIUM] Dependency Advisories & Session Controls**
-   - `POST /auth/logout-all` is missing (`AuthService.confirmPasswordReset` revokes all sessions, but users cannot manually revoke all sessions).
-   - Transitive `next`/`expo` `npm audit` findings remain tracked.
+### 1.1 Fail-Open RLS Policies Eliminated (`migrations/20261205000001..003` -> `000004` & `000005`)
+- **Prior Defect:** Migrations `001`–`003` allowed rows through whenever `current_setting('app.current_organization_id', true)` was empty (`COALESCE(...) = ''`), omitted `FORCE ROW LEVEL SECURITY`, and left runtime connections on the schema superuser (`fleetos`). A follow-up draft also relied on a user-settable GUC (`app.system_auth_context`) for auth lookups.
+- **Implemented Remediation:**
+  - `apps/api/prisma/migrations/20261205000004_harden_fail_closed_rls/migration.sql` & `20261205000005_gps_webhook_replay_protection/migration.sql` enforce `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 25 tenant-scoped tables.
+  - Added immutable helper `public.fn_current_tenant_id()` which validates UUID syntax before casting `app.current_organization_id`, ensuring missing, empty, OR malformed tenant contexts evaluate to `NULL` (returning 0 rows on reads and blocking inserts via `WITH CHECK`).
+  - Removed the user-settable `app.system_auth_context` GUC bypass and `PrismaService.runInSystemAuthTransaction` completely.
+  - All 20 core fleet, telemetry, and webhook-receipt tables (`subscriptions`, `vehicles`, `drivers`, `vehicle_assignments`, `routes`, `trips`, `trip_events`, `fuel_records`, `maintenance_schedules`, `maintenance_records`, `documents`, `alerts`, `notifications`, `gps_devices`, `vehicle_locations`, `telemetry_events`, `geofences`, `geofence_vehicles`, `geofence_events`, `webhook_receipts`) enforce strict zero-exception tenant isolation.
+
+### 1.2 Audited System-Auth Boundary (`SECURITY DEFINER` + Dedicated `NOLOGIN` Role)
+Every caller of the legacy `runInSystemAuthTransaction` helper was audited:
+- **Eliminated completely (`3` operations):** `AuthService.register` now sets `app.current_organization_id` transaction-locally right after creating the `Organization` and runs all child inserts under normal tenant RLS; `AuthService.confirmEmailVerification` and `AuthService.confirmPasswordReset` run `auth_tokens`/`users` updates in normal `$transaction` + targeted helper calls.
+- **Converted to narrow `SECURITY DEFINER` boundary functions (`9` functions):** Owned by `NOLOGIN` role `fleetos_auth_definer` (`NOSUPERUSER NOBYPASSRLS`), pinned with `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC`, and `GRANT EXECUTE ... TO fleetos_app`:
+  1. `fn_auth_get_session_by_id(p_session_id, p_user_id)` — `JwtAuthGuard` / `TelemetryGateway` active session lookup requiring matching session & user UUIDs.
+  2. `fn_auth_find_session_by_refresh_hash(p_refresh_token_hash)` — opaque SHA-256 refresh token lookup.
+  3. `fn_auth_list_user_memberships(p_user_id)` — active memberships & permissions for `login` / `getMe` scoped to one `user_id`.
+  4. `fn_auth_revoke_session(p_session_id, p_user_id)` — single session revocation (`logout`).
+  5. `fn_auth_revoke_all_user_sessions(p_user_id)` — refresh reuse detection & password reset revocation.
+  6. `fn_auth_switch_session_org(p_session_id, p_user_id, p_target_organization_id)` — atomically checks active membership and non-suspended target org in SQL before switching `user_sessions.active_organization_id`.
+  7. `fn_auth_find_invitation_by_token_hash(p_token_hash)` — SHA-256 invite lookup before `runInTenantTransaction` writes membership.
+  8. `fn_gps_resolve_active_webhook_config(p_config_id)` — resolves one active webhook integration config (`credentials_encrypted` remains AES-256-GCM ciphertext).
+  9. `fn_audit_insert_system_log(...)` — inserts `audit_logs` strictly with `organization_id = NULL` (`fleetos_auth_definer` has zero `SELECT` permission on `audit_logs`).
+- **Security Properties & Documented Limitations:**
+  - Setting any custom PostgreSQL GUC (`SELECT set_config('app.*', ...)`) grants **zero** privilege; `fleetos_app` has no membership in `fleetos_auth_definer` (`SET ROLE fleetos_auth_definer` fails); `fleetos_auth_definer` has zero SQL table grants on all 20 fleet/telemetry tables.
+  - **Honest Limitation:** Because the single Node.js backend role (`fleetos_app`) holds `EXECUTE` grants on these 9 functions, an RCE or SQL-injection compromise inside the API process could invoke `fn_auth_list_user_memberships('<known-user-uuid>')` or `fn_auth_get_session_by_id(...)` for known UUIDs (though never dump fleet tables or bulk-scan sessions/invitations). Phase L/M infrastructure hardening recommends separating an auth/ingress connection pool (`fleetos_auth`) from tenant CRUD endpoints (`fleetos_app`) to revoke `EXECUTE` on lookup functions from tenant CRUD queries.
+
+### 1.3 Credential Provisioning, Rotation & Runtime Fail-Closed Checks
+- **No Hardcoded Passwords in Migrations:** Removed placeholder `PASSWORD '...'` from `migration 004`. `fleetos_app` is initialized `NOLOGIN` in migrations and provisioned/rotated out-of-band via `infra/scripts/provision-db-roles.sh` / `.ps1` using `FLEETOS_APP_DB_PASSWORD` (minimum 16 chars, rejects placeholder strings, bound cleanly via `psql -v app_password=...`).
+- **Environment Separation & Rotation:** Development, CI (ephemeral random `openssl rand -hex 24` per job), staging, and production use distinct secrets and separate owner (`DATABASE_URL`) vs runtime (`APP_DATABASE_URL`) credentials. Rotation runs cleanly online via `provision-db-roles.sh` + secret manager rollout.
+- **Startup Secret Enforcement (`apps/api/src/common/config/security.config.ts`):** Refuses startup in both `staging` and `production` (`NODE_ENV`) if `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, or `INTEGRATION_ENCRYPTION_KEY` are missing/placeholder, or if `JWT_ACCESS_SECRET === JWT_REFRESH_SECRET`.
+
+### 1.4 GPS Webhook Raw-Body Capture, Exact-Byte HMAC & Replay Protection
+- **Fixed:** `apps/api/src/main.ts` configures `NestFactory.create(AppModule, { rawBody: true })` and mounts `/api/v1/gps/webhooks` with `json({ limit: '256kb', verify: captureRawRequestBody })`.
+- `apps/api/src/gps/gps.controller.ts` requires non-empty `req.rawBody` (`Buffer`) and never falls back to `JSON.stringify(body)`.
+- `apps/api/src/gps/adapters/gps-provider-adapter.interface.ts` & `apps/api/src/gps/gps.service.ts` implement adapter-specific timestamp-bound HMAC-SHA256 verification (`timingSafeEqual` on 32-byte digests over `${timestamp}.${rawBody}` for `GENERIC_WEBHOOK` and `v1:${timestamp}:${rawBody}` for `THIRD_PARTY_WEBHOOK`), enforce a `±300s` replay window (`+60s` clock skew), persist unique replay receipts in tenant-scoped `webhook_receipts` (`P2002` rejects replayed requests), disallow `SIMULATOR` on inbound webhooks, enforce `256 KB` / `500`-item bounds, and emit secret-free audit logs (`GPS_WEBHOOK_AUTH_FAILED`, `GPS_WEBHOOK_REPLAY_DETECTED`, `GPS_WEBHOOK_INGESTED`).
+
+---
+
+## 2. Remaining Security Items (Phases F–M)
+- **Document Binary Storage (`Phase F`):** `DocumentsService` validates metadata/MIME/10MB limit only; S3/MinIO private buckets, magic-byte inspection, and AV scan hooks remain unimplemented.
+- **Session Management (`Phase G`):** `POST /auth/logout-all` and user session UI remain unimplemented.
+- **Super Admin Isolation (`Phase K`):** `TenantContextGuard` audits `SUPER_ADMIN_TENANT_ACCESS`; dedicated `SuperAdminGuard` & Super Admin console routes remain unimplemented.
+- **Live PostgreSQL Execution (`Blocked Locally`):** `tenant-rls.integration.spec.ts` awaits live PostgreSQL/Docker runtime to verify SQL RLS policies end-to-end.

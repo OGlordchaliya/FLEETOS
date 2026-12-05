@@ -8,6 +8,7 @@ export interface SecurityConfig {
   integrationEncryptionKey: Buffer;
   cookieSecure: boolean;
   isProduction: boolean;
+  requiresStrictSecrets: boolean;
 }
 
 const DEV_EPHEMERAL_FALLBACK = randomBytes(48).toString('hex');
@@ -25,20 +26,24 @@ function parseTtlToSeconds(raw: string | undefined, defaultSeconds: number): num
   return defaultSeconds;
 }
 
-function resolveSecret(envName: string, isProduction: boolean): string {
+function resolveSecret(envName: string, requiresStrictSecrets: boolean): string {
   const value = process.env[envName]?.trim();
-  const isPlaceholder = !value || value.includes('CHANGE_ME') || value.length < 32;
+  const isPlaceholder =
+    !value ||
+    value.includes('CHANGE_ME') ||
+    value.includes('dev_only') ||
+    value.length < 32;
 
-  if (isProduction && isPlaceholder) {
+  if (requiresStrictSecrets && isPlaceholder) {
     throw new Error(
-      `Security configuration error: ${envName} must be set to a strong >=32-char secret in production.`,
+      `Security configuration error: ${envName} must be set to a strong >=32-char secret in deployed environments.`,
     );
   }
 
   return isPlaceholder ? `${DEV_EPHEMERAL_FALLBACK}-${envName}` : value;
 }
 
-function resolveAes256Key(envName: string, isProduction: boolean): Buffer {
+function resolveAes256Key(envName: string, requiresStrictSecrets: boolean): Buffer {
   const raw = process.env[envName]?.trim();
   if (raw && !raw.includes('CHANGE_ME')) {
     if (/^[0-9a-f]{64}$/i.test(raw)) {
@@ -50,28 +55,54 @@ function resolveAes256Key(envName: string, isProduction: boolean): Buffer {
     }
   }
 
-  if (isProduction) {
+  if (requiresStrictSecrets) {
     throw new Error(
-      `Security configuration error: ${envName} must be a 32-byte base64 or 64-char hex key in production.`,
+      `Security configuration error: ${envName} must be a 32-byte base64 or 64-char hex key in deployed environments.`,
     );
   }
 
-  // Deterministic only per process in non-production when unset; never used in production.
   return Buffer.from(DEV_EPHEMERAL_FALLBACK.slice(0, 64), 'hex');
 }
 
+function assertDatabaseRuntimeConfig(requiresStrictSecrets: boolean): void {
+  if (!requiresStrictSecrets) return;
+  const dbUrl = process.env.DATABASE_URL?.trim();
+  if (!dbUrl || dbUrl.includes('CHANGE_ME') || dbUrl.includes('dev_only')) {
+    throw new Error(
+      'Security configuration error: DATABASE_URL must be configured with non-placeholder credentials in staging/production.',
+    );
+  }
+}
+
 export function getSecurityConfig(): SecurityConfig {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const nodeEnv = (process.env.NODE_ENV ?? 'development').toLowerCase();
+  const isProduction = nodeEnv === 'production';
+  const requiresStrictSecrets = isProduction || nodeEnv === 'staging';
+
+  assertDatabaseRuntimeConfig(requiresStrictSecrets);
+
+  const jwtAccessSecret = resolveSecret('JWT_ACCESS_SECRET', requiresStrictSecrets);
+  const jwtRefreshSecret = resolveSecret('JWT_REFRESH_SECRET', requiresStrictSecrets);
+  if (jwtAccessSecret === jwtRefreshSecret) {
+    throw new Error(
+      'Security configuration error: JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct secrets.',
+    );
+  }
+
   const accessSeconds = parseTtlToSeconds(process.env.JWT_ACCESS_TTL, 15 * 60);
   const refreshSeconds = parseTtlToSeconds(process.env.JWT_REFRESH_TTL, 7 * 86400);
 
   return {
-    jwtAccessSecret: resolveSecret('JWT_ACCESS_SECRET', isProduction),
-    jwtRefreshSecret: resolveSecret('JWT_REFRESH_SECRET', isProduction),
+    jwtAccessSecret,
+    jwtRefreshSecret,
     jwtAccessTtlSeconds: accessSeconds,
     jwtRefreshTtlDays: Math.max(1, Math.round(refreshSeconds / 86400)),
-    integrationEncryptionKey: resolveAes256Key('INTEGRATION_ENCRYPTION_KEY', isProduction),
-    cookieSecure: process.env.COOKIE_SECURE === 'true' || isProduction,
+    integrationEncryptionKey: resolveAes256Key(
+      'INTEGRATION_ENCRYPTION_KEY',
+      requiresStrictSecrets,
+    ),
+    cookieSecure: process.env.COOKIE_SECURE === 'true' || isProduction || nodeEnv === 'staging',
     isProduction,
+    requiresStrictSecrets,
   };
 }

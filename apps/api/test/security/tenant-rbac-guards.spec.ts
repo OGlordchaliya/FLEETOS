@@ -1,4 +1,9 @@
-import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ExecutionContext,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { MembershipStatus, OrganizationStatus, RoleCode, UserStatus } from '@prisma/client';
@@ -25,29 +30,26 @@ function createMockContext(request: Partial<AuthenticatedExpressRequest>): Execu
 }
 
 describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
-  it('JwtAuthGuard rejects missing Bearer token and revoked sessions', async () => {
+  it('JwtAuthGuard rejects missing Bearer token and revoked sessions via verifyAccessSessionById', async () => {
     const reflector = {
       getAllAndOverride: vi.fn().mockReturnValue(false),
     } as unknown as Reflector;
     const jwtService = new JwtService();
-    const findSession = vi.fn().mockResolvedValue({
-      id: 'sess-1',
-      userId: 'user-1',
-      activeOrganizationId: 'org-1',
+    const verifyAccessSessionById = vi.fn().mockResolvedValue({
+      id: '11111111-1111-4111-8111-111111111111',
+      userId: '22222222-2222-4222-8222-222222222222',
+      activeOrganizationId: '33333333-3333-4333-8333-333333333333',
       expiresAt: new Date(Date.now() + 60_000),
       revokedAt: new Date(), // revoked!
       user: {
-        id: 'user-1',
+        id: '22222222-2222-4222-8222-222222222222',
         email: 'u@example.com',
         status: UserStatus.ACTIVE,
         isPlatformSuperAdmin: false,
       },
     });
-    const runInSystemAuthTransaction = vi.fn((_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
-      fn({ userSession: { findUnique: findSession } }),
-    );
     const prisma = {
-      runInSystemAuthTransaction,
+      verifyAccessSessionById,
     } as unknown as PrismaService;
 
     const guard = new JwtAuthGuard(reflector, jwtService, prisma);
@@ -58,9 +60,9 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
 
     const token = await jwtService.signAsync(
       {
-        sub: 'user-1',
-        sid: 'sess-1',
-        orgId: 'org-1',
+        sub: '22222222-2222-4222-8222-222222222222',
+        sid: '11111111-1111-4111-8111-111111111111',
+        orgId: '33333333-3333-4333-8333-333333333333',
         email: 'u@example.com',
         isSuperAdmin: false,
         tokenType: 'access',
@@ -71,6 +73,39 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
     await expect(
       guard.canActivate(createMockContext({ headers: { authorization: `Bearer ${token}` } })),
     ).rejects.toThrow(UnauthorizedException);
+    expect(verifyAccessSessionById).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    );
+  });
+
+  it('TenantContextGuard rejects malformed x-organization-id UUID headers before hitting DB', async () => {
+    const reflector = {
+      getAllAndOverride: vi.fn().mockReturnValue(false),
+    } as unknown as Reflector;
+    const prisma = {
+      runInTenantTransaction: vi.fn(),
+    } as unknown as PrismaService;
+    const guard = new TenantContextGuard(
+      reflector,
+      prisma,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+
+    const req: Partial<AuthenticatedExpressRequest> = {
+      headers: { 'x-organization-id': 'not-a-uuid' },
+      jwtClaims: {
+        sub: 'user-a',
+        sid: 'sess-a',
+        orgId: '11111111-1111-4111-8111-111111111111',
+        email: 'a@org-a.com',
+        isSuperAdmin: false,
+        tokenType: 'access',
+      },
+    };
+
+    await expect(guard.canActivate(createMockContext(req))).rejects.toThrow(BadRequestException);
+    expect((prisma as unknown as { runInTenantTransaction: ReturnType<typeof vi.fn> }).runInTenantTransaction).not.toHaveBeenCalled();
   });
 
   it('TenantContextGuard blocks cross-tenant x-organization-id spoofing and audits it', async () => {
@@ -78,9 +113,7 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
       getAllAndOverride: vi.fn().mockReturnValue(false),
     } as unknown as Reflector;
     const prisma = {
-      organizationMembership: {
-        findUnique: vi.fn(),
-      },
+      runInTenantTransaction: vi.fn(),
     } as unknown as PrismaService;
     const auditRecord = vi.fn().mockResolvedValue(undefined);
     const auditService = { record: auditRecord } as unknown as AuditService;
@@ -112,50 +145,56 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
     );
   });
 
-  it('TenantContextGuard attaches verified AuthContext for active tenant member', async () => {
+  it('TenantContextGuard attaches verified AuthContext for active tenant member and audits super-admin switch', async () => {
     const reflector = {
       getAllAndOverride: vi.fn().mockReturnValue(false),
     } as unknown as Reflector;
     const membershipFindUnique = vi.fn().mockResolvedValue({
       status: MembershipStatus.ACTIVE,
       organization: {
-        id: '11111111-1111-1111-1111-111111111111',
+        id: '22222222-2222-2222-2222-222222222222',
         status: OrganizationStatus.ACTIVE,
       },
       role: {
-        code: RoleCode.DRIVER,
+        code: RoleCode.ORG_ADMIN,
         permissions: [],
       },
     });
     const runInTenantTransaction = vi.fn((_orgId: string, fn: (tx: unknown) => Promise<unknown>) =>
       fn({ organizationMembership: { findUnique: membershipFindUnique } }),
     );
-    const prisma = {
-      runInTenantTransaction,
-    } as unknown as PrismaService;
-    const auditService = { record: vi.fn() } as unknown as AuditService;
+    const prisma = { runInTenantTransaction } as unknown as PrismaService;
+    const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const auditService = { record: auditRecord } as unknown as AuditService;
 
     const guard = new TenantContextGuard(reflector, prisma, auditService);
     const req: Partial<AuthenticatedExpressRequest> = {
-      headers: {},
+      url: '/api/v1/vehicles',
+      headers: { 'x-organization-id': '22222222-2222-2222-2222-222222222222' },
       jwtClaims: {
-        sub: 'driver-1',
+        sub: 'super-admin-1',
         sid: 'sess-1',
         orgId: '11111111-1111-1111-1111-111111111111',
-        email: 'driver@org-a.com',
-        isSuperAdmin: false,
+        email: 'admin@fleetos.local',
+        isSuperAdmin: true,
         tokenType: 'access',
       },
     };
 
     const allowed = await guard.canActivate(createMockContext(req));
     expect(allowed).toBe(true);
+    expect(auditRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'SUPER_ADMIN_TENANT_ACCESS',
+        resourceId: '22222222-2222-2222-2222-222222222222',
+      }),
+    );
     expect(runInTenantTransaction).toHaveBeenCalledWith(
-      '11111111-1111-1111-1111-111111111111',
+      '22222222-2222-2222-2222-222222222222',
       expect.any(Function),
     );
-    expect(req.auth?.organizationId).toBe('11111111-1111-1111-1111-111111111111');
-    expect(req.auth?.role).toBe(Role.DRIVER);
+    expect(req.auth?.organizationId).toBe('22222222-2222-2222-2222-222222222222');
+    expect(req.auth?.role).toBe(Role.ORG_ADMIN);
   });
 
   it('PermissionsGuard blocks privilege escalation for restricted roles', () => {

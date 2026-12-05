@@ -1,23 +1,37 @@
 import 'reflect-metadata';
-import { ValidationPipe } from '@nestjs/common';
+import { ValidationPipe, type RawBodyRequest } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
-import { json, urlencoded } from 'express';
+import { json, urlencoded, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { getSecurityConfig } from './common/config/security.config';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
+export const WEBHOOK_BODY_LIMIT = '256kb';
+
+export function captureRawRequestBody(
+  req: RawBodyRequest<Request>,
+  _res: Response,
+  buf: Buffer,
+): void {
+  if (buf.length > 0) {
+    req.rawBody = buf;
+  }
+}
+
 async function bootstrap(): Promise<void> {
   // Validate critical security configuration before binding network listeners.
   const security = getSecurityConfig();
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   app.use(helmet());
   app.use(cookieParser());
-  app.use(json({ limit: '1mb' }));
+  // Enforce tighter body size limit + exact raw byte capture on telemetry webhooks before global parser.
+  app.use('/api/v1/gps/webhooks', json({ limit: WEBHOOK_BODY_LIMIT, verify: captureRawRequestBody }));
+  app.use(json({ limit: '1mb', verify: captureRawRequestBody }));
   app.use(urlencoded({ extended: true, limit: '1mb' }));
 
   const corsOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
@@ -54,4 +68,6 @@ async function bootstrap(): Promise<void> {
   await app.listen(port);
 }
 
-void bootstrap();
+if (require.main === module) {
+  void bootstrap();
+}

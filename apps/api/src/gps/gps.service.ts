@@ -4,9 +4,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  PayloadTooLargeException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   GpsIntegrationMode as PrismaGpsIntegrationMode,
   HardwareOwnershipMode as PrismaHardwareOwnershipMode,
@@ -28,7 +28,22 @@ import { AuditService } from '../audit/audit.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { GpsAdapterRegistry } from './adapters/gps-provider-adapter.interface';
+import {
+  GpsAdapterRegistry,
+  WEBHOOK_REPLAY_WINDOW_MS,
+  type WebhookRequestHeaders,
+} from './adapters/gps-provider-adapter.interface';
+
+export const MAX_WEBHOOK_PAYLOAD_BYTES = 262_144; // 256 KB
+
+export interface WebhookIngestRequest {
+  integrationConfigId: string;
+  rawBody: Buffer;
+  headers: WebhookRequestHeaders;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  now?: Date;
+}
 import {
   CreateIntegrationConfigDto,
   PairGpsDeviceDto,
@@ -437,23 +452,32 @@ export class GpsService {
     );
   }
 
-  async ingestWebhook(
-    integrationConfigId: string,
-    signatureHeader: string | undefined,
-    rawBody: string,
-    parsedBody: unknown,
-  ): Promise<IngestOutcome> {
-    const integration = await this.prisma.runInSystemAuthTransaction(
-      'WEBHOOK_RESOLVE',
-      (tx) =>
-        tx.integrationConfig.findUnique({
-          where: { id: integrationConfigId },
-          include: { provider: true },
-        }),
+  async ingestWebhook(request: WebhookIngestRequest): Promise<IngestOutcome> {
+    if (!Buffer.isBuffer(request.rawBody) || request.rawBody.byteLength === 0) {
+      throw new BadRequestException('Non-empty raw HTTP body bytes are required.');
+    }
+
+    if (request.rawBody.byteLength > MAX_WEBHOOK_PAYLOAD_BYTES) {
+      throw new PayloadTooLargeException(
+        `Webhook payload exceeds ${MAX_WEBHOOK_PAYLOAD_BYTES} byte limit.`,
+      );
+    }
+
+    const integration = await this.prisma.resolveActiveWebhookIntegration(
+      request.integrationConfigId,
     );
 
     if (!integration || integration.status !== 'ACTIVE') {
       throw new NotFoundException('Integration configuration not found or inactive.');
+    }
+
+    const adapter = this.adapterRegistry.get(integration.provider.code);
+    if (
+      !adapter.supportsWebhook ||
+      typeof adapter.verifyWebhookRequest !== 'function' ||
+      integration.provider.integrationMode === PrismaGpsIntegrationMode.SIMULATOR
+    ) {
+      throw new ForbiddenException('Integration provider does not support inbound webhooks.');
     }
 
     const decrypted = JSON.parse(
@@ -464,25 +488,114 @@ export class GpsService {
     ) as Record<string, unknown>;
 
     const secret = decrypted['webhookSecret'];
-    if (typeof secret !== 'string' || !signatureHeader) {
-      throw new UnauthorizedException('Missing webhook signature verification.');
+    if (typeof secret !== 'string' || secret.trim().length < 16) {
+      await this.auditService.record({
+        organizationId: integration.organizationId,
+        actorUserId: null,
+        action: 'GPS_WEBHOOK_AUTH_FAILED',
+        resourceType: 'IntegrationConfig',
+        resourceId: integration.id,
+        metadata: {
+          providerCode: integration.provider.code,
+          reason: 'missing_configured_webhook_secret',
+        },
+        ipAddress: request.ipAddress ?? null,
+        userAgent: request.userAgent ?? null,
+      });
+      throw new UnauthorizedException('Webhook signature verification is not configured.');
     }
 
-    const expectedSig = createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
-    const providedSig = signatureHeader.replace(/^sha256=/i, '').trim();
-
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    const providedBuf = Buffer.from(providedSig, 'utf8');
-    if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
-      throw new UnauthorizedException('Invalid webhook HMAC signature.');
+    const now = request.now ?? new Date();
+    let verified: { requestTimestamp: Date; replayKey: string };
+    try {
+      verified = adapter.verifyWebhookRequest({
+        rawBody: request.rawBody,
+        secret,
+        headers: request.headers,
+        now,
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Signature verification failed';
+      await this.auditService.record({
+        organizationId: integration.organizationId,
+        actorUserId: null,
+        action: 'GPS_WEBHOOK_AUTH_FAILED',
+        resourceType: 'IntegrationConfig',
+        resourceId: integration.id,
+        metadata: {
+          providerCode: integration.provider.code,
+          reason,
+        },
+        ipAddress: request.ipAddress ?? null,
+        userAgent: request.userAgent ?? null,
+      });
+      throw error;
     }
 
-    const adapter = this.adapterRegistry.get(integration.provider.code);
+    let parsedBody: unknown;
+    try {
+      parsedBody = JSON.parse(request.rawBody.toString('utf8'));
+    } catch {
+      throw new BadRequestException('Malformed JSON webhook payload.');
+    }
+
+    const expiresAt = new Date(now.getTime() + WEBHOOK_REPLAY_WINDOW_MS);
+    try {
+      await this.prisma.runInTenantTransaction(integration.organizationId, async (tx) => {
+        await tx.webhookReceipt.create({
+          data: {
+            organizationId: integration.organizationId,
+            integrationConfigId: integration.id,
+            replayKey: verified.replayKey,
+            requestTimestamp: verified.requestTimestamp,
+            expiresAt,
+          },
+        });
+      });
+    } catch (error) {
+      const prismaCode = (error as { code?: string } | null)?.code;
+      if (prismaCode === 'P2002') {
+        await this.auditService.record({
+          organizationId: integration.organizationId,
+          actorUserId: null,
+          action: 'GPS_WEBHOOK_REPLAY_DETECTED',
+          resourceType: 'IntegrationConfig',
+          resourceId: integration.id,
+          metadata: {
+            providerCode: integration.provider.code,
+            requestTimestamp: verified.requestTimestamp.toISOString(),
+          },
+          ipAddress: request.ipAddress ?? null,
+          userAgent: request.userAgent ?? null,
+        });
+        throw new UnauthorizedException('Replayed webhook request rejected.');
+      }
+      throw error;
+    }
+
     const readings = adapter.normalizePayload(parsedBody);
-    return this.telemetryProcessor.processReadings(
+    const outcome = await this.telemetryProcessor.processReadings(
       integration.organizationId,
       integration.id,
       readings,
     );
+
+    await this.auditService.record({
+      organizationId: integration.organizationId,
+      actorUserId: null,
+      action: 'GPS_WEBHOOK_INGESTED',
+      resourceType: 'IntegrationConfig',
+      resourceId: integration.id,
+      metadata: {
+        providerCode: integration.provider.code,
+        accepted: outcome.accepted,
+        duplicates: outcome.duplicates,
+        rejected: outcome.rejected,
+      },
+      ipAddress: request.ipAddress ?? null,
+      userAgent: request.userAgent ?? null,
+    });
+
+    return outcome;
   }
 }

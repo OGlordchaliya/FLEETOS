@@ -1,15 +1,20 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
   Headers,
   HttpCode,
   HttpStatus,
+  Inject,
   Param,
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
+  type RawBodyRequest,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import {
@@ -36,7 +41,7 @@ import type { IngestOutcome } from './telemetry-processor.service';
 @ApiTags('GPS & Live Telemetry')
 @Controller('gps')
 export class GpsController {
-  constructor(private readonly gpsService: GpsService) {}
+  constructor(@Inject(GpsService) private readonly gpsService: GpsService) {}
 
   @Get('providers')
   @ApiBearerAuth()
@@ -134,12 +139,34 @@ export class GpsController {
   @Post('webhooks/:configId')
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 300, ttl: 60_000 } })
-  @ApiOperation({ summary: 'Receive HMAC-SHA256 authenticated GPS provider webhook telemetry' })
+  @ApiOperation({ summary: 'Receive raw-body HMAC-SHA256 authenticated GPS provider webhook telemetry' })
   async ingestWebhook(
     @Param('configId', ParseUUIDPipe) configId: string,
-    @Headers('x-fleetos-signature') signature: string | undefined,
-    @Body() body: unknown,
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-fleetos-signature') fleetosSignature: string | undefined,
+    @Headers('x-fleetos-timestamp') fleetosTimestamp: string | undefined,
+    @Headers('x-fleetos-nonce') fleetosNonce: string | undefined,
+    @Headers('x-webhook-signature') webhookSignature: string | undefined,
+    @Headers('x-webhook-timestamp') webhookTimestamp: string | undefined,
+    @Headers('x-webhook-id') webhookId: string | undefined,
   ): Promise<IngestOutcome> {
-    return this.gpsService.ingestWebhook(configId, signature, JSON.stringify(body), body);
+    if (!Buffer.isBuffer(req.rawBody) || req.rawBody.byteLength === 0) {
+      throw new BadRequestException('Raw HTTP request body is required for webhook signature verification.');
+    }
+
+    return this.gpsService.ingestWebhook({
+      integrationConfigId: configId,
+      rawBody: req.rawBody,
+      headers: {
+        fleetosSignature,
+        fleetosTimestamp,
+        fleetosNonce,
+        webhookSignature,
+        webhookTimestamp,
+        webhookId,
+      },
+      ipAddress: req.ip ?? null,
+      userAgent: req.headers['user-agent'] ?? null,
+    });
   }
 }

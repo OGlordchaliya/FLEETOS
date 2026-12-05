@@ -207,14 +207,7 @@ export class OrganizationsService {
 
   async acceptInvitation(auth: AuthContext, rawToken: string): Promise<{ accepted: boolean; organizationId: string }> {
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
-    const invitation = await this.prisma.runInSystemAuthTransaction(
-      'INVITE_ACCEPT',
-      (tx) =>
-        tx.organizationInvitation.findUnique({
-          where: { tokenHash },
-          include: { role: true },
-        }),
-    );
+    const invitation = await this.prisma.findInvitationByTokenHash(tokenHash);
 
     if (!invitation || invitation.acceptedAt !== null || invitation.expiresAt <= new Date()) {
       throw new BadRequestException('Invalid or expired organization invitation.');
@@ -326,12 +319,14 @@ export class OrganizationsService {
       throw new ForbiddenException('You do not have active access to that organization.');
     }
 
-    await this.prisma.runInSystemAuthTransaction('ORG_SWITCH', async (tx) => {
-      await tx.userSession.update({
-        where: { id: auth.sessionId },
-        data: { activeOrganizationId: targetOrganizationId },
-      });
-    });
+    const switched = await this.prisma.switchUserSessionOrganization(
+      auth.sessionId,
+      auth.userId,
+      targetOrganizationId,
+    );
+    if (!switched) {
+      throw new ForbiddenException('Session could not be switched to that organization.');
+    }
 
     await this.auditService.record({
       organizationId: targetOrganizationId,

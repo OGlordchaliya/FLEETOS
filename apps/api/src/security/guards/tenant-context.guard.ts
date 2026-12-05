@@ -6,8 +6,6 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 import { Reflector } from '@nestjs/core';
 import { MembershipStatus, OrganizationStatus } from '@prisma/client';
 import {
@@ -19,6 +17,8 @@ import { AuditService } from '../../audit/audit.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import type { AuthenticatedExpressRequest } from '../types/authenticated-request.type';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class TenantContextGuard implements CanActivate {

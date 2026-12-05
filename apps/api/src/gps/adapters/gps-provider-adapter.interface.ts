@@ -1,5 +1,10 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { TelemetryDataSource } from '@fleetos/shared-types';
+
+export const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
+export const WEBHOOK_MAX_FUTURE_SKEW_MS = 60 * 1000;
+export const MAX_WEBHOOK_BATCH_ITEMS = 500;
 
 export interface RawTelemetryReading {
   deviceIdentifier: string;
@@ -15,14 +20,135 @@ export interface RawTelemetryReading {
   isSimulated: boolean;
 }
 
+export interface WebhookRequestHeaders {
+  fleetosSignature?: string;
+  fleetosTimestamp?: string;
+  fleetosNonce?: string;
+  webhookSignature?: string;
+  webhookTimestamp?: string;
+  webhookId?: string;
+}
+
+export interface VerifyWebhookInput {
+  rawBody: Buffer;
+  secret: string;
+  headers: WebhookRequestHeaders;
+  now?: Date;
+}
+
+export interface VerifiedWebhookMetadata {
+  requestTimestamp: Date;
+  replayKey: string;
+}
+
 export interface GpsProviderAdapter {
   readonly providerCode: string;
+  readonly supportsWebhook: boolean;
   validateCredentials(credentials: Record<string, unknown>): void;
+  verifyWebhookRequest?(input: VerifyWebhookInput): VerifiedWebhookMetadata;
   normalizePayload(rawPayload: unknown): RawTelemetryReading[];
+}
+
+function parseWebhookTimestamp(rawTimestamp: string | undefined, now: Date): Date {
+  if (!rawTimestamp || rawTimestamp.trim().length === 0) {
+    throw new UnauthorizedException('Missing webhook timestamp header.');
+  }
+  const trimmed = rawTimestamp.trim();
+  let parsed: Date;
+
+  if (/^\d{10}$/.test(trimmed)) {
+    parsed = new Date(Number(trimmed) * 1000);
+  } else if (/^\d{13}$/.test(trimmed)) {
+    parsed = new Date(Number(trimmed));
+  } else {
+    parsed = new Date(trimmed);
+  }
+
+  if (Number.isNaN(parsed.getTime())) {
+    throw new UnauthorizedException('Malformed webhook timestamp header.');
+  }
+
+  const ageMs = now.getTime() - parsed.getTime();
+  if (ageMs > WEBHOOK_REPLAY_WINDOW_MS) {
+    throw new UnauthorizedException('Webhook timestamp is outside the allowed replay window.');
+  }
+  if (-ageMs > WEBHOOK_MAX_FUTURE_SKEW_MS) {
+    throw new UnauthorizedException('Webhook timestamp exceeds allowed clock skew.');
+  }
+
+  return parsed;
+}
+
+function verifyHexHmacSha256(
+  secret: string,
+  signedBytes: Buffer,
+  providedHexRaw: string,
+): string {
+  const normalizedHex = providedHexRaw.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalizedHex)) {
+    throw new UnauthorizedException('Malformed webhook HMAC-SHA256 digest.');
+  }
+
+  const expectedDigest = createHmac('sha256', secret).update(signedBytes).digest();
+  const providedDigest = Buffer.from(normalizedHex, 'hex');
+
+  if (
+    expectedDigest.length !== providedDigest.length ||
+    !timingSafeEqual(expectedDigest, providedDigest)
+  ) {
+    throw new UnauthorizedException('Invalid webhook HMAC signature.');
+  }
+
+  return normalizedHex;
+}
+
+function computeReplayKey(
+  nonce: string | undefined,
+  rawTimestamp: string,
+  rawBody: Buffer,
+  verifiedDigestHex: string,
+): string {
+  if (nonce !== undefined) {
+    const trimmed = nonce.trim();
+    if (trimmed.length < 8 || trimmed.length > 128 || !/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+      throw new UnauthorizedException('Malformed webhook replay nonce header.');
+    }
+    return createHash('sha256').update(`nonce:${trimmed}`, 'utf8').digest('hex');
+  }
+
+  const bodySha256 = createHash('sha256').update(rawBody).digest('hex');
+  return createHash('sha256')
+    .update(`req:${rawTimestamp}:${bodySha256}:${verifiedDigestHex}`, 'utf8')
+    .digest('hex');
+}
+
+function parseFiniteNumberStrict(value: unknown, fieldName: string): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  throw new BadRequestException(`Telemetry field "${fieldName}" must be a finite number.`);
+}
+
+function parseOptionalFiniteNumberStrict(value: unknown, fieldName: string): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  throw new BadRequestException(`Telemetry field "${fieldName}" must be a finite number when provided.`);
+}
+
+function assertNonEmptyBatch(items: unknown[]): void {
+  if (items.length === 0) {
+    throw new BadRequestException('Telemetry batch cannot be empty.');
+  }
+  if (items.length > MAX_WEBHOOK_BATCH_ITEMS) {
+    throw new BadRequestException(`Telemetry batch exceeds maximum of ${MAX_WEBHOOK_BATCH_ITEMS} items.`);
+  }
 }
 
 export class SimulatorGpsAdapter implements GpsProviderAdapter {
   readonly providerCode = 'SIMULATOR';
+  readonly supportsWebhook = false;
 
   validateCredentials(_credentials: Record<string, unknown>): void {
     // Simulator requires no external hardware credentials.
@@ -30,21 +156,31 @@ export class SimulatorGpsAdapter implements GpsProviderAdapter {
 
   normalizePayload(rawPayload: unknown): RawTelemetryReading[] {
     const items = Array.isArray(rawPayload) ? rawPayload : [rawPayload];
+    assertNonEmptyBatch(items);
+
     return items.map((item) => {
-      if (typeof item !== 'object' || item === null) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
         throw new BadRequestException('Invalid simulator payload item.');
       }
       const record = item as Record<string, unknown>;
+      const deviceIdentifier = record['deviceIdentifier'];
+      if (typeof deviceIdentifier !== 'string' || deviceIdentifier.trim().length === 0) {
+        throw new BadRequestException('Telemetry field "deviceIdentifier" must be a non-empty string.');
+      }
+
       return {
-        deviceIdentifier: String(record['deviceIdentifier'] ?? ''),
-        latitude: Number(record['latitude']),
-        longitude: Number(record['longitude']),
-        speedKmh: record['speedKmh'] !== undefined ? Number(record['speedKmh']) : 0,
-        heading: record['heading'] !== undefined && record['heading'] !== null ? Number(record['heading']) : null,
+        deviceIdentifier: deviceIdentifier.trim(),
+        latitude: parseFiniteNumberStrict(record['latitude'], 'latitude'),
+        longitude: parseFiniteNumberStrict(record['longitude'], 'longitude'),
+        speedKmh: parseOptionalFiniteNumberStrict(record['speedKmh'], 'speedKmh') ?? 0,
+        heading: parseOptionalFiniteNumberStrict(record['heading'], 'heading'),
         ignitionOn: typeof record['ignitionOn'] === 'boolean' ? record['ignitionOn'] : null,
-        odometerKm: record['odometerKm'] !== undefined && record['odometerKm'] !== null ? Number(record['odometerKm']) : null,
-        accuracyMeters: record['accuracyMeters'] !== undefined && record['accuracyMeters'] !== null ? Number(record['accuracyMeters']) : 5,
-        recordedAt: typeof record['recordedAt'] === 'string' ? record['recordedAt'] : new Date().toISOString(),
+        odometerKm: parseOptionalFiniteNumberStrict(record['odometerKm'], 'odometerKm'),
+        accuracyMeters: parseOptionalFiniteNumberStrict(record['accuracyMeters'], 'accuracyMeters') ?? 5,
+        recordedAt:
+          typeof record['recordedAt'] === 'string' && record['recordedAt'].trim().length > 0
+            ? record['recordedAt']
+            : new Date().toISOString(),
         dataSource: TelemetryDataSource.SIMULATOR,
         isSimulated: true,
       };
@@ -54,6 +190,7 @@ export class SimulatorGpsAdapter implements GpsProviderAdapter {
 
 export class GenericWebhookGpsAdapter implements GpsProviderAdapter {
   readonly providerCode = 'GENERIC_WEBHOOK';
+  readonly supportsWebhook = true;
 
   validateCredentials(credentials: Record<string, unknown>): void {
     const secret = credentials['webhookSecret'];
@@ -64,28 +201,164 @@ export class GenericWebhookGpsAdapter implements GpsProviderAdapter {
     }
   }
 
+  /**
+   * Canonical GENERIC_WEBHOOK spec:
+   * - Header x-fleetos-timestamp: Unix epoch seconds/ms or ISO-8601 UTC (must be within +/-5m / +60s skew)
+   * - Header x-fleetos-signature: sha256=<HMAC-SHA256(secret, `${rawTimestamp}.` || rawBodyBytes)>
+   * - Optional header x-fleetos-nonce: caller-supplied unique delivery ID
+   */
+  verifyWebhookRequest(input: VerifyWebhookInput): VerifiedWebhookMetadata {
+    const now = input.now ?? new Date();
+    const rawTimestamp = input.headers.fleetosTimestamp?.trim() ?? '';
+    const requestTimestamp = parseWebhookTimestamp(rawTimestamp, now);
+
+    const sigHeader = input.headers.fleetosSignature?.trim();
+    if (!sigHeader || !/^sha256=/i.test(sigHeader)) {
+      throw new UnauthorizedException('Missing or invalid x-fleetos-signature header.');
+    }
+
+    const providedHex = sigHeader.slice('sha256='.length).trim();
+    const signedBytes = Buffer.concat([Buffer.from(`${rawTimestamp}.`, 'utf8'), input.rawBody]);
+    const verifiedHex = verifyHexHmacSha256(input.secret, signedBytes, providedHex);
+    const replayKey = computeReplayKey(
+      input.headers.fleetosNonce,
+      rawTimestamp,
+      input.rawBody,
+      verifiedHex,
+    );
+
+    return { requestTimestamp, replayKey };
+  }
+
   normalizePayload(rawPayload: unknown): RawTelemetryReading[] {
+    if (rawPayload === null || typeof rawPayload !== 'object') {
+      throw new BadRequestException('Webhook telemetry payload must be a JSON object or array.');
+    }
     const items = Array.isArray(rawPayload) ? rawPayload : [rawPayload];
+    assertNonEmptyBatch(items);
+
     return items.map((item) => {
-      if (typeof item !== 'object' || item === null) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
         throw new BadRequestException('Invalid webhook telemetry item.');
       }
       const record = item as Record<string, unknown>;
+      const rawDevice = record['deviceId'] ?? record['deviceIdentifier'] ?? record['imei'];
+      if (typeof rawDevice !== 'string' || rawDevice.trim().length === 0) {
+        throw new BadRequestException('Webhook telemetry item requires deviceIdentifier/deviceId/imei.');
+      }
+
+      const rawRecordedAt = record['recordedAt'] ?? record['timestamp'];
+      if (typeof rawRecordedAt !== 'string' || rawRecordedAt.trim().length === 0) {
+        throw new BadRequestException('Webhook telemetry item requires recordedAt or timestamp string.');
+      }
+
       return {
-        deviceIdentifier: String(record['deviceId'] ?? record['deviceIdentifier'] ?? record['imei'] ?? ''),
-        latitude: Number(record['lat'] ?? record['latitude']),
-        longitude: Number(record['lng'] ?? record['lon'] ?? record['longitude']),
-        speedKmh: record['speedKmh'] !== undefined ? Number(record['speedKmh']) : Number(record['speed'] ?? 0),
-        heading: record['heading'] !== undefined && record['heading'] !== null ? Number(record['heading']) : null,
+        deviceIdentifier: rawDevice.trim(),
+        latitude: parseFiniteNumberStrict(record['lat'] ?? record['latitude'], 'latitude'),
+        longitude: parseFiniteNumberStrict(record['lng'] ?? record['lon'] ?? record['longitude'], 'longitude'),
+        speedKmh: parseOptionalFiniteNumberStrict(record['speedKmh'] ?? record['speed'], 'speedKmh') ?? 0,
+        heading: parseOptionalFiniteNumberStrict(record['heading'], 'heading'),
         ignitionOn: typeof record['ignitionOn'] === 'boolean' ? record['ignitionOn'] : null,
-        odometerKm: record['odometerKm'] !== undefined && record['odometerKm'] !== null ? Number(record['odometerKm']) : null,
-        accuracyMeters: record['accuracyMeters'] !== undefined && record['accuracyMeters'] !== null ? Number(record['accuracyMeters']) : null,
-        recordedAt: typeof record['recordedAt'] === 'string'
-          ? record['recordedAt']
-          : typeof record['timestamp'] === 'string'
-            ? record['timestamp']
-            : new Date().toISOString(),
+        odometerKm: parseOptionalFiniteNumberStrict(record['odometerKm'], 'odometerKm'),
+        accuracyMeters: parseOptionalFiniteNumberStrict(record['accuracyMeters'], 'accuracyMeters'),
+        recordedAt: rawRecordedAt.trim(),
         dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      };
+    });
+  }
+}
+
+export class ThirdPartyWebhookGpsAdapter implements GpsProviderAdapter {
+  readonly providerCode = 'THIRD_PARTY_WEBHOOK';
+  readonly supportsWebhook = true;
+
+  validateCredentials(credentials: Record<string, unknown>): void {
+    const secret = credentials['webhookSecret'];
+    if (typeof secret !== 'string' || secret.trim().length < 16) {
+      throw new BadRequestException(
+        'THIRD_PARTY_WEBHOOK requires a webhookSecret string of at least 16 characters.',
+      );
+    }
+  }
+
+  /**
+   * Provider-specific HMAC-SHA256 spec (`v1:<timestamp>:<rawBodyBytes>`):
+   * - Header x-webhook-timestamp: Unix epoch or ISO-8601 UTC
+   * - Header x-webhook-signature: v1=<hex> or sha256=<hex>
+   * - Optional header x-webhook-id: vendor delivery ID for replay tracking
+   */
+  verifyWebhookRequest(input: VerifyWebhookInput): VerifiedWebhookMetadata {
+    const now = input.now ?? new Date();
+    const rawTimestamp = (input.headers.webhookTimestamp ?? input.headers.fleetosTimestamp)?.trim() ?? '';
+    const requestTimestamp = parseWebhookTimestamp(rawTimestamp, now);
+
+    const sigHeader = (input.headers.webhookSignature ?? input.headers.fleetosSignature)?.trim();
+    if (!sigHeader || !/^(v1|sha256)=/i.test(sigHeader)) {
+      throw new UnauthorizedException('Missing or invalid x-webhook-signature header.');
+    }
+
+    const eqIdx = sigHeader.indexOf('=');
+    const providedHex = sigHeader.slice(eqIdx + 1).trim();
+    const signedBytes = Buffer.concat([Buffer.from(`v1:${rawTimestamp}:`, 'utf8'), input.rawBody]);
+    const verifiedHex = verifyHexHmacSha256(input.secret, signedBytes, providedHex);
+    const replayKey = computeReplayKey(
+      input.headers.webhookId ?? input.headers.fleetosNonce,
+      rawTimestamp,
+      input.rawBody,
+      verifiedHex,
+    );
+
+    return { requestTimestamp, replayKey };
+  }
+
+  normalizePayload(rawPayload: unknown): RawTelemetryReading[] {
+    if (rawPayload === null || typeof rawPayload !== 'object') {
+      throw new BadRequestException('Third-party webhook payload must be a JSON object or array.');
+    }
+
+    let items: unknown[];
+    if (Array.isArray(rawPayload)) {
+      items = rawPayload;
+    } else {
+      const envelope = rawPayload as Record<string, unknown>;
+      if (Array.isArray(envelope['events'])) {
+        items = envelope['events'];
+      } else if (Array.isArray(envelope['records'])) {
+        items = envelope['records'];
+      } else {
+        items = [envelope];
+      }
+    }
+
+    assertNonEmptyBatch(items);
+
+    return items.map((item) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        throw new BadRequestException('Invalid third-party webhook telemetry item.');
+      }
+      const record = item as Record<string, unknown>;
+      const rawDevice = record['deviceId'] ?? record['deviceIdentifier'] ?? record['unitId'];
+      if (typeof rawDevice !== 'string' || rawDevice.trim().length === 0) {
+        throw new BadRequestException('Third-party telemetry item requires deviceId/deviceIdentifier/unitId.');
+      }
+
+      const rawTime = record['recordedAt'] ?? record['timestamp'] ?? record['eventTime'];
+      if (typeof rawTime !== 'string' || rawTime.trim().length === 0) {
+        throw new BadRequestException('Third-party telemetry item requires eventTime/recordedAt/timestamp.');
+      }
+
+      return {
+        deviceIdentifier: rawDevice.trim(),
+        latitude: parseFiniteNumberStrict(record['latitude'] ?? record['lat'], 'latitude'),
+        longitude: parseFiniteNumberStrict(record['longitude'] ?? record['lng'] ?? record['lon'], 'longitude'),
+        speedKmh: parseOptionalFiniteNumberStrict(record['speedKmh'] ?? record['speed'], 'speedKmh') ?? 0,
+        heading: parseOptionalFiniteNumberStrict(record['heading'] ?? record['course'], 'heading'),
+        ignitionOn: typeof record['ignitionOn'] === 'boolean' ? record['ignitionOn'] : null,
+        odometerKm: parseOptionalFiniteNumberStrict(record['odometerKm'], 'odometerKm'),
+        accuracyMeters: parseOptionalFiniteNumberStrict(record['accuracyMeters'], 'accuracyMeters'),
+        recordedAt: rawTime.trim(),
+        dataSource: TelemetryDataSource.THIRD_PARTY_HARDWARE,
         isSimulated: false,
       };
     });
@@ -98,6 +371,7 @@ export class GpsAdapterRegistry {
   constructor() {
     this.register(new SimulatorGpsAdapter());
     this.register(new GenericWebhookGpsAdapter());
+    this.register(new ThirdPartyWebhookGpsAdapter());
   }
 
   register(adapter: GpsProviderAdapter): void {
