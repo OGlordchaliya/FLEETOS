@@ -2,15 +2,24 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AlertsModule } from './alerts/alerts.module';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { DocumentsModule } from './documents/documents.module';
+import { DriversModule } from './drivers/drivers.module';
+import { EntitlementsModule } from './entitlements/entitlements.module';
+import { FuelModule } from './fuel/fuel.module';
 import { HealthModule } from './health/health.module';
+import { MaintenanceModule } from './maintenance/maintenance.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { JwtAuthGuard } from './security/guards/jwt-auth.guard';
 import { PermissionsGuard } from './security/guards/permissions.guard';
 import { TenantContextGuard } from './security/guards/tenant-context.guard';
 import { SecurityModule } from './security/security.module';
+import { TripsModule } from './trips/trips.module';
+import { VehiclesModule } from './vehicles/vehicles.module';
 
 @Module({
   imports: [
@@ -26,10 +35,19 @@ import { SecurityModule } from './security/security.module';
     ]),
     PrismaModule,
     AuditModule,
+    EntitlementsModule,
     SecurityModule,
     HealthModule,
     AuthModule,
     OrganizationsModule,
+    DashboardModule,
+    VehiclesModule,
+    DriversModule,
+    TripsModule,
+    FuelModule,
+    MaintenanceModule,
+    DocumentsModule,
+    AlertsModule,
   ],
   providers: [
     {

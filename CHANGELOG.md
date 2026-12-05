@@ -2,6 +2,13 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.3.0-phase3-4] - 2026-12-05
+### Added
+- Upgraded `argon2` to `^0.43.1`, added single-use email verification & password reset flows, organization invitations, and subscription `EntitlementService` (`FREE_TRIAL`..`ENTERPRISE` backend quota enforcement).
+- Extended Prisma schema & SQL migration (`20261205000002_core_fleet_modules`) with PostgreSQL RLS policies for `Subscription`, `OrganizationInvitation`, `Vehicle`, `Driver`, `VehicleAssignment`, `Route`, `Trip`, `TripEvent`, `FuelRecord`, `MaintenanceSchedule`, `MaintenanceRecord`, `Document`, `Alert`, and `Notification`.
+- Implemented REST v1 modules for `Vehicles`, `Drivers` (with `DRIVERS_PII_READ` redaction), `Trips & Routes` (state-machine validated), `Fuel`, `Maintenance`, `Documents` (MIME/size validated), `Alerts` (deduplicated), and `Dashboard` DB aggregates.
+- Added 4 fleet module test suites (`30` total passing Vitest tests).
+
 ## [0.2.0-phase2] - 2026-12-05
 ### Added
 - Expanded `@fleetos/shared-types` with 10-role RBAC matrix (`PermissionCode`, `ROLE_PERMISSIONS`), `AuthContext`, `TenantContext`, discriminated union `ApiResult<T>`, and typed auth/audit DTO contracts.

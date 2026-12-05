@@ -1,0 +1,59 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  AuthContext,
+  DocumentEntityType,
+  DocumentView,
+  PermissionCode,
+} from '@fleetos/shared-types';
+import { CurrentAuth } from '../security/decorators/current-auth.decorator';
+import { RequirePermissions } from '../security/decorators/permissions.decorator';
+import { RegisterDocumentDto } from './dto/document.dto';
+import { DocumentsService } from './documents.service';
+
+@ApiTags('Documents')
+@ApiBearerAuth()
+@Controller('documents')
+export class DocumentsController {
+  constructor(private readonly documentsService: DocumentsService) {}
+
+  @Get()
+  @RequirePermissions(PermissionCode.DOCUMENTS_READ)
+  @ApiOperation({ summary: 'List tenant documents (never exposes public storage keys)' })
+  async list(
+    @CurrentAuth() auth: AuthContext,
+    @Query('entityType') entityType?: DocumentEntityType,
+    @Query('entityId') entityId?: string,
+  ): Promise<DocumentView[]> {
+    return this.documentsService.list(auth, entityType, entityId);
+  }
+
+  @Post()
+  @RequirePermissions(PermissionCode.DOCUMENTS_WRITE)
+  @ApiOperation({ summary: 'Register validated private document metadata' })
+  async register(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: RegisterDocumentDto,
+  ): Promise<DocumentView> {
+    return this.documentsService.register(auth, dto);
+  }
+
+  @Delete(':id')
+  @RequirePermissions(PermissionCode.DOCUMENTS_WRITE)
+  @ApiOperation({ summary: 'Delete tenant document' })
+  async remove(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<{ deleted: boolean }> {
+    return this.documentsService.remove(auth, id);
+  }
+}

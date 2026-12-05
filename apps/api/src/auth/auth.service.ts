@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import {
+  AuthTokenType,
   MembershipStatus,
   OrganizationStatus,
   RoleCode,
@@ -26,6 +27,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { getSecurityConfig } from '../common/config/security.config';
 import { EncryptionService } from '../common/crypto/encryption.service';
+import { EntitlementService } from '../entitlements/entitlement.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { VerifiedJwtClaims } from '../security/types/authenticated-request.type';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
@@ -64,6 +66,7 @@ export class AuthService {
     private readonly encryptionService: EncryptionService,
     private readonly jwtService: JwtService,
     private readonly auditService: AuditService,
+    private readonly entitlementService?: EntitlementService,
   ) {}
 
   async register(dto: RegisterDto, meta: RequestClientMeta): Promise<LoginOutcome> {
@@ -119,6 +122,10 @@ export class AuthService {
           status: OrganizationStatus.TRIAL,
         },
       });
+
+      if (this.entitlementService) {
+        await this.entitlementService.createDefaultTrialSubscription(organization.id, tx);
+      }
 
       await tx.organizationMembership.create({
         data: {
@@ -535,6 +542,159 @@ export class AuthService {
     });
 
     return { mfaEnabled: true };
+  }
+
+  async requestEmailVerification(auth: AuthContext, meta: RequestClientMeta): Promise<{ issued: boolean }> {
+    const rawToken = this.encryptionService.generateOpaqueToken(32);
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
+    await this.prisma.authToken.create({
+      data: {
+        userId: auth.userId,
+        type: AuthTokenType.EMAIL_VERIFICATION,
+        tokenHash,
+        expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+      },
+    });
+    await this.auditService.record({
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action: 'AUTH_EMAIL_VERIFICATION_REQUESTED',
+      resourceType: 'AuthToken',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+    return { issued: true };
+  }
+
+  async confirmEmailVerification(rawToken: string, meta: RequestClientMeta): Promise<{ verified: boolean }> {
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
+    const record = await this.prisma.authToken.findUnique({
+      where: { tokenHash },
+    });
+
+    if (
+      !record ||
+      record.type !== AuthTokenType.EMAIL_VERIFICATION ||
+      record.usedAt !== null ||
+      record.expiresAt <= new Date()
+    ) {
+      throw new BadRequestException('Invalid or expired verification token.');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.authToken.update({
+        where: { id: record.id },
+        data: { usedAt: new Date() },
+      });
+      await tx.user.update({
+        where: { id: record.userId },
+        data: { emailVerifiedAt: new Date() },
+      });
+      await this.auditService.record(
+        {
+          organizationId: null,
+          actorUserId: record.userId,
+          action: 'AUTH_EMAIL_VERIFIED',
+          resourceType: 'User',
+          resourceId: record.userId,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+    });
+
+    return { verified: true };
+  }
+
+  async requestPasswordReset(email: string, meta: RequestClientMeta): Promise<{ accepted: boolean }> {
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true, status: true },
+    });
+
+    // Always return accepted=true to prevent account enumeration.
+    if (!user || user.status !== UserStatus.ACTIVE) {
+      return { accepted: true };
+    }
+
+    const rawToken = this.encryptionService.generateOpaqueToken(32);
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
+    await this.prisma.authToken.create({
+      data: {
+        userId: user.id,
+        type: AuthTokenType.PASSWORD_RESET,
+        tokenHash,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+
+    await this.auditService.record({
+      organizationId: null,
+      actorUserId: user.id,
+      action: 'AUTH_PASSWORD_RESET_REQUESTED',
+      resourceType: 'AuthToken',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return { accepted: true };
+  }
+
+  async confirmPasswordReset(
+    rawToken: string,
+    newPassword: string,
+    meta: RequestClientMeta,
+  ): Promise<{ reset: boolean }> {
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
+    const record = await this.prisma.authToken.findUnique({
+      where: { tokenHash },
+    });
+
+    if (
+      !record ||
+      record.type !== AuthTokenType.PASSWORD_RESET ||
+      record.usedAt !== null ||
+      record.expiresAt <= new Date()
+    ) {
+      throw new BadRequestException('Invalid or expired password reset token.');
+    }
+
+    const newHash = await this.passwordService.hash(newPassword);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.authToken.update({
+        where: { id: record.id },
+        data: { usedAt: new Date() },
+      });
+      await tx.user.update({
+        where: { id: record.userId },
+        data: {
+          passwordHash: newHash,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        },
+      });
+      await tx.userSession.updateMany({
+        where: { userId: record.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await this.auditService.record(
+        {
+          organizationId: null,
+          actorUserId: record.userId,
+          action: 'AUTH_PASSWORD_RESET_COMPLETED',
+          resourceType: 'User',
+          resourceId: record.userId,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+    });
+
+    return { reset: true };
   }
 
   async getMe(auth: AuthContext): Promise<AuthMeResponse> {

@@ -1,7 +1,7 @@
 # FleetOS — Testing Report
 
 **Report Date:** 2026-12-05  
-**Phase:** Phase 2 — Foundation Repair, TypeScript Engineering & Security Implementation
+**Phase:** Phase 3/4 — Core Fleet Backend Modules & Entitlements
 
 ---
 
@@ -14,7 +14,7 @@
 | Workspace Build | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build`, `@fleetos/map-core`, `@fleetos/shared-types` all succeeded. |
 | Prisma Schema Validation | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Schema validated (`apps/api/prisma/schema.prisma`) with placeholder `DATABASE_URL`. |
 | Prisma Client Generation | `npm.cmd run prisma:generate --workspace @fleetos/api` | `0` | **PASS** | Generated `@prisma/client v6.5.0`. |
-| Unit & Security Tests | `npm.cmd test` | `0` | **PASS (21 tests)** | 7 Vitest suites in `apps/api/test`: `health.service`, `rbac-matrix`, `encryption.service`, `password.service`, `tenant-rbac-guards`, `auth.service`, `all-exceptions.filter`. |
+| Unit & Security Tests | `npm.cmd test` | `0` | **PASS (30 tests)** | 11 Vitest suites in `apps/api/test`: 7 security/auth/core suites (21 tests) + 4 fleet module suites (`entitlement-vehicles`, `drivers-pii`, `trips-fuel-maintenance`, `documents-alerts` — 9 tests). |
 
 ---
 

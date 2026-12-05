@@ -1,0 +1,270 @@
+/**
+ * Core fleet domain enums and typed contracts shared across FleetOS API, Web, and Mobile.
+ */
+
+import type { PlanTier, VehicleStatus } from './index.js';
+
+export enum FuelType {
+  DIESEL = 'DIESEL',
+  PETROL = 'PETROL',
+  ELECTRIC = 'ELECTRIC',
+  HYBRID = 'HYBRID',
+  CNG = 'CNG',
+  LPG = 'LPG',
+}
+
+export enum FuelDataSource {
+  MANUAL_ENTRY = 'MANUAL_ENTRY',
+  FUEL_CARD = 'FUEL_CARD',
+  TELEMETRY_SENSOR = 'TELEMETRY_SENSOR',
+}
+
+export enum TripStatus {
+  PLANNED = 'PLANNED',
+  ASSIGNED = 'ASSIGNED',
+  IN_PROGRESS = 'IN_PROGRESS',
+  DELAYED = 'DELAYED',
+  COMPLETED = 'COMPLETED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum MaintenanceType {
+  PREVENTIVE = 'PREVENTIVE',
+  REPAIR = 'REPAIR',
+  INSPECTION = 'INSPECTION',
+}
+
+export enum MaintenanceStatus {
+  SCHEDULED = 'SCHEDULED',
+  IN_PROGRESS = 'IN_PROGRESS',
+  COMPLETED = 'COMPLETED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum DocumentEntityType {
+  VEHICLE = 'VEHICLE',
+  DRIVER = 'DRIVER',
+  FUEL = 'FUEL',
+  MAINTENANCE = 'MAINTENANCE',
+  ORGANIZATION = 'ORGANIZATION',
+}
+
+export enum AlertType {
+  DEVICE_OFFLINE = 'DEVICE_OFFLINE',
+  GPS_UNAVAILABLE = 'GPS_UNAVAILABLE',
+  GEOFENCE_ENTER = 'GEOFENCE_ENTER',
+  GEOFENCE_EXIT = 'GEOFENCE_EXIT',
+  TRIP_DELAY = 'TRIP_DELAY',
+  MAINTENANCE_DUE = 'MAINTENANCE_DUE',
+  DOCUMENT_EXPIRY = 'DOCUMENT_EXPIRY',
+  VEHICLE_INACTIVE = 'VEHICLE_INACTIVE',
+  SPEED_THRESHOLD = 'SPEED_THRESHOLD',
+}
+
+export enum AlertPriority {
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+  CRITICAL = 'CRITICAL',
+}
+
+export enum AlertStatus {
+  OPEN = 'OPEN',
+  ACKNOWLEDGED = 'ACKNOWLEDGED',
+  RESOLVED = 'RESOLVED',
+}
+
+export enum NotificationChannel {
+  IN_APP = 'IN_APP',
+  EMAIL = 'EMAIL',
+  PUSH = 'PUSH',
+}
+
+export interface VehicleView {
+  id: string;
+  organizationId: string;
+  registrationNumber: string;
+  name: string;
+  vehicleType: string;
+  manufacturer: string;
+  model: string;
+  year: number;
+  fuelType: FuelType;
+  odometerKm: number;
+  status: VehicleStatus;
+  insuranceExpiry: string | null;
+  registrationExpiry: string | null;
+  fitnessExpiry: string | null;
+  permitExpiry: string | null;
+  pollutionExpiry: string | null;
+  assignedDriverId: string | null;
+  assignedDriverName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DriverView {
+  id: string;
+  organizationId: string;
+  employeeId: string;
+  fullName: string;
+  phone: string | null;
+  email: string | null;
+  licenceNumber: string | null;
+  licenceCategory: string | null;
+  licenceExpiry: string | null;
+  employmentStatus: string;
+  availabilityStatus: string;
+  piiRedacted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RouteView {
+  id: string;
+  organizationId: string;
+  name: string;
+  originLabel: string;
+  destinationLabel: string;
+  plannedDistanceKm: number | null;
+  estimatedDurationMin: number | null;
+  createdAt: string;
+}
+
+export interface TripView {
+  id: string;
+  organizationId: string;
+  routeId: string | null;
+  vehicleId: string;
+  driverId: string | null;
+  status: TripStatus;
+  origin: string;
+  destination: string;
+  plannedDeparture: string;
+  expectedArrival: string;
+  actualDeparture: string | null;
+  actualArrival: string | null;
+  distanceTravelledKm: number | null;
+  createdAt: string;
+}
+
+export interface FuelRecordView {
+  id: string;
+  organizationId: string;
+  vehicleId: string;
+  driverId: string | null;
+  recordedAt: string;
+  liters: number;
+  costAmount: number;
+  currency: string;
+  odometerKm: number;
+  stationName: string | null;
+  dataSource: FuelDataSource;
+  isEstimated: boolean;
+}
+
+export interface FuelSummaryView {
+  totalLiters: number;
+  totalCost: number;
+  totalDistanceKm: number;
+  averageKmPerLiter: number | null;
+  costPerKm: number | null;
+  recordCount: number;
+  containsEstimatedData: boolean;
+}
+
+export interface MaintenanceRecordView {
+  id: string;
+  organizationId: string;
+  vehicleId: string;
+  scheduleId: string | null;
+  type: MaintenanceType;
+  status: MaintenanceStatus;
+  description: string;
+  serviceProvider: string | null;
+  partsCost: number;
+  laborCost: number;
+  totalCost: number;
+  downtimeHours: number;
+  servicedAt: string;
+}
+
+export interface DocumentView {
+  id: string;
+  organizationId: string;
+  entityType: DocumentEntityType;
+  entityId: string;
+  title: string;
+  category: string;
+  mimeType: string;
+  sizeBytes: number;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export interface AlertView {
+  id: string;
+  organizationId: string;
+  vehicleId: string | null;
+  driverId: string | null;
+  tripId: string | null;
+  type: AlertType;
+  priority: AlertPriority;
+  status: AlertStatus;
+  description: string;
+  triggeredAt: string;
+  resolvedAt: string | null;
+}
+
+export interface DashboardSummaryView {
+  vehicles: {
+    total: number;
+    active: number;
+    inactive: number;
+    moving: number;
+    stopped: number;
+    maintenance: number;
+  };
+  drivers: {
+    total: number;
+    available: number;
+  };
+  trips: {
+    plannedOrAssigned: number;
+    inProgress: number;
+    delayed: number;
+    completed: number;
+  };
+  alerts: {
+    open: number;
+    critical: number;
+  };
+  fuelLast30Days: {
+    totalLiters: number;
+    totalCost: number;
+    containsEstimatedData: boolean;
+  };
+  maintenanceLast30Days: {
+    totalCost: number;
+    upcomingSchedulesCount: number;
+  };
+}
+
+export interface SubscriptionEntitlementsView {
+  planTier: PlanTier;
+  status: string;
+  trialEndsAt: string | null;
+  limits: {
+    maxVehicles: number;
+    maxUsers: number;
+    maxGpsDevices: number;
+    telemetryRetentionDays: number;
+    advancedAnalyticsEnabled: boolean;
+    apiAccessEnabled: boolean;
+    aiAssistantEnabled: boolean;
+  };
+  usage: {
+    vehicles: number;
+    users: number;
+  };
+}

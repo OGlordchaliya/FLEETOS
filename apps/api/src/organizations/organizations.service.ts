@@ -1,15 +1,25 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { MembershipStatus, OrganizationStatus } from '@prisma/client';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { MembershipStatus, OrganizationStatus, RoleCode } from '@prisma/client';
 import {
   AuditLogSummary,
   AuthContext,
   OrganizationSummary,
   Role,
+  SubscriptionEntitlementsView,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { AuthService } from '../auth/auth.service';
 import { getSecurityConfig } from '../common/config/security.config';
+import { EncryptionService } from '../common/crypto/encryption.service';
+import { EntitlementService } from '../entitlements/entitlement.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { CreateInvitationDto } from './dto/organization.dto';
 
 export interface OrganizationMemberView {
   membershipId: string;
@@ -19,6 +29,15 @@ export interface OrganizationMemberView {
   role: Role;
   status: string;
   joinedAt: string;
+}
+
+export interface OrganizationInvitationView {
+  id: string;
+  email: string;
+  role: Role;
+  expiresAt: string;
+  acceptedAt: string | null;
+  createdAt: string;
 }
 
 export interface SwitchOrganizationResult {
@@ -34,6 +53,8 @@ export class OrganizationsService {
     private readonly prisma: PrismaService,
     private readonly authService: AuthService,
     private readonly auditService: AuditService,
+    private readonly entitlementService: EntitlementService,
+    private readonly encryptionService: EncryptionService,
   ) {}
 
   async getCurrentOrganization(auth: AuthContext): Promise<OrganizationSummary> {
@@ -52,6 +73,10 @@ export class OrganizationsService {
       currency: org.currency,
       distanceUnit: org.distanceUnit,
     };
+  }
+
+  async getEntitlements(auth: AuthContext): Promise<SubscriptionEntitlementsView> {
+    return this.entitlementService.getEntitlements(auth.organizationId);
   }
 
   async listMembers(auth: AuthContext): Promise<OrganizationMemberView[]> {
@@ -86,6 +111,154 @@ export class OrganizationsService {
         joinedAt: m.joinedAt.toISOString(),
       }));
     });
+  }
+
+  async createInvitation(
+    auth: AuthContext,
+    dto: CreateInvitationDto,
+  ): Promise<OrganizationInvitationView> {
+    if (dto.role === Role.PLATFORM_SUPER_ADMIN) {
+      throw new ForbiddenException('Cannot invite users as Platform Super Admin.');
+    }
+
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const rawToken = this.encryptionService.generateOpaqueToken(32);
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
+    const expiresAt = new Date(Date.now() + 72 * 3600 * 1000);
+
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      await this.entitlementService.assertUserQuota(auth.organizationId, tx);
+
+      const existingMember = await tx.organizationMembership.findFirst({
+        where: {
+          organizationId: auth.organizationId,
+          user: { email: normalizedEmail },
+        },
+        select: { id: true },
+      });
+      if (existingMember) {
+        throw new ConflictException('User is already a member of this organization.');
+      }
+
+      const roleCode = dto.role as unknown as RoleCode;
+      const role = await tx.role.upsert({
+        where: { code: roleCode },
+        update: {},
+        create: {
+          code: roleCode,
+          name: dto.role,
+          description: `System role ${dto.role}`,
+          isSystem: true,
+        },
+      });
+
+      const invitation = await tx.organizationInvitation.create({
+        data: {
+          organizationId: auth.organizationId,
+          email: normalizedEmail,
+          roleId: role.id,
+          tokenHash,
+          invitedById: auth.userId,
+          expiresAt,
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'ORG_INVITATION_CREATED',
+          resourceType: 'OrganizationInvitation',
+          resourceId: invitation.id,
+          metadata: { invitedEmail: normalizedEmail, role: dto.role },
+        },
+        tx,
+      );
+
+      return {
+        id: invitation.id,
+        email: invitation.email,
+        role: dto.role,
+        expiresAt: invitation.expiresAt.toISOString(),
+        acceptedAt: null,
+        createdAt: invitation.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async listInvitations(auth: AuthContext): Promise<OrganizationInvitationView[]> {
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const rows = await tx.organizationInvitation.findMany({
+        where: { organizationId: auth.organizationId },
+        orderBy: { createdAt: 'desc' },
+        include: { role: true },
+      });
+
+      return rows.map((row) => ({
+        id: row.id,
+        email: row.email,
+        role: row.role.code as unknown as Role,
+        expiresAt: row.expiresAt.toISOString(),
+        acceptedAt: row.acceptedAt?.toISOString() ?? null,
+        createdAt: row.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async acceptInvitation(auth: AuthContext, rawToken: string): Promise<{ accepted: boolean; organizationId: string }> {
+    const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
+    const invitation = await this.prisma.organizationInvitation.findUnique({
+      where: { tokenHash },
+      include: { role: true },
+    });
+
+    if (!invitation || invitation.acceptedAt !== null || invitation.expiresAt <= new Date()) {
+      throw new BadRequestException('Invalid or expired organization invitation.');
+    }
+
+    if (invitation.email !== auth.email.toLowerCase()) {
+      throw new ForbiddenException('Invitation email does not match the signed-in account.');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.organizationInvitation.update({
+        where: { id: invitation.id },
+        data: { acceptedAt: new Date() },
+      });
+
+      await tx.organizationMembership.upsert({
+        where: {
+          organizationId_userId: {
+            organizationId: invitation.organizationId,
+            userId: auth.userId,
+          },
+        },
+        update: {
+          status: MembershipStatus.ACTIVE,
+          roleId: invitation.roleId,
+        },
+        create: {
+          organizationId: invitation.organizationId,
+          userId: auth.userId,
+          roleId: invitation.roleId,
+          status: MembershipStatus.ACTIVE,
+          invitedById: invitation.invitedById,
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: invitation.organizationId,
+          actorUserId: auth.userId,
+          action: 'ORG_INVITATION_ACCEPTED',
+          resourceType: 'OrganizationInvitation',
+          resourceId: invitation.id,
+        },
+        tx,
+      );
+    });
+
+    return { accepted: true, organizationId: invitation.organizationId };
   }
 
   async listAuditLogs(auth: AuthContext, limit = 50): Promise<AuditLogSummary[]> {

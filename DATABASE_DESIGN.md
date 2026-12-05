@@ -1,6 +1,6 @@
 # FleetOS — Database Design
 
-**Current Implementation Status:** `FOUNDATION IMPLEMENTED (Phase 2)` — Prisma schema (`apps/api/prisma/schema.prisma`), initial SQL migration (`apps/api/prisma/migrations/20261205000001_init_security_foundation/migration.sql` with PostgreSQL RLS policies), RBAC seed (`apps/api/prisma/seed.ts`), and `PrismaService` (`runInTenantTransaction`) are implemented and generated (`@prisma/client 6.5.0`). Live migration execution awaits a running PostgreSQL instance.
+**Current Implementation Status:** `CORE FLEET SCHEMA IMPLEMENTED (Phase 3/4)` — `apps/api/prisma/schema.prisma` and migrations (`20261205000001_init_security_foundation`, `20261205000002_core_fleet_modules`) define Security/IAM, Subscriptions, Invitations, Vehicles, Drivers, VehicleAssignments, Routes, Trips, TripEvents, FuelRecords, MaintenanceSchedules, MaintenanceRecords, Documents, Alerts, and Notifications with PostgreSQL RLS policies. GPS telemetry & PostGIS Geofences remain for Phase 5/7. Live migration execution awaits a running PostgreSQL instance.
 
 ---
 

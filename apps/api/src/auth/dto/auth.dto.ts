@@ -87,3 +87,36 @@ export class MfaVerifyDto {
   @Matches(/^\d{6}$/, { message: 'TOTP code must be 6 digits.' })
   totpCode!: string;
 }
+
+export class PasswordResetRequestDto {
+  @ApiProperty({ example: 'fleet.owner@acme-logistics.com' })
+  @IsEmail()
+  @MaxLength(320)
+  email!: string;
+}
+
+export class PasswordResetConfirmDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(20)
+  @MaxLength(512)
+  token!: string;
+
+  @ApiProperty({ minLength: 12, maxLength: 128 })
+  @IsString()
+  @MinLength(12)
+  @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).+$/, {
+    message:
+      'Password must include uppercase, lowercase, digit, and special character.',
+  })
+  newPassword!: string;
+}
+
+export class VerifyEmailConfirmDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(20)
+  @MaxLength(512)
+  token!: string;
+}

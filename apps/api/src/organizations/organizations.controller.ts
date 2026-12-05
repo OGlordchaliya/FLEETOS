@@ -5,11 +5,17 @@ import {
   AuthContext,
   OrganizationSummary,
   PermissionCode,
+  SubscriptionEntitlementsView,
 } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
-import { SwitchOrganizationDto } from './dto/organization.dto';
 import {
+  AcceptInvitationDto,
+  CreateInvitationDto,
+  SwitchOrganizationDto,
+} from './dto/organization.dto';
+import {
+  OrganizationInvitationView,
   OrganizationMemberView,
   OrganizationsService,
   SwitchOrganizationResult,
@@ -28,11 +34,45 @@ export class OrganizationsController {
     return this.organizationsService.getCurrentOrganization(auth);
   }
 
+  @Get('entitlements')
+  @RequirePermissions(PermissionCode.ORG_READ)
+  @ApiOperation({ summary: 'Get active subscription limits and usage counts' })
+  async getEntitlements(@CurrentAuth() auth: AuthContext): Promise<SubscriptionEntitlementsView> {
+    return this.organizationsService.getEntitlements(auth);
+  }
+
   @Get('members')
   @RequirePermissions(PermissionCode.USERS_READ)
   @ApiOperation({ summary: 'List members within the active tenant organization' })
   async listMembers(@CurrentAuth() auth: AuthContext): Promise<OrganizationMemberView[]> {
     return this.organizationsService.listMembers(auth);
+  }
+
+  @Get('invitations')
+  @RequirePermissions(PermissionCode.USERS_READ)
+  @ApiOperation({ summary: 'List organization invitations' })
+  async listInvitations(@CurrentAuth() auth: AuthContext): Promise<OrganizationInvitationView[]> {
+    return this.organizationsService.listInvitations(auth);
+  }
+
+  @Post('invitations')
+  @RequirePermissions(PermissionCode.USERS_MANAGE)
+  @ApiOperation({ summary: 'Create a tenant-scoped organization invitation within plan quota' })
+  async createInvitation(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: CreateInvitationDto,
+  ): Promise<OrganizationInvitationView> {
+    return this.organizationsService.createInvitation(auth, dto);
+  }
+
+  @Post('invitations/accept')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Accept an organization invitation for the authenticated user email' })
+  async acceptInvitation(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: AcceptInvitationDto,
+  ): Promise<{ accepted: boolean; organizationId: string }> {
+    return this.organizationsService.acceptInvitation(auth, dto.token);
   }
 
   @Get('audit-logs')

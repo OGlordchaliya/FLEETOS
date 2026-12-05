@@ -19,10 +19,25 @@
 | `POST` | `/api/v1/auth/mfa/setup` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
 | `POST` | `/api/v1/auth/mfa/enable` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
 | `GET` | `/api/v1/auth/me` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/email/verify/request` | Bearer + Tenant | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/email/verify/confirm` | Public (throttled) | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/password-reset/request` | Public (throttled) | Implemented | `apps/api/src/auth/auth.controller.ts` |
+| `POST` | `/api/v1/auth/password-reset/confirm` | Public (throttled) | Implemented | `apps/api/src/auth/auth.controller.ts` |
 | `GET` | `/api/v1/organizations/current` | `org:read` | Implemented | `apps/api/src/organizations/organizations.controller.ts` |
+| `GET` | `/api/v1/organizations/entitlements` | `org:read` | Implemented | `apps/api/src/organizations/organizations.controller.ts` |
 | `GET` | `/api/v1/organizations/members` | `users:read` | Implemented (RLS scoped) | `apps/api/src/organizations/organizations.controller.ts` |
+| `GET`/`POST` | `/api/v1/organizations/invitations` | `users:read` / `users:manage` | Implemented (quota checked) | `apps/api/src/organizations/organizations.controller.ts` |
+| `POST` | `/api/v1/organizations/invitations/accept` | Bearer + Tenant | Implemented | `apps/api/src/organizations/organizations.controller.ts` |
 | `GET` | `/api/v1/organizations/audit-logs` | `audit:read` | Implemented (RLS scoped) | `apps/api/src/organizations/organizations.controller.ts` |
 | `POST` | `/api/v1/organizations/switch` | Bearer + Membership | Implemented | `apps/api/src/organizations/organizations.controller.ts` |
+| `GET` | `/api/v1/dashboard/summary` | `org:read` | Implemented (DB aggregate) | `apps/api/src/dashboard/dashboard.controller.ts` |
+| `GET`/`POST`/`PATCH`/`DELETE` | `/api/v1/vehicles` (+ `assign-driver`) | `vehicles:read` / `vehicles:write` | Implemented (unit tested) | `apps/api/src/vehicles/vehicles.controller.ts` |
+| `GET`/`POST`/`PATCH`/`DELETE` | `/api/v1/drivers` | `drivers:read` / `drivers:write` | Implemented (PII RBAC tested) | `apps/api/src/drivers/drivers.controller.ts` |
+| `GET`/`POST`/`PATCH` | `/api/v1/routes`, `/api/v1/trips` | `trips:read` / `trips:write` | Implemented (state machine tested) | `apps/api/src/trips/trips.controller.ts` |
+| `GET`/`POST` | `/api/v1/fuel`, `/api/v1/fuel/summary` | `fuel:read` / `fuel:write` | Implemented (math tested) | `apps/api/src/fuel/fuel.controller.ts` |
+| `GET`/`POST` | `/api/v1/maintenance/schedules`, `/records` | `maintenance:read` / `maintenance:write` | Implemented (cost tested) | `apps/api/src/maintenance/maintenance.controller.ts` |
+| `GET`/`POST`/`DELETE` | `/api/v1/documents` | `documents:read` / `documents:write` | Implemented (MIME/size tested) | `apps/api/src/documents/documents.controller.ts` |
+| `GET`/`POST` | `/api/v1/alerts`, `/api/v1/alerts/:id/resolve` | `alerts:read` / `alerts:manage` | Implemented (dedup tested) | `apps/api/src/alerts/alerts.controller.ts` |
 
 ---
 

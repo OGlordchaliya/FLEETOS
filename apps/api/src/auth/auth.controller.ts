@@ -7,7 +7,15 @@ import { getSecurityConfig } from '../common/config/security.config';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { Public } from '../security/decorators/public.decorator';
 import { AuthMeResponse, AuthService, RequestClientMeta } from './auth.service';
-import { LoginDto, MfaVerifyDto, RefreshDto, RegisterDto } from './dto/auth.dto';
+import {
+  LoginDto,
+  MfaVerifyDto,
+  PasswordResetConfirmDto,
+  PasswordResetRequestDto,
+  RefreshDto,
+  RegisterDto,
+  VerifyEmailConfirmDto,
+} from './dto/auth.dto';
 
 const REFRESH_COOKIE_NAME = 'fleetos_refresh';
 
@@ -115,6 +123,58 @@ export class AuthController {
   @ApiOperation({ summary: 'Return authenticated user, active organization, and RBAC permissions' })
   async getMe(@CurrentAuth() auth: AuthContext): Promise<AuthMeResponse> {
     return this.authService.getMe(auth);
+  }
+
+  @Post('email/verify/request')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Request email verification token for current user' })
+  async requestEmailVerification(
+    @CurrentAuth() auth: AuthContext,
+    @Req() req: Request,
+  ): Promise<{ issued: boolean }> {
+    return this.authService.requestEmailVerification(auth, extractClientMeta(req));
+  }
+
+  @Public()
+  @Post('email/verify/confirm')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Confirm email address using single-use verification token' })
+  async confirmEmailVerification(
+    @Body() dto: VerifyEmailConfirmDto,
+    @Req() req: Request,
+  ): Promise<{ verified: boolean }> {
+    return this.authService.confirmEmailVerification(dto.token, extractClientMeta(req));
+  }
+
+  @Public()
+  @Post('password-reset/request')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Request password reset token (non-enumerating)' })
+  async requestPasswordReset(
+    @Body() dto: PasswordResetRequestDto,
+    @Req() req: Request,
+  ): Promise<{ accepted: boolean }> {
+    return this.authService.requestPasswordReset(dto.email, extractClientMeta(req));
+  }
+
+  @Public()
+  @Post('password-reset/confirm')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Reset password using single-use token and revoke active sessions' })
+  async confirmPasswordReset(
+    @Body() dto: PasswordResetConfirmDto,
+    @Req() req: Request,
+  ): Promise<{ reset: boolean }> {
+    return this.authService.confirmPasswordReset(
+      dto.token,
+      dto.newPassword,
+      extractClientMeta(req),
+    );
   }
 
   private setRefreshCookie(res: Response, refreshToken: string): void {

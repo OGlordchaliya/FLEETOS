@@ -48,6 +48,105 @@ enum AuthTokenType {
   PASSWORD_RESET
 }
 
+enum PlanTier {
+  FREE_TRIAL
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum VehicleStatus {
+  ACTIVE
+  INACTIVE
+  MOVING
+  STOPPED
+  MAINTENANCE
+  ARCHIVED
+}
+
+enum FuelType {
+  DIESEL
+  PETROL
+  ELECTRIC
+  HYBRID
+  CNG
+  LPG
+}
+
+enum FuelDataSource {
+  MANUAL_ENTRY
+  FUEL_CARD
+  TELEMETRY_SENSOR
+}
+
+enum TripStatus {
+  PLANNED
+  ASSIGNED
+  IN_PROGRESS
+  DELAYED
+  COMPLETED
+  CANCELLED
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  REPAIR
+  INSPECTION
+}
+
+enum MaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum DocumentEntityType {
+  VEHICLE
+  DRIVER
+  FUEL
+  MAINTENANCE
+  ORGANIZATION
+}
+
+enum AlertType {
+  DEVICE_OFFLINE
+  GPS_UNAVAILABLE
+  GEOFENCE_ENTER
+  GEOFENCE_EXIT
+  TRIP_DELAY
+  MAINTENANCE_DUE
+  DOCUMENT_EXPIRY
+  VEHICLE_INACTIVE
+  SPEED_THRESHOLD
+}
+
+enum AlertPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  PUSH
+}
+
 model User {
   id                   String                   @id @default(uuid()) @db.Uuid
   email                String                   @unique @db.VarChar(320)
@@ -67,9 +166,14 @@ model User {
 
   memberships          OrganizationMembership[] @relation("UserMemberships")
   invitedMemberships   OrganizationMembership[] @relation("InvitedByUser")
+  sentInvitations      OrganizationInvitation[] @relation("InvitationSender")
   sessions             UserSession[]
   authTokens           AuthToken[]
   auditLogs            AuditLog[]               @relation("ActorAuditLogs")
+  driverProfiles       Driver[]
+  uploadedDocuments    Document[]
+  resolvedAlerts       Alert[]
+  notifications        Notification[]
 
   @@index([status])
   @@map("users")
@@ -86,12 +190,47 @@ model Organization {
   createdAt    DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  memberships  OrganizationMembership[]
-  sessions     UserSession[]
-  auditLogs    AuditLog[]
+  memberships          OrganizationMembership[]
+  invitations          OrganizationInvitation[]
+  subscription         Subscription?
+  sessions             UserSession[]
+  auditLogs            AuditLog[]
+  vehicles             Vehicle[]
+  drivers              Driver[]
+  vehicleAssignments   VehicleAssignment[]
+  routes               Route[]
+  trips                Trip[]
+  tripEvents           TripEvent[]
+  fuelRecords          FuelRecord[]
+  maintenanceSchedules MaintenanceSchedule[]
+  maintenanceRecords   MaintenanceRecord[]
+  documents            Document[]
+  alerts               Alert[]
+  notifications        Notification[]
 
   @@index([status])
   @@map("organizations")
+}
+
+model Subscription {
+  id                       String             @id @default(uuid()) @db.Uuid
+  organizationId           String             @unique @map("organization_id") @db.Uuid
+  planTier                 PlanTier           @default(FREE_TRIAL) @map("plan_tier")
+  status                   SubscriptionStatus @default(TRIALING)
+  trialEndsAt              DateTime?          @map("trial_ends_at") @db.Timestamptz(6)
+  maxVehicles              Int                @default(10) @map("max_vehicles")
+  maxUsers                 Int                @default(5) @map("max_users")
+  maxGpsDevices            Int                @default(10) @map("max_gps_devices")
+  telemetryRetentionDays   Int                @default(30) @map("telemetry_retention_days")
+  advancedAnalyticsEnabled Boolean            @default(false) @map("advanced_analytics_enabled")
+  apiAccessEnabled         Boolean            @default(false) @map("api_access_enabled")
+  aiAssistantEnabled       Boolean            @default(true) @map("ai_assistant_enabled")
+  createdAt                DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
 }
 
 model Role {
@@ -105,6 +244,7 @@ model Role {
 
   permissions RolePermission[]
   memberships OrganizationMembership[]
+  invitations OrganizationInvitation[]
 
   @@map("roles")
 }
@@ -117,7 +257,7 @@ model Permission {
   description String           @db.VarChar(300)
   createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  roles       RolePermission[]
+  roles RolePermission[]
 
   @@index([resource])
   @@map("permissions")
@@ -128,8 +268,8 @@ model RolePermission {
   permissionId String     @map("permission_id") @db.Uuid
   assignedAt   DateTime   @default(now()) @map("assigned_at") @db.Timestamptz(6)
 
-  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
 
   @@id([roleId, permissionId])
   @@index([permissionId])
@@ -147,10 +287,10 @@ model OrganizationMembership {
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user           User             @relation("UserMemberships", fields: [userId], references: [id], onDelete: Cascade)
-  role           Role             @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  invitedBy      User?            @relation("InvitedByUser", fields: [invitedById], references: [id], onDelete: SetNull)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation("UserMemberships", fields: [userId], references: [id], onDelete: Cascade)
+  role         Role         @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  invitedBy    User?        @relation("InvitedByUser", fields: [invitedById], references: [id], onDelete: SetNull)
 
   @@unique([organizationId, userId])
   @@index([userId, status])
@@ -159,21 +299,41 @@ model OrganizationMembership {
   @@map("organization_memberships")
 }
 
-model UserSession {
-  id                   String       @id @default(uuid()) @db.Uuid
-  userId               String       @map("user_id") @db.Uuid
-  activeOrganizationId String       @map("active_organization_id") @db.Uuid
-  refreshTokenHash     String       @unique @map("refresh_token_hash") @db.VarChar(128)
-  ipAddress            String?      @map("ip_address") @db.VarChar(64)
-  userAgent            String?      @map("user_agent") @db.VarChar(512)
-  expiresAt            DateTime     @map("expires_at") @db.Timestamptz(6)
-  revokedAt            DateTime?    @map("revoked_at") @db.Timestamptz(6)
-  replacedBySessionId  String?      @map("replaced_by_session_id") @db.Uuid
-  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+model OrganizationInvitation {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  email          String    @db.VarChar(320)
+  roleId         String    @map("role_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.VarChar(128)
+  invitedById    String?   @map("invited_by_id") @db.Uuid
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  acceptedAt     DateTime? @map("accepted_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  user                 User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  activeOrganization   Organization @relation(fields: [activeOrganizationId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  role         Role         @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  invitedBy    User?        @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, email])
+  @@index([expiresAt])
+  @@map("organization_invitations")
+}
+
+model UserSession {
+  id                   String    @id @default(uuid()) @db.Uuid
+  userId               String    @map("user_id") @db.Uuid
+  activeOrganizationId String    @map("active_organization_id") @db.Uuid
+  refreshTokenHash     String    @unique @map("refresh_token_hash") @db.VarChar(128)
+  ipAddress            String?   @map("ip_address") @db.VarChar(64)
+  userAgent            String?   @map("user_agent") @db.VarChar(512)
+  expiresAt            DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt            DateTime? @map("revoked_at") @db.Timestamptz(6)
+  replacedBySessionId  String?   @map("replaced_by_session_id") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user               User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganization Organization @relation(fields: [activeOrganizationId], references: [id], onDelete: Cascade)
 
   @@index([userId, revokedAt])
   @@index([activeOrganizationId])
@@ -190,7 +350,7 @@ model AuthToken {
   usedAt    DateTime?     @map("used_at") @db.Timestamptz(6)
   createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, type])
   @@index([expiresAt])
@@ -198,22 +358,312 @@ model AuthToken {
 }
 
 model AuditLog {
-  id             String        @id @default(uuid()) @db.Uuid
-  organizationId String?       @map("organization_id") @db.Uuid
-  actorUserId    String?       @map("actor_user_id") @db.Uuid
-  action         String        @db.VarChar(120)
-  resourceType   String        @map("resource_type") @db.VarChar(80)
-  resourceId     String?       @map("resource_id") @db.VarChar(120)
-  metadataJson   Json?         @map("metadata_json")
-  ipAddress      String?       @map("ip_address") @db.VarChar(64)
-  userAgent      String?       @map("user_agent") @db.VarChar(512)
-  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  actorUserId    String?  @map("actor_user_id") @db.Uuid
+  action         String   @db.VarChar(120)
+  resourceType   String   @map("resource_type") @db.VarChar(80)
+  resourceId     String?  @map("resource_id") @db.VarChar(120)
+  metadataJson   Json?    @map("metadata_json")
+  ipAddress      String?  @map("ip_address") @db.VarChar(64)
+  userAgent      String?  @map("user_agent") @db.VarChar(512)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
-  actorUser      User?         @relation("ActorAuditLogs", fields: [actorUserId], references: [id], onDelete: SetNull)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  actorUser    User?         @relation("ActorAuditLogs", fields: [actorUserId], references: [id], onDelete: SetNull)
 
   @@index([organizationId, createdAt(sort: Desc)])
   @@index([actorUserId, createdAt(sort: Desc)])
   @@index([resourceType, resourceId])
   @@map("audit_logs")
+}
+
+model Vehicle {
+  id                 String        @id @default(uuid()) @db.Uuid
+  organizationId     String        @map("organization_id") @db.Uuid
+  registrationNumber String        @map("registration_number") @db.VarChar(40)
+  name               String        @db.VarChar(120)
+  vehicleType        String        @map("vehicle_type") @db.VarChar(60)
+  manufacturer       String        @db.VarChar(80)
+  model              String        @db.VarChar(80)
+  year               Int
+  fuelType           FuelType      @default(DIESEL) @map("fuel_type")
+  odometerKm         Float         @default(0) @map("odometer_km")
+  status             VehicleStatus @default(ACTIVE)
+  insurancePolicyNo  String?       @map("insurance_policy_no") @db.VarChar(80)
+  insuranceExpiry    DateTime?     @map("insurance_expiry") @db.Timestamptz(6)
+  registrationExpiry DateTime?     @map("registration_expiry") @db.Timestamptz(6)
+  fitnessExpiry      DateTime?     @map("fitness_expiry") @db.Timestamptz(6)
+  permitExpiry       DateTime?     @map("permit_expiry") @db.Timestamptz(6)
+  pollutionExpiry    DateTime?     @map("pollution_expiry") @db.Timestamptz(6)
+  archivedAt         DateTime?     @map("archived_at") @db.Timestamptz(6)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization         Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignments          VehicleAssignment[]
+  trips                Trip[]
+  fuelRecords          FuelRecord[]
+  maintenanceSchedules MaintenanceSchedule[]
+  maintenanceRecords   MaintenanceRecord[]
+  alerts               Alert[]
+
+  @@unique([organizationId, registrationNumber])
+  @@index([organizationId, status])
+  @@map("vehicles")
+}
+
+model Driver {
+  id                 String    @id @default(uuid()) @db.Uuid
+  organizationId     String    @map("organization_id") @db.Uuid
+  userId             String?   @map("user_id") @db.Uuid
+  employeeId         String    @map("employee_id") @db.VarChar(60)
+  fullName           String    @map("full_name") @db.VarChar(160)
+  phone              String?   @db.VarChar(40)
+  email              String?   @db.VarChar(320)
+  licenceNumber      String    @map("licence_number") @db.VarChar(80)
+  licenceCategory    String?   @map("licence_category") @db.VarChar(40)
+  licenceExpiry      DateTime? @map("licence_expiry") @db.Timestamptz(6)
+  employmentStatus   String    @default("ACTIVE") @map("employment_status") @db.VarChar(40)
+  availabilityStatus String    @default("AVAILABLE") @map("availability_status") @db.VarChar(40)
+  emergencyContact   String?   @map("emergency_contact") @db.VarChar(160)
+  archivedAt         DateTime? @map("archived_at") @db.Timestamptz(6)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  assignments  VehicleAssignment[]
+  trips        Trip[]
+  fuelRecords  FuelRecord[]
+  alerts       Alert[]
+
+  @@unique([organizationId, employeeId])
+  @@index([organizationId, employmentStatus])
+  @@index([userId])
+  @@map("drivers")
+}
+
+model VehicleAssignment {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  vehicleId      String    @map("vehicle_id") @db.Uuid
+  driverId       String    @map("driver_id") @db.Uuid
+  assignedAt     DateTime  @default(now()) @map("assigned_at") @db.Timestamptz(6)
+  unassignedAt   DateTime? @map("unassigned_at") @db.Timestamptz(6)
+  isActive       Boolean   @default(true) @map("is_active")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver       Driver       @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, vehicleId, isActive])
+  @@index([organizationId, driverId, isActive])
+  @@map("vehicle_assignments")
+}
+
+model Route {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @map("organization_id") @db.Uuid
+  name                 String   @db.VarChar(160)
+  originLabel          String   @map("origin_label") @db.VarChar(200)
+  destinationLabel     String   @map("destination_label") @db.VarChar(200)
+  waypointsJson        Json?    @map("waypoints_json")
+  plannedDistanceKm    Float?   @map("planned_distance_km")
+  estimatedDurationMin Int?     @map("estimated_duration_min")
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  trips        Trip[]
+
+  @@index([organizationId])
+  @@map("routes")
+}
+
+model Trip {
+  id                  String     @id @default(uuid()) @db.Uuid
+  organizationId      String     @map("organization_id") @db.Uuid
+  routeId             String?    @map("route_id") @db.Uuid
+  vehicleId           String     @map("vehicle_id") @db.Uuid
+  driverId            String?    @map("driver_id") @db.Uuid
+  status              TripStatus @default(PLANNED)
+  origin              String     @db.VarChar(200)
+  destination         String     @db.VarChar(200)
+  plannedDeparture    DateTime   @map("planned_departure") @db.Timestamptz(6)
+  expectedArrival     DateTime   @map("expected_arrival") @db.Timestamptz(6)
+  actualDeparture     DateTime?  @map("actual_departure") @db.Timestamptz(6)
+  actualArrival       DateTime?  @map("actual_arrival") @db.Timestamptz(6)
+  distanceTravelledKm Float?     @map("distance_travelled_km")
+  notes               String?    @db.Text
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  route        Route?       @relation(fields: [routeId], references: [id], onDelete: SetNull)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  driver       Driver?      @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  events       TripEvent[]
+  alerts       Alert[]
+
+  @@index([organizationId, status])
+  @@index([organizationId, vehicleId])
+  @@index([organizationId, driverId])
+  @@map("trips")
+}
+
+model TripEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  tripId         String   @map("trip_id") @db.Uuid
+  eventType      String   @map("event_type") @db.VarChar(60)
+  notes          String?  @db.VarChar(400)
+  occurredAt     DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  trip         Trip         @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, tripId, occurredAt(sort: Desc)])
+  @@map("trip_events")
+}
+
+model FuelRecord {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @map("organization_id") @db.Uuid
+  vehicleId      String         @map("vehicle_id") @db.Uuid
+  driverId       String?        @map("driver_id") @db.Uuid
+  recordedAt     DateTime       @default(now()) @map("recorded_at") @db.Timestamptz(6)
+  liters         Float
+  costAmount     Float          @map("cost_amount")
+  currency       String         @default("USD") @db.VarChar(8)
+  odometerKm     Float          @map("odometer_km")
+  stationName    String?        @map("station_name") @db.VarChar(160)
+  dataSource     FuelDataSource @default(MANUAL_ENTRY) @map("data_source")
+  isEstimated    Boolean        @default(false) @map("is_estimated")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver       Driver?      @relation(fields: [driverId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, vehicleId, recordedAt(sort: Desc)])
+  @@map("fuel_records")
+}
+
+model MaintenanceSchedule {
+  id                    String    @id @default(uuid()) @db.Uuid
+  organizationId        String    @map("organization_id") @db.Uuid
+  vehicleId             String    @map("vehicle_id") @db.Uuid
+  title                 String    @db.VarChar(160)
+  intervalKm            Int?      @map("interval_km")
+  intervalDays          Int?      @map("interval_days")
+  lastServiceOdometerKm Float?    @map("last_service_odometer_km")
+  lastServiceDate       DateTime? @map("last_service_date") @db.Timestamptz(6)
+  nextDueOdometerKm     Float?    @map("next_due_odometer_km")
+  nextDueDate           DateTime? @map("next_due_date") @db.Timestamptz(6)
+  isActive              Boolean   @default(true) @map("is_active")
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle             @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  records      MaintenanceRecord[]
+
+  @@index([organizationId, vehicleId, isActive])
+  @@map("maintenance_schedules")
+}
+
+model MaintenanceRecord {
+  id              String            @id @default(uuid()) @db.Uuid
+  organizationId  String            @map("organization_id") @db.Uuid
+  vehicleId       String            @map("vehicle_id") @db.Uuid
+  scheduleId      String?           @map("schedule_id") @db.Uuid
+  type            MaintenanceType
+  status          MaintenanceStatus @default(COMPLETED)
+  description     String            @db.VarChar(500)
+  serviceProvider String?           @map("service_provider") @db.VarChar(160)
+  partsCost       Float             @default(0) @map("parts_cost")
+  laborCost       Float             @default(0) @map("labor_cost")
+  totalCost       Float             @default(0) @map("total_cost")
+  downtimeHours   Float             @default(0) @map("downtime_hours")
+  servicedAt      DateTime          @default(now()) @map("serviced_at") @db.Timestamptz(6)
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle              @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  schedule     MaintenanceSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, vehicleId, servicedAt(sort: Desc)])
+  @@map("maintenance_records")
+}
+
+model Document {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  entityType     DocumentEntityType @map("entity_type")
+  entityId       String             @map("entity_id") @db.Uuid
+  title          String             @db.VarChar(200)
+  category       String             @db.VarChar(80)
+  storageKey     String             @unique @map("storage_key") @db.VarChar(300)
+  mimeType       String             @map("mime_type") @db.VarChar(120)
+  sizeBytes      Int                @map("size_bytes")
+  expiresAt      DateTime?          @map("expires_at") @db.Timestamptz(6)
+  uploadedById   String?            @map("uploaded_by_id") @db.Uuid
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  uploadedBy   User?        @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, entityType, entityId])
+  @@index([organizationId, expiresAt])
+  @@map("documents")
+}
+
+model Alert {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  vehicleId      String?       @map("vehicle_id") @db.Uuid
+  driverId       String?       @map("driver_id") @db.Uuid
+  tripId         String?       @map("trip_id") @db.Uuid
+  type           AlertType
+  priority       AlertPriority @default(MEDIUM)
+  status         AlertStatus   @default(OPEN)
+  dedupKey       String?       @map("dedup_key") @db.VarChar(180)
+  description    String        @db.VarChar(500)
+  triggeredAt    DateTime      @default(now()) @map("triggered_at") @db.Timestamptz(6)
+  resolvedAt     DateTime?     @map("resolved_at") @db.Timestamptz(6)
+  resolvedById   String?       @map("resolved_by_id") @db.Uuid
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vehicle       Vehicle?       @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  driver        Driver?        @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  trip          Trip?          @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  resolvedBy    User?          @relation(fields: [resolvedById], references: [id], onDelete: SetNull)
+  notifications Notification[]
+
+  @@index([organizationId, status, triggeredAt(sort: Desc)])
+  @@index([organizationId, dedupKey])
+  @@map("alerts")
+}
+
+model Notification {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @map("organization_id") @db.Uuid
+  userId         String              @map("user_id") @db.Uuid
+  alertId        String?             @map("alert_id") @db.Uuid
+  channel        NotificationChannel @default(IN_APP)
+  title          String              @db.VarChar(200)
+  body           String              @db.VarChar(500)
+  readAt         DateTime?           @map("read_at") @db.Timestamptz(6)
+  sentAt         DateTime            @default(now()) @map("sent_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  alert        Alert?       @relation(fields: [alertId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, userId, readAt])
+  @@map("notifications")
 }
