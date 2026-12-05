@@ -2,6 +2,11 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.5.0-phase6] - 2026-12-05
+### Added
+- Implemented `ReportsModule` (7 report types + RFC 4180 formula-injection-safe CSV export) and `AiModule` (RBAC-scoped query tools without raw SQL or unconfirmed mutations) with Vitest security tests (`42` total passing tests).
+- Implemented FleetOS Web UI design system, `AuthProvider` with automatic HTTP-only refresh rotation, `AppShell` with all 17 navigation sections, `FleetMapPanel`, Socket.IO live tracking, `/login`, `/register`, and all 17 connected Next.js App Router pages (`22/22` Next.js build routes passing).
+
 ## [0.4.0-phase5] - 2026-12-05
 ### Added
 - Extended Prisma schema & RLS migration (`20261205000003_gps_geofencing`) with `GpsProvider`, `IntegrationConfig`, `GpsDevice`, `VehicleLocation`, `TelemetryEvent`, `Geofence`, `GeofenceVehicle`, and `GeofenceEvent`.

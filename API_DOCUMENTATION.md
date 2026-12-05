@@ -44,6 +44,8 @@
 | `POST` | `/api/v1/gps/simulator/tick` | `integrations:manage` (non-prod / explicit flag) | Implemented (`isSimulated: true`) | `apps/api/src/gps/gps.controller.ts` |
 | `POST` | `/api/v1/gps/webhooks/:configId` | Public + HMAC-SHA256 signature | Implemented (verified timing-safe) | `apps/api/src/gps/gps.controller.ts` |
 | `WS` | `/telemetry` (`telemetry:update`) | JWT Bearer + active session + org membership | Implemented (`org:<id>` room) | `apps/api/src/gps/telemetry.gateway.ts` |
+| `GET` | `/api/v1/reports/:type` & `/export.csv` | `reports:read` / `reports:export` | Implemented (CSV formula-injection safe) | `apps/api/src/reports/reports.controller.ts` |
+| `POST` | `/api/v1/ai/query` | `ai:query` | Implemented (controlled RBAC tools) | `apps/api/src/ai/ai.controller.ts` |
 
 ---
 

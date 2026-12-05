@@ -6,6 +6,7 @@ export * from './security.js';
 export * from './api.js';
 export * from './fleet.js';
 export * from './telemetry.js';
+export * from './analytics.js';
 
 export enum PlanTier {
   FREE_TRIAL = 'FREE_TRIAL',

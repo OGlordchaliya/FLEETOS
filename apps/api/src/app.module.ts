@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AiModule } from './ai/ai.module';
 import { AlertsModule } from './alerts/alerts.module';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
@@ -16,6 +17,7 @@ import { HealthModule } from './health/health.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { ReportsModule } from './reports/reports.module';
 import { JwtAuthGuard } from './security/guards/jwt-auth.guard';
 import { PermissionsGuard } from './security/guards/permissions.guard';
 import { TenantContextGuard } from './security/guards/tenant-context.guard';
@@ -52,6 +54,8 @@ import { VehiclesModule } from './vehicles/vehicles.module';
     AlertsModule,
     GeofencesModule,
     GpsModule,
+    ReportsModule,
+    AiModule,
   ],
   providers: [
     {

@@ -1,65 +1,218 @@
-import { Activity, ShieldCheck, Truck } from 'lucide-react';
-import { getMapProviderCapabilities } from '@fleetos/map-core';
+'use client';
 
-async function fetchApiHealth() {
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
-  try {
-    const res = await fetch(`${apiUrl}/health`, { cache: 'no-store' });
-    if (!res.ok) return { reachable: false, status: `HTTP ${res.status}` };
-    const data = (await res.json()) as { status: string; service: string; version: string };
-    return { reachable: true, status: `${data.service} v${data.version} (${data.status})` };
-  } catch {
-    return { reachable: false, status: 'API server not running' };
-  }
-}
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import type {
+  AlertView,
+  DashboardSummaryView,
+  LiveVehicleTrackingView,
+  TripView,
+} from '@fleetos/shared-types';
+import { FleetMapPanel } from '@/components/map/FleetMapPanel';
+import {
+  EmptyState,
+  ErrorBanner,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  Panel,
+  StatusBadge,
+} from '@/components/ui/DesignSystem';
+import { ApiClientError } from '@/lib/api-client';
+import { useAuth } from '@/lib/auth-context';
 
-export default async function HomePage() {
-  const apiHealth = await fetchApiHealth();
-  const mapCapabilities = getMapProviderCapabilities('maplibre_osm');
+export default function OverviewPage() {
+  const { apiCall, session } = useAuth();
+  const [summary, setSummary] = useState<DashboardSummaryView | null>(null);
+  const [live, setLive] = useState<LiveVehicleTrackingView[]>([]);
+  const [alerts, setAlerts] = useState<AlertView[]>([]);
+  const [trips, setTrips] = useState<TripView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setError(null);
+      try {
+        const [s, l, a, t] = await Promise.all([
+          apiCall<DashboardSummaryView>('/dashboard/summary'),
+          apiCall<LiveVehicleTrackingView[]>('/gps/live').catch(() => []),
+          apiCall<AlertView[]>('/alerts').catch(() => []),
+          apiCall<TripView[]>('/trips').catch(() => []),
+        ]);
+        if (!active) return;
+        setSummary(s);
+        setLive(l);
+        setAlerts(a.slice(0, 5));
+        setTrips(t.slice(0, 5));
+      } catch (err) {
+        if (!active) return;
+        setError(err instanceof ApiClientError ? err.message : 'Unable to load dashboard summary.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [apiCall]);
+
+  if (loading) return <LoadingState label="Loading authorized fleet overview..." />;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-5xl flex-col justify-center px-6 py-16">
-      <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="flex items-center gap-3 text-sky-700">
-          <Truck className="h-7 w-7" />
-          <span className="text-sm font-semibold tracking-wider uppercase">
-            FleetOS Platform Foundation
-          </span>
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Fleet Overview"
+        description={`Real-time database summary for ${session?.activeOrganization.name ?? 'Organization'}`}
+        actions={
+          <Link
+            href="/live-tracking"
+            className="rounded-lg bg-sky-700 px-3.5 py-2 text-sm font-medium text-white hover:bg-sky-800"
+          >
+            Open Live Tracking
+          </Link>
+        }
+      />
 
-        <h1 className="mt-4 text-3xl font-bold tracking-tight text-slate-900">
-          FleetOS — Commercial Fleet Management SaaS
-        </h1>
-        <p className="mt-2 max-w-2xl text-slate-600">
-          Phase 1 baseline workspace is active. Next phase builds the full 17-section enterprise
-          UI design system, followed by multi-tenant PostgreSQL/PostGIS APIs and GPS telemetry.
-        </p>
+      {error ? <ErrorBanner message={error} /> : null}
 
-        <div className="mt-8 grid gap-4 sm:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
-              <Activity className="h-4 w-4 text-sky-600" />
-              Backend API Health
-            </div>
-            <p className="mt-2 text-sm font-semibold text-slate-900">{apiHealth.status}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              {apiHealth.reachable ? 'Connected to NestJS /api/v1/health' : 'Start @fleetos/api to connect'}
-            </p>
+      {summary ? (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiCard
+              label="Total Vehicles"
+              value={summary.vehicles.total}
+              hint={`${summary.vehicles.active} active | ${summary.vehicles.moving} moving | ${summary.vehicles.maintenance} maintenance`}
+              tone="info"
+            />
+            <KpiCard
+              label="Active Trips"
+              value={summary.trips.inProgress}
+              hint={`${summary.trips.plannedOrAssigned} planned | ${summary.trips.delayed} delayed | ${summary.trips.completed} completed`}
+              tone={summary.trips.delayed > 0 ? 'warning' : 'success'}
+            />
+            <KpiCard
+              label="Open Alerts"
+              value={summary.alerts.open}
+              hint={`${summary.alerts.critical} critical alerts`}
+              tone={summary.alerts.open > 0 ? 'danger' : 'success'}
+            />
+            <KpiCard
+              label="30-Day Fuel & Maint."
+              value={`${summary.fuelLast30Days.totalLiters} L`}
+              hint={`Fuel: ${summary.fuelLast30Days.totalCost} | Maint: ${summary.maintenanceLast30Days.totalCost}`}
+              tone={summary.fuelLast30Days.containsEstimatedData ? 'warning' : 'neutral'}
+            />
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              Map Abstraction Ready
+          <div className="grid gap-6 lg:grid-cols-3">
+            <div className="lg:col-span-2">
+              <FleetMapPanel vehicles={live} />
             </div>
-            <p className="mt-2 text-sm font-semibold text-slate-900">{mapCapabilities.provider}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              Vector tiles: {mapCapabilities.supportsVectorTiles ? 'Supported' : 'No'} | Decoupled
-              from GPS telemetry
-            </p>
+
+            <Panel title="Vehicle Status Distribution" subtitle="Database-backed counts">
+              <div className="space-y-3 text-sm">
+                {[
+                  ['Active', summary.vehicles.active, 'bg-emerald-500'],
+                  ['Moving', summary.vehicles.moving, 'bg-sky-500'],
+                  ['Stopped', summary.vehicles.stopped, 'bg-slate-400'],
+                  ['Maintenance', summary.vehicles.maintenance, 'bg-amber-500'],
+                  ['Inactive', summary.vehicles.inactive, 'bg-rose-500'],
+                ].map(([label, count, barColor]) => {
+                  const total = Math.max(1, summary.vehicles.total);
+                  const pct = Math.round((Number(count) / total) * 100);
+                  return (
+                    <div key={String(label)}>
+                      <div className="flex justify-between text-xs font-medium text-slate-700">
+                        <span>{label}</span>
+                        <span>{count}</span>
+                      </div>
+                      <div className="mt-1 h-2 w-full rounded-full bg-slate-100">
+                        <div
+                          className={`h-2 rounded-full ${String(barColor)}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="mt-5 border-t border-slate-100 pt-4 text-xs text-slate-600">
+                Drivers: <strong>{summary.drivers.available}</strong> available of{' '}
+                <strong>{summary.drivers.total}</strong> total | Upcoming maintenance:{' '}
+                <strong>{summary.maintenanceLast30Days.upcomingSchedulesCount}</strong>
+              </div>
+            </Panel>
           </div>
-        </div>
-      </div>
-    </main>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Panel
+              title="Recent Alerts"
+              rightAction={
+                <Link href="/alerts" className="text-xs font-semibold text-sky-700 hover:underline">
+                  View all
+                </Link>
+              }
+            >
+              {alerts.length === 0 ? (
+                <EmptyState
+                  title="No active alerts"
+                  description="System and operational alerts will appear here when triggered."
+                />
+              ) : (
+                <ul className="divide-y divide-slate-100 text-sm">
+                  {alerts.map((a) => (
+                    <li key={a.id} className="flex items-start justify-between gap-3 py-2.5">
+                      <div>
+                        <p className="font-medium text-slate-900">{a.description}</p>
+                        <p className="text-xs text-slate-500">
+                          {a.type} · {new Date(a.triggeredAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <StatusBadge label={a.priority} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+
+            <Panel
+              title="Recent Trips"
+              rightAction={
+                <Link href="/trips" className="text-xs font-semibold text-sky-700 hover:underline">
+                  Manage trips
+                </Link>
+              }
+            >
+              {trips.length === 0 ? (
+                <EmptyState
+                  title="No trips scheduled"
+                  description="Create your first vehicle dispatch under Trips."
+                />
+              ) : (
+                <ul className="divide-y divide-slate-100 text-sm">
+                  {trips.map((t) => (
+                    <li key={t.id} className="flex items-center justify-between gap-3 py-2.5">
+                      <div>
+                        <p className="font-medium text-slate-900">
+                          {t.origin} → {t.destination}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          Planned: {new Date(t.plannedDeparture).toLocaleString()}
+                        </p>
+                      </div>
+                      <StatusBadge label={t.status} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }
