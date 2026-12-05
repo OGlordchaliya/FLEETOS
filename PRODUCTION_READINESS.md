@@ -1,27 +1,20 @@
 # FleetOS — Production Readiness Assessment
 
 **Assessment Date:** 2026-12-05  
-**Current Decision:** **NO-GO** (Phase 1 Inspection Complete; Core Platform Under Construction)
+**Current Decision:** **STAGING-READY CODEBASE / PRE-PRODUCTION (NO-GO FOR LIVE CUSTOMER TRAFFIC UNTIL RUNTIME CHECKS BELOW PASS)**
 
 ---
 
-## Definition of Done Checklist
+## Definition of Done Status
 
-| Criterion | Status | Notes |
+| Criterion | Status | Evidence & Remaining Steps |
 |---|---|---|
-| Core fleet workflows work end-to-end | **NOT STARTED** | Vehicles, drivers, trips, fuel, maintenance, documents missing. |
-| Authentication, MFA & RBAC tested | **NOT STARTED** | Auth module not yet built. |
-| Multi-tenant data isolation verified | **NOT STARTED** | Requires Prisma + RLS + cross-tenant integration tests. |
-| Strict TypeScript checks pass | **PASS** | `npm.cmd run typecheck` passes across all 5 workspaces. |
-| All workspace production builds pass | **FAIL** | `apps/api` `nest build` currently fails (`tsconfig.build.json`). |
-| Critical/High security vulnerabilities resolved | **FAIL** | 3 high / 29 moderate npm audit advisories; auth/RBAC/encryption unimplemented. |
-| Input validation & safe error handling | **PARTIAL** | `ValidationPipe` enabled; global error filter & size limits missing. |
-| Database migrations & transactions reliable | **NOT STARTED** | Schema and migrations not created yet. |
-| Provider-independent GPS & real device tests | **NOT STARTED** | Adapter engine & real device/provider verification pending. |
-| Simulated data clearly separated | **DESIGNED** | `isSimulated` field defined in `@fleetos/shared-types`; runtime UI/API pending. |
-| Stale & offline GPS handling | **NOT STARTED** | Telemetry pipeline pending. |
-| Web & Mobile builds and tests pass | **PARTIAL** | Web builds; Mobile only typechecked; no E2E or mobile runtime tests. |
-| Subscription entitlements enforced on backend | **NOT STARTED** | Planned in Phase 7. |
-| Accurate DB-backed reports & exports | **NOT STARTED** | Planned in Phase 7. |
-| Automated backups & restore drill verified | **NOT STARTED** | Planned in Phase 9/10. |
-| Monitoring, logging & production runbooks | **NOT STARTED** | Planned in Phase 9/10. |
+| Core fleet modules & APIs | **IMPLEMENTED & UNIT TESTED** | Auth, MFA, Invitations, Entitlements, Vehicles, Drivers, Trips/Routes, Fuel, Maintenance, Documents, Alerts, Geofencing, GPS Engine, Reports, AI Assistant, Dashboard. |
+| Web 17-section SaaS UI (`apps/web`) | **BUILT & TYPECHECKED** | `next build` passes all 22 routes connected to `/api/v1/*` and Socket.IO `/telemetry`. |
+| Mobile App (`apps/mobile`) | **BUILT & TYPECHECKED** | Expo Router screens with `expo-secure-store` pass `tsc --noEmit`; Android/iOS emulator & EAS builds pending. |
+| Strict TypeScript, Lint & Production Builds | **PASS** | `typecheck`, `lint`, `nest build`, `next build`, and 42 Vitest tests pass (`exit 0`). |
+| CI/CD & Containerization | **IMPLEMENTED** | `.github/workflows/ci.yml`, `apps/api/Dockerfile`, `apps/web/Dockerfile`, and pg_dump/pg_restore scripts created. |
+| Live PostgreSQL Migration & RLS Integration Run | **PENDING RUNTIME** | Schema & RLS SQL migrations validated (`prisma validate`); live execution queued for GitHub Actions CI or local Docker PostgreSQL. |
+| Real GPS Hardware / OEM Telematics | **NEEDS REAL-WORLD VERIFICATION** | `SIMULATOR` and `GENERIC_WEBHOOK` (HMAC-SHA256) implemented; vendor APIs require authorized credentials & docs. |
+| Backup Restore Drill & E2E Playwright Suite | **PENDING RUNTIME** | Scripts created (`infra/scripts/*`); live restore drill & Playwright browser E2E require running DB + web/API servers. |
+| Dependency Security Advisories | **MONITORED** | `argon2` upgraded to `^0.43.1`; transitive `next`/`expo` `npm audit` findings documented in `SECURITY_AUDIT.md`. |

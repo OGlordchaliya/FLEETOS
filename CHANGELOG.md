@@ -2,6 +2,12 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.6.0-phase7-9] - 2026-12-05
+### Added
+- Implemented Expo mobile application (`apps/mobile`) with `expo-secure-store` token rotation, MFA login, dashboard summary, vehicles, live tracking, trips status updates, alerts, and settings.
+- Added multi-stage non-root Dockerfiles (`apps/api/Dockerfile`, `apps/web/Dockerfile`), checksum-verified backup/restore scripts (`infra/scripts/*`), and `.github/workflows/ci.yml` with PostGIS migration verification.
+- Updated `DEPLOYMENT_GUIDE.md`, `PRODUCTION_READINESS.md`, and `TESTING_REPORT.md`.
+
 ## [0.5.0-phase6] - 2026-12-05
 ### Added
 - Implemented `ReportsModule` (7 report types + RFC 4180 formula-injection-safe CSV export) and `AiModule` (RBAC-scoped query tools without raw SQL or unconfirmed mutations) with Vitest security tests (`42` total passing tests).

@@ -1,7 +1,7 @@
 # FleetOS — Testing Report
 
 **Report Date:** 2026-12-05  
-**Phase:** Phase 6 — Reports/Analytics, AI Fleet Assistant & 17-Section Web Application
+**Phase:** Phases 7–9 — Expo Mobile App, Dockerfiles, CI/CD & Backup Scripts
 
 ---
 
@@ -9,7 +9,7 @@
 
 | Check | Command | Exit Code | Result | Notes |
 |---|---|---|---|---|
-| Workspace Typecheck | `npm.cmd run typecheck` | `0` | **PASS** | All 5 workspaces (`@fleetos/api`, `@fleetos/mobile`, `@fleetos/web`, `@fleetos/map-core`, `@fleetos/shared-types`). |
+| Workspace Typecheck | `npm.cmd run typecheck` | `0` | **PASS** | All 5 workspaces (`@fleetos/api`, `@fleetos/mobile` including `app/**` & `src/**`, `@fleetos/web`, `@fleetos/map-core`, `@fleetos/shared-types`). |
 | Workspace Lint | `npm.cmd run lint` | `0` | **PASS** | `@fleetos/api` ESLint (`0` errors) and `@fleetos/web` `next lint` (`No ESLint warnings or errors`). |
 | Workspace Build | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (all 22/22 routes), `@fleetos/map-core`, `@fleetos/shared-types` all succeeded. |
 | Prisma Schema Validation | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Schema validated (`apps/api/prisma/schema.prisma`) with placeholder `DATABASE_URL`. |

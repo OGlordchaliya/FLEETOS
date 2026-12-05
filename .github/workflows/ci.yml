@@ -1,0 +1,70 @@
+name: FleetOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Build, Test & DB Migration Check
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: fleetos
+          POSTGRES_PASSWORD: fleetos_ci_password
+          POSTGRES_DB: fleetos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U fleetos -d fleetos_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      DATABASE_URL: postgresql://fleetos:fleetos_ci_password@localhost:5432/fleetos_test?schema=public
+      JWT_ACCESS_SECRET: ci-test-access-secret-minimum-32-characters-long
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-minimum-32-characters-long
+      INTEGRATION_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: |
+          npm run build --workspace @fleetos/shared-types
+          npm run build --workspace @fleetos/map-core
+
+      - name: Generate Prisma Client & verify migrations against PostGIS
+        run: |
+          npm run prisma:validate --workspace @fleetos/api
+          npm run prisma:generate --workspace @fleetos/api
+          npm run prisma:migrate:deploy --workspace @fleetos/api
+          npm run prisma:seed --workspace @fleetos/api
+
+      - name: Run TypeScript checks
+        run: npm run typecheck
+
+      - name: Run ESLint checks
+        run: npm run lint
+
+      - name: Run production builds
+        run: npm run build
+
+      - name: Run unit and security test suites
+        run: npm test
