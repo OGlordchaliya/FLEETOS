@@ -49,24 +49,28 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Malformed access token claims');
     }
 
-    const session = await this.prisma.userSession.findUnique({
-      where: { id: claims.sid },
-      select: {
-        id: true,
-        userId: true,
-        activeOrganizationId: true,
-        expiresAt: true,
-        revokedAt: true,
-        user: {
+    const session = await this.prisma.runInSystemAuthTransaction(
+      'AUTH_SESSION_VERIFY',
+      (tx) =>
+        tx.userSession.findUnique({
+          where: { id: claims.sid },
           select: {
             id: true,
-            email: true,
-            status: true,
-            isPlatformSuperAdmin: true,
+            userId: true,
+            activeOrganizationId: true,
+            expiresAt: true,
+            revokedAt: true,
+            user: {
+              select: {
+                id: true,
+                email: true,
+                status: true,
+                isPlatformSuperAdmin: true,
+              },
+            },
           },
-        },
-      },
-    });
+        }),
+    );
 
     if (
       !session ||

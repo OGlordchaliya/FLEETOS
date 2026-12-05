@@ -123,16 +123,18 @@ describe('TelemetryProcessor & GPS Security', () => {
       `${orgId}:GENERIC_WEBHOOK`,
     );
 
+    const integrationFindUnique = vi.fn().mockResolvedValue({
+      id: cfgId,
+      organizationId: orgId,
+      status: 'ACTIVE',
+      credentialsEncrypted: encrypted,
+      provider: { code: 'GENERIC_WEBHOOK' },
+    });
     const prisma = {
-      integrationConfig: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: cfgId,
-          organizationId: orgId,
-          status: 'ACTIVE',
-          credentialsEncrypted: encrypted,
-          provider: { code: 'GENERIC_WEBHOOK' },
-        }),
-      },
+      runInSystemAuthTransaction: vi.fn(
+        (_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({ integrationConfig: { findUnique: integrationFindUnique } }),
+      ),
     } as unknown as PrismaService;
 
     const gpsService = new GpsService(

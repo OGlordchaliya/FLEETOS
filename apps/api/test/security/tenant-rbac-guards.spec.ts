@@ -30,22 +30,24 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
       getAllAndOverride: vi.fn().mockReturnValue(false),
     } as unknown as Reflector;
     const jwtService = new JwtService();
-    const prisma = {
-      userSession: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'sess-1',
-          userId: 'user-1',
-          activeOrganizationId: 'org-1',
-          expiresAt: new Date(Date.now() + 60_000),
-          revokedAt: new Date(), // revoked!
-          user: {
-            id: 'user-1',
-            email: 'u@example.com',
-            status: UserStatus.ACTIVE,
-            isPlatformSuperAdmin: false,
-          },
-        }),
+    const findSession = vi.fn().mockResolvedValue({
+      id: 'sess-1',
+      userId: 'user-1',
+      activeOrganizationId: 'org-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: new Date(), // revoked!
+      user: {
+        id: 'user-1',
+        email: 'u@example.com',
+        status: UserStatus.ACTIVE,
+        isPlatformSuperAdmin: false,
       },
+    });
+    const runInSystemAuthTransaction = vi.fn((_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ userSession: { findUnique: findSession } }),
+    );
+    const prisma = {
+      runInSystemAuthTransaction,
     } as unknown as PrismaService;
 
     const guard = new JwtAuthGuard(reflector, jwtService, prisma);
@@ -114,20 +116,22 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
     const reflector = {
       getAllAndOverride: vi.fn().mockReturnValue(false),
     } as unknown as Reflector;
-    const prisma = {
-      organizationMembership: {
-        findUnique: vi.fn().mockResolvedValue({
-          status: MembershipStatus.ACTIVE,
-          organization: {
-            id: '11111111-1111-1111-1111-111111111111',
-            status: OrganizationStatus.ACTIVE,
-          },
-          role: {
-            code: RoleCode.DRIVER,
-            permissions: [],
-          },
-        }),
+    const membershipFindUnique = vi.fn().mockResolvedValue({
+      status: MembershipStatus.ACTIVE,
+      organization: {
+        id: '11111111-1111-1111-1111-111111111111',
+        status: OrganizationStatus.ACTIVE,
       },
+      role: {
+        code: RoleCode.DRIVER,
+        permissions: [],
+      },
+    });
+    const runInTenantTransaction = vi.fn((_orgId: string, fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ organizationMembership: { findUnique: membershipFindUnique } }),
+    );
+    const prisma = {
+      runInTenantTransaction,
     } as unknown as PrismaService;
     const auditService = { record: vi.fn() } as unknown as AuditService;
 
@@ -146,6 +150,10 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
 
     const allowed = await guard.canActivate(createMockContext(req));
     expect(allowed).toBe(true);
+    expect(runInTenantTransaction).toHaveBeenCalledWith(
+      '11111111-1111-1111-1111-111111111111',
+      expect.any(Function),
+    );
     expect(req.auth?.organizationId).toBe('11111111-1111-1111-1111-111111111111');
     expect(req.auth?.role).toBe(Role.DRIVER);
   });

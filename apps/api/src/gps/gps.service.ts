@@ -443,10 +443,14 @@ export class GpsService {
     rawBody: string,
     parsedBody: unknown,
   ): Promise<IngestOutcome> {
-    const integration = await this.prisma.integrationConfig.findUnique({
-      where: { id: integrationConfigId },
-      include: { provider: true },
-    });
+    const integration = await this.prisma.runInSystemAuthTransaction(
+      'WEBHOOK_RESOLVE',
+      (tx) =>
+        tx.integrationConfig.findUnique({
+          where: { id: integrationConfigId },
+          include: { provider: true },
+        }),
+    );
 
     if (!integration || integration.status !== 'ACTIVE') {
       throw new NotFoundException('Integration configuration not found or inactive.');

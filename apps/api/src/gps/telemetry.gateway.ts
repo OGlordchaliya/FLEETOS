@@ -50,16 +50,20 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
         return;
       }
 
-      const session = await this.prisma.userSession.findUnique({
-        where: { id: claims.sid },
-        select: {
-          userId: true,
-          activeOrganizationId: true,
-          revokedAt: true,
-          expiresAt: true,
-          user: { select: { status: true } },
-        },
-      });
+      const session = await this.prisma.runInSystemAuthTransaction(
+        'AUTH_SESSION_VERIFY',
+        (tx) =>
+          tx.userSession.findUnique({
+            where: { id: claims.sid },
+            select: {
+              userId: true,
+              activeOrganizationId: true,
+              revokedAt: true,
+              expiresAt: true,
+              user: { select: { status: true } },
+            },
+          }),
+      );
 
       if (
         !session ||
@@ -72,15 +76,19 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
         return;
       }
 
-      const membership = await this.prisma.organizationMembership.findUnique({
-        where: {
-          organizationId_userId: {
-            organizationId: session.activeOrganizationId,
-            userId: session.userId,
-          },
-        },
-        select: { status: true },
-      });
+      const membership = await this.prisma.runInTenantTransaction(
+        session.activeOrganizationId,
+        (tx) =>
+          tx.organizationMembership.findUnique({
+            where: {
+              organizationId_userId: {
+                organizationId: session.activeOrganizationId,
+                userId: session.userId,
+              },
+            },
+            select: { status: true },
+          }),
+      );
 
       if (!membership || membership.status !== MembershipStatus.ACTIVE) {
         client.disconnect(true);

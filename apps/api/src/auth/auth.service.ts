@@ -90,7 +90,7 @@ export class AuthService {
     const refreshTokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
     const refreshExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.runInSystemAuthTransaction('AUTH_REGISTER', async (tx) => {
       const ownerRole = await tx.role.upsert({
         where: { code: RoleCode.ORG_OWNER },
         update: {},
@@ -122,6 +122,10 @@ export class AuthService {
           status: OrganizationStatus.TRIAL,
         },
       });
+
+      if (typeof tx.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT set_config('app.current_organization_id', ${organization.id}, true)`;
+      }
 
       if (this.entitlementService) {
         await this.entitlementService.createDefaultTrialSubscription(organization.id, tx);
@@ -189,25 +193,27 @@ export class AuthService {
 
   async login(dto: LoginDto, meta: RequestClientMeta): Promise<LoginOutcome> {
     const normalizedEmail = dto.email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({
-      where: { email: normalizedEmail },
-      include: {
-        memberships: {
-          where: { status: MembershipStatus.ACTIVE },
-          orderBy: { joinedAt: 'asc' },
-          include: {
-            organization: true,
-            role: {
-              include: {
-                permissions: {
-                  include: { permission: true },
+    const user = await this.prisma.runInSystemAuthTransaction('AUTH_LOGIN', (tx) =>
+      tx.user.findUnique({
+        where: { email: normalizedEmail },
+        include: {
+          memberships: {
+            where: { status: MembershipStatus.ACTIVE },
+            orderBy: { joinedAt: 'asc' },
+            include: {
+              organization: true,
+              role: {
+                include: {
+                  permissions: {
+                    include: { permission: true },
+                  },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+    );
 
     if (!user) {
       throw new UnauthorizedException('Invalid email or password.');
@@ -292,15 +298,17 @@ export class AuthService {
     const refreshTokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
     const refreshExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
 
-    const session = await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: user.id },
-        data: {
-          failedLoginAttempts: 0,
-          lockedUntil: null,
-          lastLoginAt: new Date(),
-        },
-      });
+    const session = await this.prisma.runInTenantTransaction(
+      activeMembership.organizationId,
+      async (tx) => {
+        await tx.user.update({
+          where: { id: user.id },
+          data: {
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            lastLoginAt: new Date(),
+          },
+        });
 
       const createdSession = await tx.userSession.create({
         data: {
@@ -362,13 +370,15 @@ export class AuthService {
     }
 
     const tokenHash = this.encryptionService.hashOpaqueToken(rawRefreshToken);
-    const existingSession = await this.prisma.userSession.findUnique({
-      where: { refreshTokenHash: tokenHash },
-      include: {
-        user: true,
-        activeOrganization: true,
-      },
-    });
+    const existingSession = await this.prisma.runInSystemAuthTransaction('AUTH_REFRESH', (tx) =>
+      tx.userSession.findUnique({
+        where: { refreshTokenHash: tokenHash },
+        include: {
+          user: true,
+          activeOrganization: true,
+        },
+      }),
+    );
 
     if (!existingSession) {
       throw new UnauthorizedException('Invalid refresh session.');
@@ -376,10 +386,12 @@ export class AuthService {
 
     // Reuse detection: if an already-rotated session token is presented again, revoke all sessions for this user.
     if (existingSession.revokedAt !== null) {
-      await this.prisma.userSession.updateMany({
-        where: { userId: existingSession.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      await this.prisma.runInSystemAuthTransaction('AUTH_REFRESH', (tx) =>
+        tx.userSession.updateMany({
+          where: { userId: existingSession.userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        }),
+      );
       await this.auditService.record({
         organizationId: existingSession.activeOrganizationId,
         actorUserId: existingSession.userId,
@@ -399,21 +411,25 @@ export class AuthService {
       throw new UnauthorizedException('Refresh session has expired.');
     }
 
-    const membership = await this.prisma.organizationMembership.findUnique({
-      where: {
-        organizationId_userId: {
-          organizationId: existingSession.activeOrganizationId,
-          userId: existingSession.userId,
-        },
-      },
-      include: {
-        role: {
-          include: {
-            permissions: { include: { permission: true } },
+    const membership = await this.prisma.runInTenantTransaction(
+      existingSession.activeOrganizationId,
+      (tx) =>
+        tx.organizationMembership.findUnique({
+          where: {
+            organizationId_userId: {
+              organizationId: existingSession.activeOrganizationId,
+              userId: existingSession.userId,
+            },
           },
-        },
-      },
-    });
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+              },
+            },
+          },
+        }),
+    );
 
     if (!membership || membership.status !== MembershipStatus.ACTIVE) {
       throw new ForbiddenException('Organization membership is no longer active.');
@@ -424,17 +440,19 @@ export class AuthService {
     const nextHash = this.encryptionService.hashOpaqueToken(nextRawRefreshToken);
     const nextExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
 
-    const rotatedSession = await this.prisma.$transaction(async (tx) => {
-      const nextSession = await tx.userSession.create({
-        data: {
-          userId: existingSession.userId,
-          activeOrganizationId: existingSession.activeOrganizationId,
-          refreshTokenHash: nextHash,
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-          expiresAt: nextExpiresAt,
-        },
-      });
+    const rotatedSession = await this.prisma.runInTenantTransaction(
+      existingSession.activeOrganizationId,
+      async (tx) => {
+        const nextSession = await tx.userSession.create({
+          data: {
+            userId: existingSession.userId,
+            activeOrganizationId: existingSession.activeOrganizationId,
+            refreshTokenHash: nextHash,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+            expiresAt: nextExpiresAt,
+          },
+        });
 
       await tx.userSession.update({
         where: { id: existingSession.id },
@@ -475,10 +493,12 @@ export class AuthService {
   }
 
   async logout(auth: AuthContext, meta: RequestClientMeta): Promise<void> {
-    await this.prisma.userSession.updateMany({
-      where: { id: auth.sessionId, userId: auth.userId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+    await this.prisma.runInSystemAuthTransaction('AUTH_SESSION_VERIFY', (tx) =>
+      tx.userSession.updateMany({
+        where: { id: auth.sessionId, userId: auth.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    );
 
     await this.auditService.record({
       organizationId: auth.organizationId,
@@ -581,7 +601,7 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification token.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.runInSystemAuthTransaction('AUTH_EMAIL_VERIFY', async (tx) => {
       await tx.authToken.update({
         where: { id: record.id },
         data: { usedAt: new Date() },
@@ -663,7 +683,7 @@ export class AuthService {
 
     const newHash = await this.passwordService.hash(newPassword);
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.runInSystemAuthTransaction('AUTH_PASSWORD_RESET', async (tx) => {
       await tx.authToken.update({
         where: { id: record.id },
         data: { usedAt: new Date() },
@@ -698,18 +718,20 @@ export class AuthService {
   }
 
   async getMe(auth: AuthContext): Promise<AuthMeResponse> {
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: auth.userId },
-      include: {
-        memberships: {
-          where: { status: MembershipStatus.ACTIVE },
-          include: {
-            organization: true,
-            role: true,
+    const user = await this.prisma.runInSystemAuthTransaction('AUTH_SESSION_VERIFY', (tx) =>
+      tx.user.findUniqueOrThrow({
+        where: { id: auth.userId },
+        include: {
+          memberships: {
+            where: { status: MembershipStatus.ACTIVE },
+            include: {
+              organization: true,
+              role: true,
+            },
           },
         },
-      },
-    });
+      }),
+    );
 
     const activeOrg = user.memberships.find((m) => m.organizationId === auth.organizationId);
     if (!activeOrg) {

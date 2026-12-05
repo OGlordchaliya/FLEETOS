@@ -3,6 +3,31 @@ import { Prisma, PrismaClient } from '@prisma/client';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export type SystemAuthPurpose =
+  | 'AUTH_LOGIN'
+  | 'AUTH_REGISTER'
+  | 'AUTH_SESSION_VERIFY'
+  | 'AUTH_REFRESH'
+  | 'AUTH_EMAIL_VERIFY'
+  | 'AUTH_PASSWORD_RESET'
+  | 'ORG_SWITCH'
+  | 'INVITE_ACCEPT'
+  | 'WEBHOOK_RESOLVE'
+  | 'AUDIT_SYSTEM';
+
+const ALLOWED_SYSTEM_PURPOSES = new Set<SystemAuthPurpose>([
+  'AUTH_LOGIN',
+  'AUTH_REGISTER',
+  'AUTH_SESSION_VERIFY',
+  'AUTH_REFRESH',
+  'AUTH_EMAIL_VERIFY',
+  'AUTH_PASSWORD_RESET',
+  'ORG_SWITCH',
+  'INVITE_ACCEPT',
+  'WEBHOOK_RESOLVE',
+  'AUDIT_SYSTEM',
+]);
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
@@ -54,6 +79,24 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     return this.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_organization_id', ${organizationId}, true)`;
+      return fn(tx);
+    });
+  }
+
+  /**
+   * Narrow, transaction-local system context strictly for pre-tenant identity/session/webhook lookups.
+   * Core fleet & telemetry tables NEVER allow system bypass and remain 100% tenant-locked.
+   */
+  async runInSystemAuthTransaction<T>(
+    purpose: SystemAuthPurpose,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (!ALLOWED_SYSTEM_PURPOSES.has(purpose)) {
+      throw new Error(`Disallowed system auth context purpose: ${String(purpose)}`);
+    }
+
+    return this.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.system_auth_context', 'fleetos_auth_lookup', true)`;
       return fn(tx);
     });
   }

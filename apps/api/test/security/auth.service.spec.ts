@@ -20,20 +20,24 @@ describe('AuthService Security Flows', () => {
     const updateUser = vi.fn().mockResolvedValue({});
     const auditRecord = vi.fn().mockResolvedValue(undefined);
 
+    const findUser = vi.fn().mockResolvedValue({
+      id: 'user-1',
+      email: 'owner@acme.com',
+      passwordHash,
+      status: UserStatus.ACTIVE,
+      failedLoginAttempts: 4,
+      lockedUntil: null,
+      mfaEnabled: false,
+      memberships: [{ organizationId: 'org-1', organization: { status: OrganizationStatus.ACTIVE } }],
+    });
     const prisma = {
       user: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'user-1',
-          email: 'owner@acme.com',
-          passwordHash,
-          status: UserStatus.ACTIVE,
-          failedLoginAttempts: 4,
-          lockedUntil: null,
-          mfaEnabled: false,
-          memberships: [{ organizationId: 'org-1', organization: { status: OrganizationStatus.ACTIVE } }],
-        }),
         update: updateUser,
       },
+      runInSystemAuthTransaction: vi.fn(
+        (_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({ user: { findUnique: findUser } }),
+      ),
     } as unknown as PrismaService;
 
     const authService = new AuthService(
@@ -67,27 +71,29 @@ describe('AuthService Security Flows', () => {
 
   it('returns MFA_REQUIRED challenge instead of session when MFA is enabled without totpCode', async () => {
     const passwordHash = await passwordService.hash('CorrectPassword123!');
+    const findUser = vi.fn().mockResolvedValue({
+      id: 'user-1',
+      email: 'owner@acme.com',
+      passwordHash,
+      status: UserStatus.ACTIVE,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      mfaEnabled: true,
+      mfaSecretEncrypted: 'encrypted',
+      memberships: [
+        {
+          organizationId: 'org-1',
+          status: MembershipStatus.ACTIVE,
+          organization: { status: OrganizationStatus.ACTIVE },
+          role: { code: RoleCode.ORG_OWNER, permissions: [] },
+        },
+      ],
+    });
     const prisma = {
-      user: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'user-1',
-          email: 'owner@acme.com',
-          passwordHash,
-          status: UserStatus.ACTIVE,
-          failedLoginAttempts: 0,
-          lockedUntil: null,
-          mfaEnabled: true,
-          mfaSecretEncrypted: 'encrypted',
-          memberships: [
-            {
-              organizationId: 'org-1',
-              status: MembershipStatus.ACTIVE,
-              organization: { status: OrganizationStatus.ACTIVE },
-              role: { code: RoleCode.ORG_OWNER, permissions: [] },
-            },
-          ],
-        }),
-      },
+      runInSystemAuthTransaction: vi.fn(
+        (_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({ user: { findUnique: findUser } }),
+      ),
     } as unknown as PrismaService;
 
     const authService = new AuthService(
@@ -112,19 +118,20 @@ describe('AuthService Security Flows', () => {
   it('revokes all user sessions when refresh token reuse is detected', async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 2 });
     const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const findSession = vi.fn().mockResolvedValue({
+      id: 'old-session',
+      userId: 'user-1',
+      activeOrganizationId: 'org-1',
+      revokedAt: new Date(Date.now() - 5000),
+      expiresAt: new Date(Date.now() + 60_000),
+      user: { status: UserStatus.ACTIVE },
+      activeOrganization: { id: 'org-1' },
+    });
     const prisma = {
-      userSession: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'old-session',
-          userId: 'user-1',
-          activeOrganizationId: 'org-1',
-          revokedAt: new Date(Date.now() - 5000),
-          expiresAt: new Date(Date.now() + 60_000),
-          user: { status: UserStatus.ACTIVE },
-          activeOrganization: { id: 'org-1' },
-        }),
-        updateMany,
-      },
+      runInSystemAuthTransaction: vi.fn(
+        (_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({ userSession: { findUnique: findSession, updateMany } }),
+      ),
     } as unknown as PrismaService;
 
     const authService = new AuthService(
@@ -150,16 +157,18 @@ describe('AuthService Security Flows', () => {
   });
 
   it('rejects login when user is suspended', async () => {
+    const findUser = vi.fn().mockResolvedValue({
+      id: 'user-1',
+      email: 'suspended@acme.com',
+      passwordHash: 'hash',
+      status: UserStatus.SUSPENDED,
+      memberships: [],
+    });
     const prisma = {
-      user: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'user-1',
-          email: 'suspended@acme.com',
-          passwordHash: 'hash',
-          status: UserStatus.SUSPENDED,
-          memberships: [],
-        }),
-      },
+      runInSystemAuthTransaction: vi.fn(
+        (_purpose: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({ user: { findUnique: findUser } }),
+      ),
     } as unknown as PrismaService;
 
     const authService = new AuthService(

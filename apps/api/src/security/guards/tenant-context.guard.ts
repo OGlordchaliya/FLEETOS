@@ -1,10 +1,13 @@
 import {
+  BadRequestException,
   CanActivate,
   ExecutionContext,
   ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 import { Reflector } from '@nestjs/core';
 import { MembershipStatus, OrganizationStatus } from '@prisma/client';
 import {
@@ -44,6 +47,13 @@ export class TenantContextGuard implements CanActivate {
         ? requestedOrgHeader.trim()
         : null;
 
+    if (headerOrgId && !UUID_REGEX.test(headerOrgId)) {
+      throw new BadRequestException({
+        code: 'INVALID_ORGANIZATION_ID',
+        message: 'Invalid x-organization-id header format.',
+      });
+    }
+
     if (headerOrgId && headerOrgId !== claims.orgId && !claims.isSuperAdmin) {
       await this.auditService.record({
         organizationId: claims.orgId,
@@ -63,36 +73,56 @@ export class TenantContextGuard implements CanActivate {
     }
 
     const targetOrganizationId = headerOrgId ?? claims.orgId;
+    if (!UUID_REGEX.test(targetOrganizationId)) {
+      throw new UnauthorizedException('Malformed organization claim in access token.');
+    }
 
-    const membership = await this.prisma.organizationMembership.findUnique({
-      where: {
-        organizationId_userId: {
-          organizationId: targetOrganizationId,
-          userId: claims.sub,
-        },
-      },
-      select: {
-        status: true,
-        organization: {
-          select: {
-            id: true,
-            status: true,
+    if (claims.isSuperAdmin && headerOrgId && headerOrgId !== claims.orgId) {
+      await this.auditService.record({
+        organizationId: claims.orgId,
+        actorUserId: claims.sub,
+        action: 'SUPER_ADMIN_TENANT_ACCESS',
+        resourceType: 'Organization',
+        resourceId: targetOrganizationId,
+        metadata: { sessionOrgId: claims.orgId, targetOrganizationId, path: request.url },
+        ipAddress: request.ip ?? null,
+        userAgent: request.headers['user-agent'] ?? null,
+      });
+    }
+
+    const membership = await this.prisma.runInTenantTransaction(
+      targetOrganizationId,
+      (tx) =>
+        tx.organizationMembership.findUnique({
+          where: {
+            organizationId_userId: {
+              organizationId: targetOrganizationId,
+              userId: claims.sub,
+            },
           },
-        },
-        role: {
           select: {
-            code: true,
-            permissions: {
+            status: true,
+            organization: {
               select: {
-                permission: {
-                  select: { code: true },
+                id: true,
+                status: true,
+              },
+            },
+            role: {
+              select: {
+                code: true,
+                permissions: {
+                  select: {
+                    permission: {
+                      select: { code: true },
+                    },
+                  },
                 },
               },
             },
           },
-        },
-      },
-    });
+        }),
+    );
 
     if (
       !membership ||

@@ -207,10 +207,14 @@ export class OrganizationsService {
 
   async acceptInvitation(auth: AuthContext, rawToken: string): Promise<{ accepted: boolean; organizationId: string }> {
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
-    const invitation = await this.prisma.organizationInvitation.findUnique({
-      where: { tokenHash },
-      include: { role: true },
-    });
+    const invitation = await this.prisma.runInSystemAuthTransaction(
+      'INVITE_ACCEPT',
+      (tx) =>
+        tx.organizationInvitation.findUnique({
+          where: { tokenHash },
+          include: { role: true },
+        }),
+    );
 
     if (!invitation || invitation.acceptedAt !== null || invitation.expiresAt <= new Date()) {
       throw new BadRequestException('Invalid or expired organization invitation.');
@@ -220,7 +224,7 @@ export class OrganizationsService {
       throw new ForbiddenException('Invitation email does not match the signed-in account.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.runInTenantTransaction(invitation.organizationId, async (tx) => {
       await tx.organizationInvitation.update({
         where: { id: invitation.id },
         data: { acceptedAt: new Date() },
@@ -297,18 +301,22 @@ export class OrganizationsService {
     auth: AuthContext,
     targetOrganizationId: string,
   ): Promise<SwitchOrganizationResult> {
-    const membership = await this.prisma.organizationMembership.findUnique({
-      where: {
-        organizationId_userId: {
-          organizationId: targetOrganizationId,
-          userId: auth.userId,
-        },
-      },
-      include: {
-        organization: true,
-        role: true,
-      },
-    });
+    const membership = await this.prisma.runInTenantTransaction(
+      targetOrganizationId,
+      (tx) =>
+        tx.organizationMembership.findUnique({
+          where: {
+            organizationId_userId: {
+              organizationId: targetOrganizationId,
+              userId: auth.userId,
+            },
+          },
+          include: {
+            organization: true,
+            role: true,
+          },
+        }),
+    );
 
     if (
       !membership ||
@@ -318,23 +326,20 @@ export class OrganizationsService {
       throw new ForbiddenException('You do not have active access to that organization.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.runInSystemAuthTransaction('ORG_SWITCH', async (tx) => {
       await tx.userSession.update({
         where: { id: auth.sessionId },
         data: { activeOrganizationId: targetOrganizationId },
       });
+    });
 
-      await this.auditService.record(
-        {
-          organizationId: targetOrganizationId,
-          actorUserId: auth.userId,
-          action: 'ORGANIZATION_SWITCHED',
-          resourceType: 'Organization',
-          resourceId: targetOrganizationId,
-          metadata: { previousOrganizationId: auth.organizationId },
-        },
-        tx,
-      );
+    await this.auditService.record({
+      organizationId: targetOrganizationId,
+      actorUserId: auth.userId,
+      action: 'ORGANIZATION_SWITCHED',
+      resourceType: 'Organization',
+      resourceId: targetOrganizationId,
+      metadata: { previousOrganizationId: auth.organizationId },
     });
 
     const role = membership.role.code as unknown as Role;

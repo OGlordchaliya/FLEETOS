@@ -68,3 +68,9 @@ jobs:
 
       - name: Run unit and security test suites
         run: npm test
+
+      - name: Run PostgreSQL fail-closed RLS integration suite
+        env:
+          RUN_DB_INTEGRATION_TESTS: 'true'
+          APP_DATABASE_URL: postgresql://fleetos_app:fleetos_app_dev_only_change_me@localhost:5432/fleetos_test?schema=public
+        run: npm run test:rls --workspace @fleetos/api

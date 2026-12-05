@@ -46,19 +46,32 @@ export class AuditService {
   constructor(private readonly prisma: PrismaService) {}
 
   async record(entry: AuditLogInput, tx?: Prisma.TransactionClient): Promise<void> {
-    const client = tx ?? this.prisma;
+    const data = {
+      organizationId: entry.organizationId,
+      actorUserId: entry.actorUserId,
+      action: entry.action,
+      resourceType: entry.resourceType,
+      resourceId: entry.resourceId ?? null,
+      metadataJson: sanitizeMetadata(entry.metadata),
+      ipAddress: entry.ipAddress ?? null,
+      userAgent: entry.userAgent ?? null,
+    };
+
     try {
-      await client.auditLog.create({
-        data: {
-          organizationId: entry.organizationId,
-          actorUserId: entry.actorUserId,
-          action: entry.action,
-          resourceType: entry.resourceType,
-          resourceId: entry.resourceId ?? null,
-          metadataJson: sanitizeMetadata(entry.metadata),
-          ipAddress: entry.ipAddress ?? null,
-          userAgent: entry.userAgent ?? null,
-        },
+      if (tx) {
+        await tx.auditLog.create({ data });
+        return;
+      }
+
+      if (entry.organizationId) {
+        await this.prisma.runInTenantTransaction(entry.organizationId, async (tenantTx) => {
+          await tenantTx.auditLog.create({ data });
+        });
+        return;
+      }
+
+      await this.prisma.runInSystemAuthTransaction('AUDIT_SYSTEM', async (sysTx) => {
+        await sysTx.auditLog.create({ data });
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';
