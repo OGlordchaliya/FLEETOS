@@ -1,22 +1,33 @@
 # FleetOS — API Documentation
 
 - **Base URL (Local):** `http://localhost:4000/api/v1`
-- **OpenAPI / Swagger UI (Planned in Phase 3):** `http://localhost:4000/api/docs`
-- **WebSocket Namespace (Planned in Phase 5):** `/telemetry` (authenticated via JWT handshake, joined strictly to `org:<organizationId>` room)
+- **OpenAPI / Swagger UI:** Configured in `apps/api/src/main.ts` at `/api/docs` (currently blocked from production bundle build due to `apps/api/tsconfig.build.json` defect — see `PROJECT_AUDIT.md`).
+- **WebSocket Namespace (Planned — Phase 5):** `/telemetry` (JWT-authenticated handshake, strict `org:<organizationId>` room isolation).
 
-## Planned API Domains (`/api/v1/*`)
+---
 
-- `/auth` — Register, login, refresh, logout, MFA setup/verify, email verification, password reset
-- `/organizations` — Org profile, members, invitations, roles, subscription entitlements
-- `/dashboard` — Real-time DB-backed KPIs and chart series
-- `/vehicles` — Vehicle CRUD, archive, driver assignment, documents, history
-- `/drivers` — Driver CRUD, PII-protected profiles, licence compliance
-- `/trips` & `/routes` — Route templates, trip lifecycle, actual vs. planned telemetry path
-- `/geofences` — PostGIS polygon/circle zones, vehicle assignments, zone events
-- `/fuel` — Fuel entries, source tagging, efficiency & monthly expense reports
-- `/maintenance` — Schedules, odometer/time reminders, repair records, downtime
-- `/alerts` & `/notifications` — Alert rules, acknowledgement/resolution, notification inbox
-- `/reports` & `/analytics` — Filtered queries, CSV & PDF generation jobs
-- `/integrations` & `/gps` — 10-step onboarding, provider registry, device pairing, telemetry ingest
-- `/ai` — Controlled natural-language fleet queries & confirmation-gated actions
-- `/health` — Liveness & readiness checks (DB + Redis)
+## 1. Currently Implemented Endpoints
+
+| Method | Path | Auth | Status | Source |
+|---|---|---|---|---|
+| `GET` | `/api/v1/health` | Public | Implemented (unit tested via `HealthService`) | `apps/api/src/health/health.controller.ts` |
+
+---
+
+## 2. Planned API Domains (Phases 2–7)
+
+- `/api/v1/auth` — Register, login, refresh, logout, TOTP MFA setup/verify, email verification, password reset
+- `/api/v1/organizations` — Org profile, members, invitations, RBAC roles, subscription entitlements
+- `/api/v1/dashboard` — Authorized DB-backed fleet KPIs and time-series metrics
+- `/api/v1/vehicles` — Vehicle CRUD, archive, driver assignment, documents, compliance expiries
+- `/api/v1/drivers` — Driver profiles (PII RBAC), licence tracking, assignments
+- `/api/v1/routes` & `/api/v1/trips` — Route definitions, trip lifecycle state machine, distance & telemetry paths
+- `/api/v1/geofences` — Circular/polygonal geofences (PostGIS), vehicle mapping, entry/exit history
+- `/api/v1/fuel` — Fuel entries, source tagging, efficiency & monthly expenditure reports
+- `/api/v1/maintenance` — Preventive schedules, odometer/date reminders, repair & cost records
+- `/api/v1/documents` — Validated private uploads, presigned/authorized download streaming, expiry tracking
+- `/api/v1/alerts` & `/api/v1/notifications` — Deduplicated alerts, acknowledgement/resolution, notification inbox
+- `/api/v1/reports` & `/api/v1/analytics` — Date/tenant-filtered reports, CSV/PDF exports
+- `/api/v1/integrations` & `/api/v1/gps` — Provider registry, 10-step device onboarding, webhook/telemetry ingestion
+- `/api/v1/ai` — Controlled natural-language query router & confirmation-gated actions
+- `/api/v1/billing` — Subscription plans, entitlements, payment records (when payment provider is configured)

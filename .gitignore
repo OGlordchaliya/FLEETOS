@@ -10,16 +10,25 @@ build/
 out/
 .expo/
 .turbo/
+.cache/
 *.tsbuildinfo
 
 # Environment & secrets (never commit real secrets)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+
+# Local databases & temporary files
+*.db
+*.sqlite
+*.sqlite3
+tmp/
+temp/
+*.tmp
 
 # Logs & test artifacts
 logs/
