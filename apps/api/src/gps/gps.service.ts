@@ -539,19 +539,33 @@ export class GpsService {
       throw new BadRequestException('Malformed JSON webhook payload.');
     }
 
+    // Validate normalized telemetry payload before recording replay receipt so malformed requests do not poison receipts.
+    const readings = adapter.normalizePayload(parsedBody);
+
     const expiresAt = new Date(now.getTime() + WEBHOOK_REPLAY_WINDOW_MS);
+    let outcome: IngestOutcome;
     try {
-      await this.prisma.runInTenantTransaction(integration.organizationId, async (tx) => {
-        await tx.webhookReceipt.create({
-          data: {
-            organizationId: integration.organizationId,
-            integrationConfigId: integration.id,
-            replayKey: verified.replayKey,
-            requestTimestamp: verified.requestTimestamp,
-            expiresAt,
-          },
-        });
-      });
+      outcome = await this.prisma.runInTenantTransaction(
+        integration.organizationId,
+        async (tx) => {
+          await tx.webhookReceipt.create({
+            data: {
+              organizationId: integration.organizationId,
+              integrationConfigId: integration.id,
+              replayKey: verified.replayKey,
+              requestTimestamp: verified.requestTimestamp,
+              expiresAt,
+            },
+          });
+
+          return this.telemetryProcessor.processReadingsInTransaction(
+            tx,
+            integration.organizationId,
+            integration.id,
+            readings,
+          );
+        },
+      );
     } catch (error) {
       const prismaCode = (error as { code?: string } | null)?.code;
       if (prismaCode === 'P2002') {
@@ -573,12 +587,7 @@ export class GpsService {
       throw error;
     }
 
-    const readings = adapter.normalizePayload(parsedBody);
-    const outcome = await this.telemetryProcessor.processReadings(
-      integration.organizationId,
-      integration.id,
-      readings,
-    );
+    await this.telemetryProcessor.emitPostCommitEffects(integration.organizationId, outcome);
 
     await this.auditService.record({
       organizationId: integration.organizationId,

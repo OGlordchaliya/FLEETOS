@@ -16,7 +16,8 @@ jobs:
         image: postgis/postgis:16-3.4
         env:
           POSTGRES_USER: fleetos
-          POSTGRES_PASSWORD: fleetos_ci_password
+          # Ephemeral per-run bootstrap password (immediately rotated via openssl below; zero static password in YAML).
+          POSTGRES_PASSWORD: ${{ format('boot-{0}-{1}-{2}', github.run_id, github.run_number, github.run_attempt) }}
           POSTGRES_DB: fleetos_test
         ports:
           - 5432:5432
@@ -25,12 +26,6 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
-
-    env:
-      DATABASE_URL: postgresql://fleetos:fleetos_ci_password@localhost:5432/fleetos_test?schema=public
-      JWT_ACCESS_SECRET: ci-test-access-secret-minimum-32-characters-long
-      JWT_REFRESH_SECRET: ci-test-refresh-secret-minimum-32-characters-long
-      INTEGRATION_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
     steps:
       - name: Checkout repository
@@ -41,6 +36,28 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
+
+      - name: Rotate ephemeral CI credentials & PostgreSQL admin password
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          BOOT_PW="${{ format('boot-{0}-{1}-{2}', github.run_id, github.run_number, github.run_attempt) }}"
+          ADMIN_PW="$(openssl rand -hex 24)"
+          JWT_ACCESS_SECRET="$(openssl rand -hex 32)"
+          JWT_REFRESH_SECRET="$(openssl rand -hex 32)"
+          INTEGRATION_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::${BOOT_PW}"
+          echo "::add-mask::${ADMIN_PW}"
+          echo "::add-mask::${JWT_ACCESS_SECRET}"
+          echo "::add-mask::${JWT_REFRESH_SECRET}"
+          echo "::add-mask::${INTEGRATION_ENCRYPTION_KEY}"
+          PGPASSWORD="${BOOT_PW}" psql -h localhost -p 5432 -U fleetos -d fleetos_test -v ON_ERROR_STOP=1 -v admin_pw="${ADMIN_PW}" <<'SQL'
+ALTER USER "fleetos" WITH PASSWORD :'admin_pw';
+SQL
+          echo "FLEETOS_ADMIN_DATABASE_URL=postgresql://fleetos:${ADMIN_PW}@localhost:5432/fleetos_test?schema=public" >> "$GITHUB_ENV"
+          echo "DATABASE_URL=postgresql://fleetos:${ADMIN_PW}@localhost:5432/fleetos_test?schema=public" >> "$GITHUB_ENV"
+          echo "JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET}" >> "$GITHUB_ENV"
+          echo "JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}" >> "$GITHUB_ENV"
+          echo "INTEGRATION_ENCRYPTION_KEY=${INTEGRATION_ENCRYPTION_KEY}" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: npm ci
@@ -69,11 +86,15 @@ jobs:
       - name: Run unit and security test suites
         run: npm test
 
-      - name: Provision ephemeral non-superuser DB role and run RLS integration suite
+      - name: Provision ephemeral restricted DB roles and run 25-table RLS & GPS Postgres suite
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
           APP_PW="$(openssl rand -hex 24)"
-          FLEETOS_APP_DB_PASSWORD="${APP_PW}" bash infra/scripts/provision-db-roles.sh
+          AUTH_PW="$(openssl rand -hex 24)"
+          echo "::add-mask::${APP_PW}"
+          echo "::add-mask::${AUTH_PW}"
+          FLEETOS_APP_DB_PASSWORD="${APP_PW}" FLEETOS_AUTH_DB_PASSWORD="${AUTH_PW}" bash infra/scripts/provision-db-roles.sh
           export RUN_DB_INTEGRATION_TESTS=true
           export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
+          export AUTH_DATABASE_URL="postgresql://fleetos_auth:${AUTH_PW}@localhost:5432/fleetos_test?schema=public"
+          export DATABASE_URL="${APP_DATABASE_URL}"
           npm run test:rls --workspace @fleetos/api

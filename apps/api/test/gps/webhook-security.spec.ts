@@ -76,22 +76,29 @@ describe('GPS Webhook Raw-Body Capture, Exact-Bytes HMAC & Replay Protection', (
     } as unknown as PrismaService;
 
     const auditRecord = vi.fn().mockResolvedValue(undefined);
-    const processReadings = vi.fn().mockResolvedValue({
+    const processReadingsInTransaction = vi.fn().mockResolvedValue({
       accepted: options?.telemetryOutcome?.accepted ?? 1,
       duplicates: options?.telemetryOutcome?.duplicates ?? 0,
       rejected: options?.telemetryOutcome?.rejected ?? 0,
       telemetry: [],
     });
+    const emitPostCommitEffects = vi.fn().mockResolvedValue(undefined);
 
     const gpsService = new GpsService(
       prisma,
       encryptionService,
       {} as EntitlementService,
       { record: auditRecord } as unknown as AuditService,
-      { processReadings } as unknown as TelemetryProcessorService,
+      { processReadingsInTransaction, emitPostCommitEffects } as unknown as TelemetryProcessorService,
     );
 
-    return { gpsService, auditRecord, processReadings, receiptCreate };
+    return {
+      gpsService,
+      auditRecord,
+      processReadings: processReadingsInTransaction,
+      emitPostCommitEffects,
+      receiptCreate,
+    };
   }
 
   it('HTTP end-to-end rawBody capture preserves non-canonical whitespace & property order and enforces 256KB body limit', async () => {
@@ -134,6 +141,7 @@ describe('GPS Webhook Raw-Body Capture, Exact-Bytes HMAC & Replay Protection', (
       });
       expect(validRes.status).toBe(200);
       expect(processReadings).toHaveBeenCalledWith(
+        expect.anything(),
         orgId,
         cfgId,
         expect.arrayContaining([
@@ -237,6 +245,7 @@ describe('GPS Webhook Raw-Body Capture, Exact-Bytes HMAC & Replay Protection', (
 
     expect(outcome.accepted).toBe(1);
     expect(processReadings).toHaveBeenCalledWith(
+      expect.anything(),
       orgId,
       cfgId,
       expect.arrayContaining([
@@ -387,5 +396,116 @@ describe('GPS Webhook Raw-Body Capture, Exact-Bytes HMAC & Replay Protection', (
 
     expect(outcome.duplicates).toBe(2);
     expect(outcome.accepted).toBe(0);
+  });
+
+  it('rolls back webhook receipt cleanly on telemetry processing failure without emitting post-commit effects', async () => {
+    const encryption = encryptionService;
+    const providerCode = 'GENERIC_WEBHOOK';
+    const seenReplayKeys = new Set<string>();
+    const encrypted = encryption.encryptSecret(
+      JSON.stringify({ webhookSecret }),
+      `${orgId}:${providerCode}`,
+    );
+
+    const receiptCreate = vi.fn(async (args: { data: { replayKey: string } }) => {
+      if (seenReplayKeys.has(args.data.replayKey)) {
+        throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+      }
+      seenReplayKeys.add(args.data.replayKey);
+      return { id: 'rcpt-rollback-1' };
+    });
+
+    const prisma = {
+      resolveActiveWebhookIntegration: vi.fn().mockResolvedValue({
+        id: cfgId,
+        organizationId: orgId,
+        status: 'ACTIVE',
+        credentialsEncrypted: encrypted,
+        provider: { code: providerCode, integrationMode: 'GENERIC_WEBHOOK' },
+      }),
+      runInTenantTransaction: vi.fn(
+        async (_o: string, fn: (tx: { webhookReceipt: { create: typeof receiptCreate } }) => Promise<unknown>) => {
+          const rollbackSnapshot = new Set(seenReplayKeys);
+          try {
+            return await fn({ webhookReceipt: { create: receiptCreate } });
+          } catch (error) {
+            seenReplayKeys.clear();
+            for (const key of rollbackSnapshot) {
+              seenReplayKeys.add(key);
+            }
+            throw error;
+          }
+        },
+      ),
+    } as unknown as PrismaService;
+
+    const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const processReadingsInTransaction = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Simulated DB constraint failure inside telemetry batch'))
+      .mockResolvedValueOnce({
+        accepted: 1,
+        duplicates: 0,
+        rejected: 0,
+        telemetry: [],
+      });
+    const emitPostCommitEffects = vi.fn().mockResolvedValue(undefined);
+
+    const gpsService = new GpsService(
+      prisma,
+      encryption,
+      {} as EntitlementService,
+      { record: auditRecord } as unknown as AuditService,
+      { processReadingsInTransaction, emitPostCommitEffects } as unknown as TelemetryProcessorService,
+    );
+
+    const now = new Date('2026-12-05T12:00:00Z');
+    const ts = String(Math.floor(now.getTime() / 1000));
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        deviceId: 'HW-1',
+        lat: 19.076,
+        lng: 72.8777,
+        recordedAt: '2026-12-05T11:59:30Z',
+      }),
+      'utf8',
+    );
+    const sig = signGeneric(webhookSecret, ts, rawBody);
+
+    await expect(
+      gpsService.ingestWebhook({
+        integrationConfigId: cfgId,
+        rawBody,
+        headers: {
+          fleetosTimestamp: ts,
+          fleetosSignature: sig,
+          fleetosNonce: 'retryable-delivery-001',
+        },
+        now,
+      }),
+    ).rejects.toThrow('Simulated DB constraint failure inside telemetry batch');
+
+    expect(emitPostCommitEffects).not.toHaveBeenCalled();
+    expect(seenReplayKeys.size).toBe(0);
+    expect(
+      auditRecord.mock.calls.some(
+        (call) => (call[0] as { action?: string })?.action === 'GPS_WEBHOOK_INGESTED',
+      ),
+    ).toBe(false);
+
+    // Retry with identical signed delivery succeeds because failed transaction rolled back webhook_receipts
+    const retryOutcome = await gpsService.ingestWebhook({
+      integrationConfigId: cfgId,
+      rawBody,
+      headers: {
+        fleetosTimestamp: ts,
+        fleetosSignature: sig,
+        fleetosNonce: 'retryable-delivery-001',
+      },
+      now,
+    });
+    expect(retryOutcome.accepted).toBe(1);
+    expect(emitPostCommitEffects).toHaveBeenCalledTimes(1);
+    expect(seenReplayKeys.size).toBe(1);
   });
 });

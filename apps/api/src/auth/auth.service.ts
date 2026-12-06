@@ -69,6 +69,12 @@ export class AuthService {
     private readonly entitlementService?: EntitlementService,
   ) {}
 
+  private get authDb() {
+    return typeof this.prisma.getAuthClient === 'function'
+      ? this.prisma.getAuthClient()
+      : this.prisma;
+  }
+
   async register(dto: RegisterDto, meta: RequestClientMeta): Promise<LoginOutcome> {
     const normalizedEmail = dto.email.trim().toLowerCase();
 
@@ -91,17 +97,21 @@ export class AuthService {
     const refreshExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
 
     const created = await this.prisma.$transaction(async (tx) => {
-      const ownerRole = await tx.role.upsert({
+      let ownerRole = await tx.role.findUnique({
         where: { code: RoleCode.ORG_OWNER },
-        update: {},
-        create: {
-          code: RoleCode.ORG_OWNER,
-          name: 'Organization Owner',
-          description: 'Full administrative and operational control of an organization.',
-          isSystem: true,
-        },
         select: { id: true, code: true },
       });
+      if (!ownerRole) {
+        ownerRole = await tx.role.create({
+          data: {
+            code: RoleCode.ORG_OWNER,
+            name: 'Organization Owner',
+            description: 'Full administrative and operational control of an organization.',
+            isSystem: true,
+          },
+          select: { id: true, code: true },
+        });
+      }
 
       const user = await tx.user.create({
         data: {
@@ -193,7 +203,7 @@ export class AuthService {
 
   async login(dto: LoginDto, meta: RequestClientMeta): Promise<LoginOutcome> {
     const normalizedEmail = dto.email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({
+    const user = await this.authDb.user.findUnique({
       where: { email: normalizedEmail },
     });
 
@@ -218,7 +228,7 @@ export class AuthService {
     if (!passwordValid) {
       const nextAttempts = user.failedLoginAttempts + 1;
       const shouldLock = nextAttempts >= MAX_FAILED_ATTEMPTS;
-      await this.prisma.user.update({
+      await this.authDb.user.update({
         where: { id: user.id },
         data: {
           failedLoginAttempts: nextAttempts,
@@ -479,7 +489,7 @@ export class AuthService {
     const secret = this.encryptionService.generateTotpSecret();
     const encrypted = this.encryptionService.encryptSecret(secret, auth.userId);
 
-    await this.prisma.user.update({
+    await this.authDb.user.update({
       where: { id: auth.userId },
       data: {
         mfaSecretEncrypted: encrypted,
@@ -497,7 +507,7 @@ export class AuthService {
     totpCode: string,
     meta: RequestClientMeta,
   ): Promise<{ mfaEnabled: boolean }> {
-    const user = await this.prisma.user.findUnique({
+    const user = await this.authDb.user.findUnique({
       where: { id: auth.userId },
       select: { id: true, mfaSecretEncrypted: true },
     });
@@ -510,7 +520,7 @@ export class AuthService {
       throw new BadRequestException('Invalid verification code.');
     }
 
-    await this.prisma.user.update({
+    await this.authDb.user.update({
       where: { id: auth.userId },
       data: { mfaEnabled: true },
     });
@@ -531,7 +541,7 @@ export class AuthService {
   async requestEmailVerification(auth: AuthContext, meta: RequestClientMeta): Promise<{ issued: boolean }> {
     const rawToken = this.encryptionService.generateOpaqueToken(32);
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
-    await this.prisma.authToken.create({
+    await this.authDb.authToken.create({
       data: {
         userId: auth.userId,
         type: AuthTokenType.EMAIL_VERIFICATION,
@@ -552,7 +562,7 @@ export class AuthService {
 
   async confirmEmailVerification(rawToken: string, meta: RequestClientMeta): Promise<{ verified: boolean }> {
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
-    const record = await this.prisma.authToken.findUnique({
+    const record = await this.authDb.authToken.findUnique({
       where: { tokenHash },
     });
 
@@ -565,7 +575,7 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification token.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.authDb.$transaction(async (tx) => {
       await tx.authToken.update({
         where: { id: record.id },
         data: { usedAt: new Date() },
@@ -593,7 +603,7 @@ export class AuthService {
 
   async requestPasswordReset(email: string, meta: RequestClientMeta): Promise<{ accepted: boolean }> {
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({
+    const user = await this.authDb.user.findUnique({
       where: { email: normalizedEmail },
       select: { id: true, status: true },
     });
@@ -605,7 +615,7 @@ export class AuthService {
 
     const rawToken = this.encryptionService.generateOpaqueToken(32);
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
-    await this.prisma.authToken.create({
+    await this.authDb.authToken.create({
       data: {
         userId: user.id,
         type: AuthTokenType.PASSWORD_RESET,
@@ -632,7 +642,7 @@ export class AuthService {
     meta: RequestClientMeta,
   ): Promise<{ reset: boolean }> {
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken.trim());
-    const record = await this.prisma.authToken.findUnique({
+    const record = await this.authDb.authToken.findUnique({
       where: { tokenHash },
     });
 
@@ -647,7 +657,7 @@ export class AuthService {
 
     const newHash = await this.passwordService.hash(newPassword);
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.authDb.$transaction(async (tx) => {
       await tx.authToken.update({
         where: { id: record.id },
         data: { usedAt: new Date() },
@@ -680,7 +690,7 @@ export class AuthService {
 
   async getMe(auth: AuthContext): Promise<AuthMeResponse> {
     const [user, memberships] = await Promise.all([
-      this.prisma.user.findUniqueOrThrow({
+      this.authDb.user.findUniqueOrThrow({
         where: { id: auth.userId },
       }),
       this.prisma.listUserActiveMemberships(auth.userId),

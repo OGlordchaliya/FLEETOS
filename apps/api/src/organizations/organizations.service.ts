@@ -141,16 +141,17 @@ export class OrganizationsService {
       }
 
       const roleCode = dto.role as unknown as RoleCode;
-      const role = await tx.role.upsert({
-        where: { code: roleCode },
-        update: {},
-        create: {
-          code: roleCode,
-          name: dto.role,
-          description: `System role ${dto.role}`,
-          isSystem: true,
-        },
-      });
+      let role = await tx.role.findUnique({ where: { code: roleCode } });
+      if (!role) {
+        role = await tx.role.create({
+          data: {
+            code: roleCode,
+            name: dto.role,
+            description: `System role ${dto.role}`,
+            isSystem: true,
+          },
+        });
+      }
 
       const invitation = await tx.organizationInvitation.create({
         data: {

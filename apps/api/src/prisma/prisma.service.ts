@@ -101,7 +101,35 @@ export interface SystemAuditLogRecordInput {
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
+  private readonly authClient: PrismaClient;
+  private readonly hasSeparateAuthClient: boolean;
   private connected = false;
+  private authConnected = false;
+
+  constructor(optionsArg?: Prisma.PrismaClientOptions, explicitAuthDatabaseUrl?: string) {
+    super(optionsArg);
+    const authUrl =
+      explicitAuthDatabaseUrl?.trim() ??
+      (optionsArg?.datasources && 'db' in optionsArg.datasources
+        ? undefined
+        : process.env.AUTH_DATABASE_URL?.trim());
+
+    if (authUrl && authUrl.length > 0) {
+      this.authClient = new PrismaClient({ datasources: { db: { url: authUrl } } });
+      this.hasSeparateAuthClient = true;
+    } else {
+      this.authClient = this;
+      this.hasSeparateAuthClient = false;
+    }
+  }
+
+  /**
+   * Returns the restricted authentication/bootstrap client (`fleetos_auth` when AUTH_DATABASE_URL is configured).
+   * Core fleet and telemetry tables must NEVER be queried through this client.
+   */
+  getAuthClient(): PrismaClient {
+    return this.authClient;
+  }
 
   async onModuleInit(): Promise<void> {
     if (process.env.SKIP_DB_CONNECT === 'true' || !process.env.DATABASE_URL) {
@@ -113,6 +141,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     try {
       await this.$connect();
       this.connected = true;
+      if (this.hasSeparateAuthClient) {
+        await this.authClient.$connect();
+        this.authConnected = true;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown connection error';
       this.logger.warn(`PostgreSQL not reachable during startup: ${message}`);
@@ -123,6 +155,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     if (this.connected) {
       await this.$disconnect();
       this.connected = false;
+    }
+    if (this.hasSeparateAuthClient && this.authConnected) {
+      await this.authClient.$disconnect();
+      this.authConnected = false;
     }
   }
 
@@ -156,7 +192,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: resolves one session by primary key + matching user ID.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: resolves one session by primary key + matching user ID.
    */
   async verifyAccessSessionById(
     sessionId: string,
@@ -166,7 +202,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       return null;
     }
 
-    const rows = await this.$queryRaw<
+    const rows = await this.authClient.$queryRaw<
       Array<{
         id: string;
         user_id: string;
@@ -198,12 +234,12 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: resolves a refresh session exclusively by SHA-256 token hash.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: resolves a refresh session exclusively by SHA-256 token hash.
    */
   async findSessionByRefreshHash(
     refreshTokenHash: string,
   ): Promise<RefreshSessionRecord | null> {
-    const rows = await this.$queryRaw<
+    const rows = await this.authClient.$queryRaw<
       Array<{
         id: string;
         user_id: string;
@@ -256,14 +292,14 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: lists ONLY active organization memberships belonging to userId.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: lists ONLY active organization memberships belonging to userId.
    */
   async listUserActiveMemberships(userId: string): Promise<ActiveUserMembershipRecord[]> {
     if (!UUID_REGEX.test(userId)) {
       return [];
     }
 
-    const rows = await this.$queryRaw<
+    const rows = await this.authClient.$queryRaw<
       Array<{
         organization_id: string;
         organization_name: string;
@@ -294,21 +330,21 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: revokes one explicit user session.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: revokes one explicit user session.
    */
   async revokeUserSession(sessionId: string, userId: string): Promise<number> {
     if (!UUID_REGEX.test(sessionId) || !UUID_REGEX.test(userId)) {
       return 0;
     }
 
-    const rows = await this.$queryRaw<Array<{ revoked_count: number }>>`
+    const rows = await this.authClient.$queryRaw<Array<{ revoked_count: number }>>`
       SELECT "public"."fn_auth_revoke_session"(CAST(${sessionId} AS uuid), CAST(${userId} AS uuid)) AS "revoked_count"
     `;
     return rows[0]?.revoked_count ?? 0;
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: revokes all active sessions for one user (reuse detection / reset).
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: revokes all active sessions for one user.
    */
   async revokeAllUserSessions(
     userId: string,
@@ -318,7 +354,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       return 0;
     }
 
-    const client = tx ?? this;
+    const client = tx ?? this.authClient;
     const rows = await client.$queryRaw<Array<{ revoked_count: number }>>`
       SELECT "public"."fn_auth_revoke_all_user_sessions"(CAST(${userId} AS uuid)) AS "revoked_count"
     `;
@@ -326,7 +362,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: atomically validates active membership in SQL and updates active org.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: atomically validates active membership in SQL and updates active org.
    */
   async switchUserSessionOrganization(
     sessionId: string,
@@ -341,7 +377,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       return false;
     }
 
-    const rows = await this.$queryRaw<Array<{ switched: boolean }>>`
+    const rows = await this.authClient.$queryRaw<Array<{ switched: boolean }>>`
       SELECT "public"."fn_auth_switch_session_org"(
         CAST(${sessionId} AS uuid),
         CAST(${userId} AS uuid),
@@ -352,12 +388,12 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: resolves one invitation by SHA-256 token hash.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: resolves one invitation by SHA-256 token hash.
    */
   async findInvitationByTokenHash(
     tokenHash: string,
   ): Promise<InvitationLookupRecord | null> {
-    const rows = await this.$queryRaw<
+    const rows = await this.authClient.$queryRaw<
       Array<{
         id: string;
         organization_id: string;
@@ -386,7 +422,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: resolves one active webhook integration config by UUID.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: resolves one active non-simulator webhook integration config by UUID.
    */
   async resolveActiveWebhookIntegration(
     configId: string,
@@ -395,7 +431,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       return null;
     }
 
-    const rows = await this.$queryRaw<
+    const rows = await this.authClient.$queryRaw<
       Array<{
         id: string;
         organization_id: string;
@@ -422,7 +458,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Narrow SECURITY DEFINER boundary: writes null-organization system audit events without bypassing tenant read/write RLS.
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: writes null-organization system audit events without bypassing tenant read/write RLS.
    */
   async insertSystemAuditLog(
     entry: SystemAuditLogRecordInput,
@@ -434,7 +470,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     const metadataString =
       entry.metadataJson !== undefined ? JSON.stringify(entry.metadataJson) : null;
-    const client = tx ?? this;
+    const client = tx ?? this.authClient;
 
     await client.$executeRaw`
       SELECT "public"."fn_audit_insert_system_log"(

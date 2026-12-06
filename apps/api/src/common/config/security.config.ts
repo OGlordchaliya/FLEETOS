@@ -67,9 +67,20 @@ function resolveAes256Key(envName: string, requiresStrictSecrets: boolean): Buff
 function assertDatabaseRuntimeConfig(requiresStrictSecrets: boolean): void {
   if (!requiresStrictSecrets) return;
   const dbUrl = process.env.DATABASE_URL?.trim();
+  const authDbUrl = process.env.AUTH_DATABASE_URL?.trim();
   if (!dbUrl || dbUrl.includes('CHANGE_ME') || dbUrl.includes('dev_only')) {
     throw new Error(
       'Security configuration error: DATABASE_URL must be configured with non-placeholder credentials in staging/production.',
+    );
+  }
+  if (!authDbUrl || authDbUrl.includes('CHANGE_ME') || authDbUrl.includes('dev_only')) {
+    throw new Error(
+      'Security configuration error: AUTH_DATABASE_URL must be configured for restricted fleetos_auth role in staging/production.',
+    );
+  }
+  if (authDbUrl === dbUrl) {
+    throw new Error(
+      'Security configuration error: AUTH_DATABASE_URL and DATABASE_URL must use distinct database credentials in staging/production.',
     );
   }
 }

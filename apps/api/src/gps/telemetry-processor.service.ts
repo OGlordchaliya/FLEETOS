@@ -1,7 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   DeviceConnectionStatus as PrismaDeviceConnectionStatus,
+  Prisma,
   TelemetryDataSource as PrismaTelemetryDataSource,
+  VehicleStatus,
 } from '@prisma/client';
 import {
   AlertPriority,
@@ -42,6 +44,23 @@ export class TelemetryProcessorService {
     integrationConfigId: string,
     readings: readonly RawTelemetryReading[],
   ): Promise<IngestOutcome> {
+    const outcome = await this.prisma.runInTenantTransaction(organizationId, (tx) =>
+      this.processReadingsInTransaction(tx, organizationId, integrationConfigId, readings),
+    );
+    await this.emitPostCommitEffects(organizationId, outcome);
+    return outcome;
+  }
+
+  /**
+   * Executes telemetry persistence strictly inside an active caller tenant transaction so webhook receipt
+   * insertion and GPS telemetry persistence commit or roll back atomically.
+   */
+  async processReadingsInTransaction(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    integrationConfigId: string,
+    readings: readonly RawTelemetryReading[],
+  ): Promise<IngestOutcome> {
     let accepted = 0;
     let duplicates = 0;
     let rejected = 0;
@@ -59,44 +78,101 @@ export class TelemetryProcessorService {
 
       const recordedAt = validation.recordedAtDate;
 
-      const result = await this.prisma.runInTenantTransaction(organizationId, async (tx) => {
-        const device = await tx.gpsDevice.findFirst({
-          where: {
-            organizationId,
-            integrationConfigId,
-            deviceIdentifier: reading.deviceIdentifier.trim(),
-          },
-          select: {
-            id: true,
-            vehicleId: true,
-            deviceIdentifier: true,
-            isSimulated: true,
-          },
-        });
-
-        if (!device || !device.vehicleId) {
-          return { status: 'UNPAIRED' as const };
-        }
-
-        const existingEvent = await tx.telemetryEvent.findUnique({
-          where: {
-            deviceId_recordedAt: {
-              deviceId: device.id,
-              recordedAt,
+      const device = await tx.gpsDevice.findFirst({
+        where: {
+          organizationId,
+          integrationConfigId,
+          deviceIdentifier: reading.deviceIdentifier.trim(),
+        },
+        select: {
+          id: true,
+          vehicleId: true,
+          deviceIdentifier: true,
+          isSimulated: true,
+          vehicle: {
+            select: {
+              id: true,
+              organizationId: true,
+              archivedAt: true,
+              status: true,
             },
           },
-          select: { id: true },
-        });
+        },
+      });
 
-        if (existingEvent) {
-          return { status: 'DUPLICATE' as const };
-        }
+      if (
+        !device ||
+        !device.vehicleId ||
+        !device.vehicle ||
+        device.vehicle.organizationId !== organizationId ||
+        device.vehicle.archivedAt !== null ||
+        device.vehicle.status === VehicleStatus.ARCHIVED
+      ) {
+        rejected++;
+        continue;
+      }
 
-        const isSimulated = reading.isSimulated || device.isSimulated;
-        const speedKmh = reading.speedKmh ?? 0;
+      const existingEvent = await tx.telemetryEvent.findUnique({
+        where: {
+          deviceId_recordedAt: {
+            deviceId: device.id,
+            recordedAt,
+          },
+        },
+        select: { id: true },
+      });
 
-        await tx.telemetryEvent.create({
-          data: {
+      if (existingEvent) {
+        duplicates++;
+        continue;
+      }
+
+      const isSimulated = reading.isSimulated || device.isSimulated;
+      const speedKmh = reading.speedKmh ?? 0;
+
+      await tx.telemetryEvent.create({
+        data: {
+          organizationId,
+          vehicleId: device.vehicleId,
+          deviceId: device.id,
+          latitude: reading.latitude,
+          longitude: reading.longitude,
+          speedKmh,
+          heading: reading.heading ?? null,
+          ignitionOn: reading.ignitionOn ?? null,
+          odometerKm: reading.odometerKm ?? null,
+          accuracyMeters: reading.accuracyMeters ?? null,
+          dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
+          isSimulated,
+          connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+          recordedAt,
+        },
+      });
+
+      // Out-of-order guard: only overwrite latest VehicleLocation if this reading is newer or equal.
+      const currentLocation = await tx.vehicleLocation.findUnique({
+        where: { vehicleId: device.vehicleId },
+        select: { recordedAt: true },
+      });
+
+      if (!currentLocation || recordedAt >= currentLocation.recordedAt) {
+        await tx.vehicleLocation.upsert({
+          where: { vehicleId: device.vehicleId },
+          update: {
+            deviceId: device.id,
+            latitude: reading.latitude,
+            longitude: reading.longitude,
+            speedKmh,
+            heading: reading.heading ?? null,
+            ignitionOn: reading.ignitionOn ?? null,
+            odometerKm: reading.odometerKm ?? null,
+            accuracyMeters: reading.accuracyMeters ?? null,
+            dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
+            isSimulated,
+            connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+            recordedAt,
+          },
+          create: {
             organizationId,
             vehicleId: device.vehicleId,
             deviceId: device.id,
@@ -113,114 +189,68 @@ export class TelemetryProcessorService {
             recordedAt,
           },
         });
+      }
 
-        // Out-of-order guard: only overwrite latest VehicleLocation if this reading is newer or equal.
-        const currentLocation = await tx.vehicleLocation.findUnique({
-          where: { vehicleId: device.vehicleId },
-          select: { recordedAt: true },
-        });
-
-        if (!currentLocation || recordedAt >= currentLocation.recordedAt) {
-          await tx.vehicleLocation.upsert({
-            where: { vehicleId: device.vehicleId },
-            update: {
-              deviceId: device.id,
-              latitude: reading.latitude,
-              longitude: reading.longitude,
-              speedKmh,
-              heading: reading.heading ?? null,
-              ignitionOn: reading.ignitionOn ?? null,
-              odometerKm: reading.odometerKm ?? null,
-              accuracyMeters: reading.accuracyMeters ?? null,
-              dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
-              isSimulated,
-              connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-              recordedAt,
-            },
-            create: {
-              organizationId,
-              vehicleId: device.vehicleId,
-              deviceId: device.id,
-              latitude: reading.latitude,
-              longitude: reading.longitude,
-              speedKmh,
-              heading: reading.heading ?? null,
-              ignitionOn: reading.ignitionOn ?? null,
-              odometerKm: reading.odometerKm ?? null,
-              accuracyMeters: reading.accuracyMeters ?? null,
-              dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
-              isSimulated,
-              connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-              recordedAt,
-            },
-          });
-        }
-
-        await tx.gpsDevice.update({
-          where: { id: device.id },
-          data: {
-            connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-            lastTelemetryAt: recordedAt,
-          },
-        });
-
-        await tx.integrationConfig.update({
-          where: { id: integrationConfigId },
-          data: { lastSyncedAt: new Date() },
-        });
-
-        const normalized: NormalizedTelemetry = {
-          vehicleId: device.vehicleId,
-          deviceId: device.id,
-          deviceIdentifier: device.deviceIdentifier,
-          latitude: reading.latitude,
-          longitude: reading.longitude,
-          speedKmh,
-          heading: reading.heading ?? null,
-          ignitionOn: reading.ignitionOn ?? null,
-          odometerKm: reading.odometerKm ?? null,
-          accuracyMeters: reading.accuracyMeters ?? null,
-          recordedAt: recordedAt.toISOString(),
-          dataSource: reading.dataSource as TelemetryDataSource,
-          isSimulated,
-          connectionStatus: DeviceConnectionStatus.ONLINE,
-        };
-
-        return { status: 'ACCEPTED' as const, normalized };
+      await tx.gpsDevice.update({
+        where: { id: device.id },
+        data: {
+          connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+          lastTelemetryAt: recordedAt,
+        },
       });
 
-      if (result.status === 'UNPAIRED') {
-        rejected++;
-        continue;
-      }
-      if (result.status === 'DUPLICATE') {
-        duplicates++;
-        continue;
-      }
+      await tx.integrationConfig.update({
+        where: { id: integrationConfigId },
+        data: { lastSyncedAt: new Date() },
+      });
 
       accepted++;
-      telemetryOut.push(result.normalized);
-      this.telemetryGateway.broadcastTelemetry(organizationId, result.normalized);
-
-      await this.geofencesService.evaluateTelemetryPoint(
-        organizationId,
-        result.normalized.vehicleId,
-        { lat: result.normalized.latitude, lng: result.normalized.longitude },
-        recordedAt,
-      );
-
-      if (result.normalized.speedKmh > SPEED_ALERT_THRESHOLD_KMH) {
-        await this.alertsService.createOrDeduplicate({
-          organizationId,
-          vehicleId: result.normalized.vehicleId,
-          type: AlertType.SPEED_THRESHOLD,
-          priority: AlertPriority.HIGH,
-          dedupKey: `speed:${result.normalized.vehicleId}:${recordedAt.toISOString().slice(0, 15)}`,
-          description: `Vehicle speed ${result.normalized.speedKmh} km/h exceeded threshold (${SPEED_ALERT_THRESHOLD_KMH} km/h).`,
-        });
-      }
+      telemetryOut.push({
+        vehicleId: device.vehicleId,
+        deviceId: device.id,
+        deviceIdentifier: device.deviceIdentifier,
+        latitude: reading.latitude,
+        longitude: reading.longitude,
+        speedKmh,
+        heading: reading.heading ?? null,
+        ignitionOn: reading.ignitionOn ?? null,
+        odometerKm: reading.odometerKm ?? null,
+        accuracyMeters: reading.accuracyMeters ?? null,
+        recordedAt: recordedAt.toISOString(),
+        dataSource: reading.dataSource as TelemetryDataSource,
+        isSimulated,
+        connectionStatus: DeviceConnectionStatus.ONLINE,
+      });
     }
 
     return { accepted, duplicates, rejected, telemetry: telemetryOut };
+  }
+
+  async emitPostCommitEffects(
+    organizationId: string,
+    outcome: IngestOutcome,
+  ): Promise<void> {
+    for (const point of outcome.telemetry) {
+      this.telemetryGateway.broadcastTelemetry(organizationId, point);
+
+      const recordedAt = new Date(point.recordedAt);
+      await this.geofencesService.evaluateTelemetryPoint(
+        organizationId,
+        point.vehicleId,
+        { lat: point.latitude, lng: point.longitude },
+        recordedAt,
+      );
+
+      if (point.speedKmh > SPEED_ALERT_THRESHOLD_KMH) {
+        await this.alertsService.createOrDeduplicate({
+          organizationId,
+          vehicleId: point.vehicleId,
+          type: AlertType.SPEED_THRESHOLD,
+          priority: AlertPriority.HIGH,
+          dedupKey: `speed:${point.vehicleId}:${recordedAt.toISOString().slice(0, 15)}`,
+          description: `Vehicle speed ${point.speedKmh} km/h exceeded threshold (${SPEED_ALERT_THRESHOLD_KMH} km/h).`,
+        });
+      }
+    }
   }
 }

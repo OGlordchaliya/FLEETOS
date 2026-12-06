@@ -111,6 +111,12 @@ describe('PrismaService SECURITY DEFINER Boundary, AuditService & Secret Config 
       expect(() => getSecurityConfig()).toThrow(/DATABASE_URL/i);
 
       process.env.DATABASE_URL = 'postgresql://fleetos_app:RealStrongSecret999!@db/fleetos';
+      expect(() => getSecurityConfig()).toThrow(/AUTH_DATABASE_URL/i);
+
+      process.env.AUTH_DATABASE_URL = 'postgresql://fleetos_app:RealStrongSecret999!@db/fleetos';
+      expect(() => getSecurityConfig()).toThrow(/distinct database credentials/i);
+
+      process.env.AUTH_DATABASE_URL = 'postgresql://fleetos_auth:DifferentStrongSecret999!@db/fleetos';
       process.env.JWT_ACCESS_SECRET = 'same-secret-over-32-characters-long-123456';
       process.env.JWT_REFRESH_SECRET = 'same-secret-over-32-characters-long-123456';
       process.env.INTEGRATION_ENCRYPTION_KEY =

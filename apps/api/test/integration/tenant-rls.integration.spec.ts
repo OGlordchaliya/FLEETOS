@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+import { UnauthorizedException } from '@nestjs/common';
 import {
   AlertPriority,
   AlertStatus,
@@ -15,18 +17,27 @@ import {
   RoleCode,
   TelemetryDataSource,
   TripStatus,
+  VehicleStatus,
 } from '@prisma/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AlertsService } from '../../src/alerts/alerts.service';
+import { AuditService } from '../../src/audit/audit.service';
+import { EncryptionService } from '../../src/common/crypto/encryption.service';
+import { EntitlementService } from '../../src/entitlements/entitlement.service';
+import { GeofencesService } from '../../src/geofences/geofences.service';
+import { GpsService } from '../../src/gps/gps.service';
+import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
+import { TelemetryGateway } from '../../src/gps/telemetry.gateway';
 import { PrismaService } from '../../src/prisma/prisma.service';
 
 const RUN_DB_INTEGRATION = process.env.RUN_DB_INTEGRATION_TESTS === 'true';
 const describeDb = RUN_DB_INTEGRATION ? describe : describe.skip;
 
-function buildSingleConnAppUrl(): string {
-  const base = process.env.APP_DATABASE_URL?.trim();
+function buildSingleConnUrl(envName: 'APP_DATABASE_URL' | 'AUTH_DATABASE_URL'): string {
+  const base = process.env[envName]?.trim();
   if (!base) {
     throw new Error(
-      'APP_DATABASE_URL must be explicitly set when RUN_DB_INTEGRATION_TESTS=true (provision via infra/scripts/provision-db-roles).',
+      `${envName} must be explicitly set when RUN_DB_INTEGRATION_TESTS=true (provision via infra/scripts/provision-db-roles).`,
     );
   }
   return base.includes('connection_limit=')
@@ -67,9 +78,11 @@ const PRE_TENANT_IDENTITY_TABLES = [
 
 const ALL_TENANT_TABLES = [...CORE_FLEET_TABLES, ...PRE_TENANT_IDENTITY_TABLES] as const;
 
-describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleetos_app NOBYPASSRLS)', () => {
+describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Suite', () => {
   let adminPrisma: PrismaClient;
   let appPrisma: PrismaService;
+  let authPrisma: PrismaService;
+  let dualPrisma: PrismaService;
   let ownerRoleId: string;
   let webhookProviderId: string;
 
@@ -141,7 +154,12 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
   }
 
   beforeAll(async () => {
-    adminPrisma = new PrismaClient();
+    const adminUrl =
+      process.env.FLEETOS_ADMIN_DATABASE_URL?.trim() ?? process.env.DATABASE_URL?.trim();
+    if (!adminUrl) {
+      throw new Error('FLEETOS_ADMIN_DATABASE_URL or admin DATABASE_URL must be set for fixture seeding.');
+    }
+    adminPrisma = new PrismaClient({ datasources: { db: { url: adminUrl } } });
     await adminPrisma.$connect();
     await cleanupTestTenants();
 
@@ -657,13 +675,23 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
       ],
     });
 
-    appPrisma = new PrismaService({
-      datasources: { db: { url: buildSingleConnAppUrl() } },
-    });
-    await appPrisma.$connect();
+    const appUrl = buildSingleConnUrl('APP_DATABASE_URL');
+    const authUrl = buildSingleConnUrl('AUTH_DATABASE_URL');
+
+    appPrisma = new PrismaService({ datasources: { db: { url: appUrl } } });
+    authPrisma = new PrismaService({ datasources: { db: { url: authUrl } } });
+    dualPrisma = new PrismaService({ datasources: { db: { url: appUrl } } }, authUrl);
+
+    await Promise.all([appPrisma.$connect(), authPrisma.$connect(), dualPrisma.$connect()]);
   });
 
   afterAll(async () => {
+    if (dualPrisma) {
+      await dualPrisma.$disconnect();
+    }
+    if (authPrisma) {
+      await authPrisma.$disconnect();
+    }
     if (appPrisma) {
       await appPrisma.$disconnect();
     }
@@ -703,12 +731,12 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
     ];
   }
 
-  it('verifies fleetos_app & fleetos_auth_definer least-privilege roles and FORCE RLS on all 25 tables', async () => {
+  it('verifies fleetos_app, fleetos_auth & fleetos_auth_definer least-privilege separation and FORCE RLS on all 25 tables', async () => {
     const roles = await adminPrisma.$queryRaw<
       Array<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean }>
-    >`SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('fleetos_app', 'fleetos_auth_definer') ORDER BY rolname`;
+    >`SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('fleetos_app', 'fleetos_auth', 'fleetos_auth_definer') ORDER BY rolname`;
 
-    expect(roles).toHaveLength(2);
+    expect(roles).toHaveLength(3);
     for (const r of roles) {
       expect(r.rolsuper).toBe(false);
       expect(r.rolbypassrls).toBe(false);
@@ -729,16 +757,22 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
       expect(entry?.relforcerowsecurity, `FORCE RLS missing on ${tbl}`).toBe(true);
     }
 
-    // Confirm fleetos_auth_definer has ZERO SELECT/INSERT/UPDATE/DELETE privileges on core fleet/telemetry tables.
+    // Confirm BOTH fleetos_auth_definer and fleetos_auth have ZERO privileges on all 20 core fleet/telemetry tables.
     for (const tbl of CORE_FLEET_TABLES) {
-      const priv = await adminPrisma.$queryRaw<Array<{ can_read: boolean; can_write: boolean }>>`
-        SELECT
-          has_table_privilege('fleetos_auth_definer', ${'public.' + tbl}, 'SELECT') AS can_read,
-          has_table_privilege('fleetos_auth_definer', ${'public.' + tbl}, 'INSERT, UPDATE, DELETE') AS can_write
-      `;
-      expect(priv[0]?.can_read, `fleetos_auth_definer unexpectedly reads ${tbl}`).toBe(false);
-      expect(priv[0]?.can_write, `fleetos_auth_definer unexpectedly writes ${tbl}`).toBe(false);
+      for (const roleName of ['fleetos_auth_definer', 'fleetos_auth'] as const) {
+        const priv = await adminPrisma.$queryRaw<Array<{ can_read: boolean; can_write: boolean }>>`
+          SELECT
+            has_table_privilege(${roleName}, ${'public.' + tbl}, 'SELECT') AS can_read,
+            has_table_privilege(${roleName}, ${'public.' + tbl}, 'INSERT, UPDATE, DELETE') AS can_write
+        `;
+        expect(priv[0]?.can_read, `${roleName} unexpectedly reads ${tbl}`).toBe(false);
+        expect(priv[0]?.can_write, `${roleName} unexpectedly writes ${tbl}`).toBe(false);
+      }
     }
+
+    // Confirm fleetos_app cannot query auth_tokens and fleetos_auth cannot query vehicles directly.
+    await expect(appPrisma.authToken.findMany()).rejects.toThrow(/permission denied/i);
+    await expect(authPrisma.vehicle.findMany()).rejects.toThrow(/permission denied/i);
   });
 
   it('fails closed on missing or invalid/malformed tenant context across all 25 tables', async () => {
@@ -1157,7 +1191,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
     }
   });
 
-  it('rejects GUC spoofing, SET ROLE impersonation, and unauthorized SECURITY DEFINER operations', async () => {
+  it('rejects GUC spoofing, SET ROLE impersonation, unauthorized SECURITY DEFINER calls, and fleetos_app execution', async () => {
     // 1. Custom GUC spoofing must yield 0 rows everywhere
     await appPrisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.system_auth_context', 'fleetos_auth_lookup', true)`;
@@ -1167,22 +1201,49 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
       }
     });
 
-    // 2. Role impersonation blocked
+    // 2. Role impersonation blocked on both runtime roles
     await expect(appPrisma.$executeRaw`SET ROLE fleetos_auth_definer`).rejects.toThrow(
       /permission denied/i,
     );
+    await expect(authPrisma.$executeRaw`SET ROLE fleetos_auth_definer`).rejects.toThrow(
+      /permission denied/i,
+    );
 
-    // 3. Wrong userId cannot inspect or revoke Tenant A's valid session
-    expect(await appPrisma.verifyAccessSessionById(ids.sessA, userBId)).toBeNull();
-    expect(await appPrisma.revokeUserSession(ids.sessA, userBId)).toBe(0);
+    // 3. Tenant runtime role fleetos_app CANNOT execute any pre-tenant SECURITY DEFINER auth/webhook function
+    await expect(appPrisma.verifyAccessSessionById(ids.sessA, userAId)).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(appPrisma.listUserActiveMemberships(userAId)).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(appPrisma.revokeAllUserSessions(userAId)).rejects.toThrow(/permission denied/i);
+    await expect(appPrisma.resolveActiveWebhookIntegration(ids.cfgA)).rejects.toThrow(
+      /permission denied/i,
+    );
 
-    // 4. Switching into Org B without membership returns false & leaves session untouched
-    expect(await appPrisma.switchUserSessionOrganization(ids.sessA, userAId, orgBId)).toBe(false);
-    const verified = await appPrisma.verifyAccessSessionById(ids.sessA, userAId);
+    // 4. On restricted auth role fleetos_auth: wrong userId, non-member switches & malformed hashes fail safely
+    expect(await authPrisma.verifyAccessSessionById(ids.sessA, userBId)).toBeNull();
+    expect(await authPrisma.revokeUserSession(ids.sessA, userBId)).toBe(0);
+    expect(await authPrisma.findSessionByRefreshHash('not-a-sha256-hex-digest')).toBeNull();
+    expect(await authPrisma.findInvitationByTokenHash('short')).toBeNull();
+    expect(await authPrisma.switchUserSessionOrganization(ids.sessA, userAId, orgBId)).toBe(false);
+
+    const verified = await authPrisma.verifyAccessSessionById(ids.sessA, userAId);
     expect(verified?.activeOrganizationId).toBe(orgAId);
 
-    // 5. System audit log insert works strictly with null org and remains invisible to tenant queries
-    await appPrisma.insertSystemAuditLog({
+    // 5. System audit log insert works strictly with null org on fleetos_auth and stays invisible to tenant queries
+    await expect(
+      authPrisma.insertSystemAuditLog({
+        actorUserId: userAId,
+        action: '   ',
+        resourceType: 'User',
+        resourceId: userAId,
+        ipAddress: '127.0.0.1',
+        userAgent: 'vitest-rls',
+      }),
+    ).rejects.toThrow(/non-empty/i);
+
+    await authPrisma.insertSystemAuditLog({
       actorUserId: userAId,
       action: 'TEST_NULL_ORG_AUDIT',
       resourceType: 'User',
@@ -1193,9 +1254,179 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS & SECURITY DEFINER Suite (fleeto
     const orgAAudits = await appPrisma.runInTenantTransaction(orgAId, (tx) => tx.auditLog.findMany());
     expect(orgAAudits.map((a) => a.action)).toEqual(['TEST_A']);
 
-    // Clean system audit test entry
     await adminPrisma.auditLog.deleteMany({
       where: { action: 'TEST_NULL_ORG_AUDIT', actorUserId: userAId },
     });
+  });
+
+  it('enforces real PostgreSQL webhook_receipts atomic commit/rollback, replay rejection, and vehicle association checks under dual roles', async () => {
+    const encryptionService = new EncryptionService(
+      Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex'),
+    );
+    const webhookSecret = 'pg-live-webhook-secret-key-2026!';
+    const liveCfgId = '41000000-0000-4000-8000-000000000001';
+    const liveDevId = '42000000-0000-4000-8000-000000000001';
+    const archVehId = '43000000-0000-4000-8000-000000000001';
+    const archDevId = '44000000-0000-4000-8000-000000000001';
+
+    await adminPrisma.vehicle.create({
+      data: {
+        id: archVehId,
+        organizationId: orgAId,
+        registrationNumber: 'RLS-ARCH-001',
+        name: 'Archived Truck',
+        vehicleType: 'TRUCK',
+        manufacturer: 'Volvo',
+        model: 'FH',
+        year: 2024,
+        status: VehicleStatus.ARCHIVED,
+        archivedAt: new Date('2026-12-01T00:00:00Z'),
+      },
+    });
+
+    await adminPrisma.integrationConfig.create({
+      data: {
+        id: liveCfgId,
+        organizationId: orgAId,
+        providerId: webhookProviderId,
+        name: 'Live PG Webhook',
+        credentialsEncrypted: encryptionService.encryptSecret(
+          JSON.stringify({ webhookSecret }),
+          `${orgAId}:GENERIC_WEBHOOK`,
+        ),
+      },
+    });
+
+    await adminPrisma.gpsDevice.createMany({
+      data: [
+        {
+          id: liveDevId,
+          organizationId: orgAId,
+          integrationConfigId: liveCfgId,
+          vehicleId: ids.vehA,
+          deviceIdentifier: 'PG-LIVE-DEV-1',
+        },
+        {
+          id: archDevId,
+          organizationId: orgAId,
+          integrationConfigId: liveCfgId,
+          vehicleId: archVehId,
+          deviceIdentifier: 'PG-ARCH-DEV-1',
+        },
+      ],
+    });
+
+    const auditService = new AuditService(dualPrisma);
+    const telemetryProcessor = new TelemetryProcessorService(
+      dualPrisma,
+      { evaluateTelemetryPoint: vi.fn().mockResolvedValue([]) } as unknown as GeofencesService,
+      { createOrDeduplicate: vi.fn() } as unknown as AlertsService,
+      { broadcastTelemetry: vi.fn() } as unknown as TelemetryGateway,
+    );
+    const gpsService = new GpsService(
+      dualPrisma,
+      encryptionService,
+      {} as EntitlementService,
+      auditService,
+      telemetryProcessor,
+    );
+
+    const sign = (ts: string, body: Buffer) =>
+      `sha256=${createHmac('sha256', webhookSecret).update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), body])).digest('hex')}`;
+
+    const now = new Date();
+    const ts = String(Math.floor(now.getTime() / 1000));
+    const recordedIso = new Date(now.getTime() - 10_000).toISOString();
+
+    // 1. Mid-transaction telemetry failure MUST roll back webhook_receipts so legitimate retry succeeds!
+    const failingProcessor = {
+      processReadingsInTransaction: vi.fn().mockRejectedValueOnce(new Error('Simulated DB transient failure')),
+      emitPostCommitEffects: vi.fn(),
+    } as unknown as TelemetryProcessorService;
+    const failingGpsService = new GpsService(
+      dualPrisma,
+      encryptionService,
+      {} as EntitlementService,
+      auditService,
+      failingProcessor,
+    );
+    const retryBody = Buffer.from(
+      JSON.stringify({
+        deviceId: 'PG-LIVE-DEV-1',
+        lat: 19.1234,
+        lng: 72.9123,
+        speedKmh: 58,
+        recordedAt: recordedIso,
+      }),
+      'utf8',
+    );
+    const retryHeaders = {
+      fleetosTimestamp: ts,
+      fleetosSignature: sign(ts, retryBody),
+      fleetosNonce: 'pg-retry-nonce-0001',
+    };
+
+    await expect(
+      failingGpsService.ingestWebhook({
+        integrationConfigId: liveCfgId,
+        rawBody: retryBody,
+        headers: retryHeaders,
+        now,
+      }),
+    ).rejects.toThrow(/Simulated DB transient failure/);
+
+    // Verify zero receipt was persisted after transaction rollback
+    const rolledBackReceipts = await adminPrisma.webhookReceipt.findMany({
+      where: { integrationConfigId: liveCfgId },
+    });
+    expect(rolledBackReceipts).toHaveLength(0);
+
+    // 2. Retrying exact same signed delivery now succeeds atomically
+    const successOutcome = await gpsService.ingestWebhook({
+      integrationConfigId: liveCfgId,
+      rawBody: retryBody,
+      headers: retryHeaders,
+      now,
+    });
+    expect(successOutcome.accepted).toBe(1);
+
+    const persistedReceipts = await adminPrisma.webhookReceipt.findMany({
+      where: { integrationConfigId: liveCfgId },
+    });
+    expect(persistedReceipts).toHaveLength(1);
+
+    // 3. Replaying identical signed delivery hits PostgreSQL P2002 unique constraint
+    await expect(
+      gpsService.ingestWebhook({
+        integrationConfigId: liveCfgId,
+        rawBody: retryBody,
+        headers: retryHeaders,
+        now,
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // 4. Archived vehicle device delivery cannot create telemetry events or update locations
+    const archivedBody = Buffer.from(
+      JSON.stringify({
+        deviceId: 'PG-ARCH-DEV-1',
+        lat: 19.1234,
+        lng: 72.9123,
+        recordedAt: new Date(now.getTime() - 5_000).toISOString(),
+      }),
+      'utf8',
+    );
+    const archivedOutcome = await gpsService.ingestWebhook({
+      integrationConfigId: liveCfgId,
+      rawBody: archivedBody,
+      headers: {
+        fleetosTimestamp: ts,
+        fleetosSignature: sign(ts, archivedBody),
+        fleetosNonce: 'pg-archived-nonce-0002',
+      },
+      now,
+    });
+    expect(archivedOutcome.accepted).toBe(0);
+    expect(archivedOutcome.rejected).toBe(1);
+    expect(await adminPrisma.vehicleLocation.findUnique({ where: { vehicleId: archVehId } })).toBeNull();
   });
 });

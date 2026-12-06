@@ -1,4 +1,5 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { VehicleStatus } from '@prisma/client';
 import { AuthContext, PermissionCode, Role, TelemetryDataSource } from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 import { AlertsService } from '../../src/alerts/alerts.service';
@@ -18,7 +19,7 @@ describe('TelemetryProcessor & GPS Security', () => {
     Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex'),
   );
 
-  it('deduplicates duplicate timestamps and prevents out-of-order overwrites on VehicleLocation', async () => {
+  it('deduplicates duplicate timestamps, rejects archived vehicles, and prevents out-of-order overwrites on VehicleLocation', async () => {
     const upsertLocation = vi.fn().mockResolvedValue({});
     const createEvent = vi.fn().mockResolvedValue({});
     const broadcastMock = vi.fn();
@@ -30,6 +31,12 @@ describe('TelemetryProcessor & GPS Security', () => {
           vehicleId: 'veh-1',
           deviceIdentifier: 'HW-1',
           isSimulated: false,
+          vehicle: {
+            id: 'veh-1',
+            organizationId: orgId,
+            archivedAt: null,
+            status: VehicleStatus.ACTIVE,
+          },
         }),
       },
       telemetryEvent: {
@@ -64,7 +71,50 @@ describe('TelemetryProcessor & GPS Security', () => {
     expect(dupOutcome.accepted).toBe(0);
     expect(broadcastMock).not.toHaveBeenCalled();
 
-    // Now test out-of-order reading (older than existing VehicleLocation.recordedAt)
+    // Archived vehicle bound to device MUST be rejected and never insert telemetry
+    const txArchived = {
+      gpsDevice: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'dev-1',
+          vehicleId: 'veh-arch',
+          deviceIdentifier: 'HW-1',
+          isSimulated: false,
+          vehicle: {
+            id: 'veh-arch',
+            organizationId: orgId,
+            archivedAt: new Date('2026-12-01T00:00:00Z'),
+            status: VehicleStatus.ARCHIVED,
+          },
+        }),
+      },
+      telemetryEvent: { create: vi.fn() },
+    };
+    const prismaArch = {
+      runInTenantTransaction: vi.fn((_o: string, fn: (t: typeof txArchived) => Promise<unknown>) =>
+        fn(txArchived),
+      ),
+    } as unknown as PrismaService;
+    const processorArch = new TelemetryProcessorService(
+      prismaArch,
+      { evaluateTelemetryPoint: vi.fn() } as unknown as GeofencesService,
+      { createOrDeduplicate: vi.fn() } as unknown as AlertsService,
+      { broadcastTelemetry: broadcastMock } as unknown as TelemetryGateway,
+    );
+    const archOutcome = await processorArch.processReadings(orgId, cfgId, [
+      {
+        deviceIdentifier: 'HW-1',
+        latitude: 19.076,
+        longitude: 72.8777,
+        recordedAt: '2026-12-05T09:05:00Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      },
+    ]);
+    expect(archOutcome.rejected).toBe(1);
+    expect(archOutcome.accepted).toBe(0);
+    expect(txArchived.telemetryEvent.create).not.toHaveBeenCalled();
+
+    // Out-of-order reading (older than existing VehicleLocation.recordedAt)
     const txOutOfOrder = {
       gpsDevice: {
         findFirst: vi.fn().mockResolvedValue({
@@ -72,6 +122,12 @@ describe('TelemetryProcessor & GPS Security', () => {
           vehicleId: 'veh-1',
           deviceIdentifier: 'HW-1',
           isSimulated: false,
+          vehicle: {
+            id: 'veh-1',
+            organizationId: orgId,
+            archivedAt: null,
+            status: VehicleStatus.ACTIVE,
+          },
         }),
         update: vi.fn().mockResolvedValue({}),
       },
@@ -114,7 +170,7 @@ describe('TelemetryProcessor & GPS Security', () => {
 
     expect(oooOutcome.accepted).toBe(1);
     expect(createEvent).toHaveBeenCalledTimes(1);
-    expect(upsertLocation).not.toHaveBeenCalled(); // did not overwrite newer position!
+    expect(upsertLocation).not.toHaveBeenCalled();
   });
 
   it('rejects GPS webhooks with invalid HMAC-SHA256 signatures', async () => {
