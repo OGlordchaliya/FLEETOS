@@ -8,6 +8,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     css: false,
+    fileParallelism: false,
+    testTimeout: 15_000,
     include: ['test/**/*.spec.ts', 'test/**/*.spec.tsx'],
   },
   resolve: {

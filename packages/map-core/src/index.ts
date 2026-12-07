@@ -10,6 +10,13 @@ export interface LatLng {
   lng: number;
 }
 
+export interface ViewportBounds {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
 export interface MapProviderCapabilities {
   provider: MapProviderType;
   supportsVectorTiles: boolean;

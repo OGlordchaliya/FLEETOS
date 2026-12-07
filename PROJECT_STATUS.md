@@ -1,7 +1,7 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-07  
-**Current Phase:** Phase C Verified Complete (`47760108660`) — Awaiting User Approval Before Phase D
+**Current Phase:** Phase C (`C-01` – `C-15`) Remediation Verified Locally — Push CI Pending; Phase D Not Started
 
 ---
 
@@ -19,11 +19,11 @@
 
 ---
 
-## 2. Phase C Acceptance Criteria Status (`C-01` – `C-13`) — **VERIFIED (`47760108660`)**
+## 2. Phase C Acceptance Criteria Status (`C-01` – `C-15`) — **Baseline PostGIS Verified (`47760108660`/`47761210055`); `C-14`/`C-15` & Worker Fix Verified Locally**
 
-- **MapLibre GL JS, Clustering, Popups & Playback UI (`C-01..C-03`, `C-08`, `C-10`):** **VERIFIED** (`@fleetos/map-core` `3/3`, `@fleetos/web` `4/4`, `next build` `22/22` routes, CI `47760108660` Steps 11–12).
-- **WebSocket Gateway Auth & Out-of-Order Sync (`C-09`):** **VERIFIED** (`telemetry-gateway.spec.ts`, `telemetry-state.spec.ts`, CI `47760108660` Step 12).
-- **PostGIS Migration `0007`, 5 `GiST` Indexes, Spatial Queries & PostGIS Geofencing (`C-04..C-07`, `C-11`, `C-12`, `C-13`):** **VERIFIED IN CI POSTGIS (`47760108660`, commit `92b41a6` Steps 8 & 13 `success`)** against live `postgis/postgis:16-3.4` (`10` live DB specs across `tenant-rls` and `postgis-spatial` on restricted `fleetos_app` & `fleetos_auth`). Local Windows host still lacks PostgreSQL/Docker.
+- **MapLibre GL JS, Worker Fix, Clustering, Popups & Playback UI (`C-01..C-03`, `C-08`, `C-10`):** **VERIFIED** (`@fleetos/map-core` `3/3`, `@fleetos/web` `4/4` files / `8/8` tests, `next build` `22/22` routes with `sync:maplibre-worker`, real headless Edge WebGL smoke `61/61` OSM tiles OK & worker HTTP `200`, baseline CI `47760108660` Steps 11–12).
+- **WebSocket Gateway Auth, Viewport Lifecycle & Membership Reconciliation (`C-09`, `C-14`, `C-15`):** **VERIFIED LOCALLY** (`telemetry-gateway.spec.ts`, `telemetry-state.spec.ts` `3/3`, `LiveTrackingViewportLifecycle.spec.tsx` `2/2`, push CI pending).
+- **PostGIS Migration `0007`, 5 `GiST` Indexes, Spatial Queries & PostGIS Geofencing (`C-04..C-07`, `C-11`, `C-12`, `C-13`):** **VERIFIED IN BASELINE CI POSTGIS (`47760108660` / `47761210055`)** against live `postgis/postgis:16-3.4` (`10` live DB specs across `tenant-rls` and `postgis-spatial` on restricted `fleetos_app` & `fleetos_auth`); post-remediation push re-triggers CI workflow cleanly. Local Windows host lacks PostgreSQL/Docker.
 
 ---
 

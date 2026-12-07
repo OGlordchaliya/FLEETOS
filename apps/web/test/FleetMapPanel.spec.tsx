@@ -142,6 +142,7 @@ vi.mock('maplibre-gl', () => ({
   Map: mockState.MockMap,
   NavigationControl: class MockNavControl {},
   ScaleControl: class MockScaleControl {},
+  setWorkerUrl: vi.fn(),
   Popup: class TrackedPopup extends mockState.MockPopup {
     constructor() {
       super();

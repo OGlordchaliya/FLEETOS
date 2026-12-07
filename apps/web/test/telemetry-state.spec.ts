@@ -5,16 +5,29 @@ import {
   type LiveVehicleTrackingView,
   type NormalizedTelemetry,
 } from '@fleetos/shared-types';
-import { applyRealtimeTelemetryUpdate } from '../src/lib/telemetry-state';
+import type { ViewportBounds } from '@fleetos/map-core';
+import {
+  applyRealtimeTelemetryUpdate,
+  isCoordinateWithinViewport,
+  mergeSnapshotWithCachedRealtime,
+  reconcileRealtimeTelemetryUpdate,
+} from '../src/lib/telemetry-state';
 
-describe('Real-Time WebSocket Client Telemetry State Sync', () => {
+describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (C-15)', () => {
+  const bounds: ViewportBounds = {
+    west: 72.8,
+    south: 19.0,
+    east: 72.95,
+    north: 19.15,
+  };
+
   const baseSnapshot: LiveVehicleTrackingView[] = [
     {
       vehicleId: 'veh-1',
       registrationNumber: 'MH12-0001',
       vehicleName: 'Prime Mover',
       vehicleType: 'TRUCK',
-      assignedDriverName: null,
+      assignedDriverName: 'Ravi Kumar',
       activeTrip: null,
       lastUpdatedAt: '2026-12-07T10:00:00.000Z',
       connectionStatus: DeviceConnectionStatus.ONLINE,
@@ -39,7 +52,7 @@ describe('Real-Time WebSocket Client Telemetry State Sync', () => {
     },
   ];
 
-  it('ignores out-of-order stale telemetry frames and applies newer updates cleanly', () => {
+  it('ignores out-of-order stale telemetry frames and applies newer updates cleanly in normal mode', () => {
     const staleUpdate: NormalizedTelemetry = {
       ...baseSnapshot[0]!.telemetry!,
       latitude: 18.5,
@@ -64,5 +77,105 @@ describe('Real-Time WebSocket Client Telemetry State Sync', () => {
     expect(afterNewer[0]!.telemetry?.latitude).toBe(19.12);
     expect(afterNewer[0]!.telemetry?.speedKmh).toBe(62);
     expect(afterNewer[0]!.lastUpdatedAt).toBe('2026-12-07T10:02:00.000Z');
+  });
+
+  it('reconciles viewport boundaries: incremental update inside, remove on exit, fetch flag on unknown entry without fabrication, and stale suppression post-exit', () => {
+    const latestTimestamps = new Map<string, number>();
+
+    expect(isCoordinateWithinViewport(19.076, 72.8777, bounds)).toBe(true);
+    expect(isCoordinateWithinViewport(18.5, 73.8, bounds)).toBe(false);
+
+    // 1. Existing vehicle moves inside viewport -> incremental update, zero API refresh
+    const insideMove = reconcileRealtimeTelemetryUpdate(
+      baseSnapshot,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        latitude: 19.08,
+        longitude: 72.88,
+        recordedAt: '2026-12-07T10:01:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, latestTimestamps },
+    );
+    expect(insideMove.action).toBe('updated_in_viewport');
+    expect(insideMove.needsRefresh).toBe(false);
+    expect(insideMove.vehicles).toHaveLength(1);
+    expect(insideMove.vehicles[0]!.telemetry?.latitude).toBe(19.08);
+
+    // 2. Existing vehicle crosses outside viewport -> immediately removed from list
+    const leftViewport = reconcileRealtimeTelemetryUpdate(
+      insideMove.vehicles,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        latitude: 18.52,
+        longitude: 73.85,
+        recordedAt: '2026-12-07T10:03:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, latestTimestamps },
+    );
+    expect(leftViewport.action).toBe('removed_left_viewport');
+    expect(leftViewport.needsRefresh).toBe(false);
+    expect(leftViewport.vehicles).toHaveLength(0);
+
+    // 3. Delayed out-of-order frame from 10:02 (inside bounds) after vehicle exited at 10:03 MUST be suppressed cleanly!
+    const delayedReentry = reconcileRealtimeTelemetryUpdate(
+      leftViewport.vehicles,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        latitude: 19.076,
+        longitude: 72.8777,
+        recordedAt: '2026-12-07T10:02:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, latestTimestamps },
+    );
+    expect(delayedReentry.action).toBe('ignored_stale');
+    expect(delayedReentry.needsRefresh).toBe(false);
+    expect(delayedReentry.vehicles).toHaveLength(0);
+
+    // 4. Unknown vehicle enters viewport -> does NOT fabricate dummy vehicle, signals metadata fetch needed
+    const enteredViewport = reconcileRealtimeTelemetryUpdate(
+      leftViewport.vehicles,
+      {
+        vehicleId: 'veh-2',
+        deviceId: 'dev-2',
+        deviceIdentifier: 'HW-2',
+        latitude: 19.09,
+        longitude: 72.89,
+        speedKmh: 50,
+        heading: 0,
+        ignitionOn: true,
+        odometerKm: null,
+        accuracyMeters: null,
+        recordedAt: '2026-12-07T10:04:00.000Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+        connectionStatus: DeviceConnectionStatus.ONLINE,
+      },
+      { viewportMode: true, viewportBounds: bounds, latestTimestamps },
+    );
+    expect(enteredViewport.action).toBe('entered_viewport_needs_fetch');
+    expect(enteredViewport.needsRefresh).toBe(true);
+    expect(enteredViewport.vehicles).toHaveLength(0);
+  });
+
+  it('merges backend HTTP snapshots with newer in-flight WebSocket coordinates without resurrecting exited vehicles', () => {
+    const latestTimestamps = new Map<string, number>();
+    const cachedWs = new Map<string, NormalizedTelemetry>([
+      [
+        'veh-1',
+        {
+          ...baseSnapshot[0]!.telemetry!,
+          latitude: 18.52,
+          longitude: 73.85,
+          recordedAt: '2026-12-07T10:05:00.000Z', // Exited viewport while HTTP request was in-flight
+        },
+      ],
+    ]);
+
+    const merged = mergeSnapshotWithCachedRealtime(baseSnapshot, cachedWs, {
+      viewportMode: true,
+      viewportBounds: bounds,
+      latestTimestamps,
+    });
+    expect(merged).toHaveLength(0);
   });
 });

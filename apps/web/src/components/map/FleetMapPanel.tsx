@@ -6,6 +6,7 @@ import {
   NavigationControl,
   Popup,
   ScaleControl,
+  setWorkerUrl,
   type ExpressionSpecification,
   type GeoJSONSource,
   type MapLayerMouseEvent,
@@ -18,6 +19,7 @@ import {
   resolveMapStyleConfig,
   telemetryHistoryToRouteGeoJson,
   vehiclesToGeoJsonFeatureCollection,
+  type ViewportBounds,
 } from '@fleetos/map-core';
 import {
   DeviceConnectionStatus,
@@ -28,12 +30,7 @@ import {
 import { AlertTriangle, LocateFixed, Radio, RefreshCw } from 'lucide-react';
 import { StatusBadge } from '../ui/DesignSystem';
 
-export interface ViewportBounds {
-  west: number;
-  south: number;
-  east: number;
-  north: number;
-}
+export type { ViewportBounds };
 
 export interface FleetMapPanelProps {
   vehicles: LiveVehicleTrackingView[];
@@ -48,6 +45,17 @@ export interface FleetMapPanelProps {
 
 const DEFAULT_CENTER: [number, number] = [72.8777, 19.076];
 const DEFAULT_ZOOM = 10;
+const MAPLIBRE_WORKER_PATH = '/maplibre/maplibre-gl-worker.mjs';
+
+function configureMapLibreWorker(): void {
+  if (typeof window === 'undefined') return;
+  const origin = window.location?.origin;
+  const workerUrl =
+    origin && origin !== 'null' ? `${origin}${MAPLIBRE_WORKER_PATH}` : MAPLIBRE_WORKER_PATH;
+  if (typeof setWorkerUrl === 'function') {
+    setWorkerUrl(workerUrl);
+  }
+}
 
 const SOURCE_VEHICLES = 'fleetos-vehicles';
 const SOURCE_GEOFENCES = 'fleetos-geofences';
@@ -148,6 +156,30 @@ function buildHaloFilter(selectedId: string | null | undefined): ExpressionSpeci
   return ['==', ['get', 'vehicleId'], selectedId ?? '__none__'] as ExpressionSpecification;
 }
 
+function syncSelectedVehicleOverlay(
+  map: MapLibreMap,
+  vehiclesList: LiveVehicleTrackingView[],
+  selectedId: string | null | undefined,
+  popupRef: React.MutableRefObject<Popup | null>,
+): void {
+  if (map.getLayer(LAYER_VEHICLE_HALO)) {
+    map.setFilter(LAYER_VEHICLE_HALO, buildHaloFilter(selectedId));
+  }
+
+  popupRef.current?.remove();
+  popupRef.current = null;
+
+  if (!selectedId) return;
+  const selected = vehiclesList.find((v) => v.vehicleId === selectedId);
+  if (!selected || !selected.telemetry) return;
+
+  const popup = new Popup({ offset: 14, closeButton: true })
+    .setLngLat([selected.telemetry.longitude, selected.telemetry.latitude])
+    .setDOMContent(buildVehiclePopupNode(selected))
+    .addTo(map);
+  popupRef.current = popup;
+}
+
 export function FleetMapPanel({
   vehicles,
   geofences = [],
@@ -236,6 +268,7 @@ export function FleetMapPanel({
 
     let createdMap: MapLibreMap;
     try {
+      configureMapLibreWorker();
       createdMap = new MapLibreMap({
         container,
         style: mapConfig.style as string | StyleSpecification,
@@ -479,6 +512,7 @@ export function FleetMapPanel({
       map.on('mouseleave', LAYER_VEHICLES, resetCursor);
 
       mapReadyRef.current = true;
+      syncSelectedVehicleOverlay(map, locatedRef.current, selectedIdRef.current, popupRef);
 
       if (!initialFitDoneRef.current && locatedRef.current.length > 0) {
         const bounds = computeBoundsForPositions(
@@ -596,23 +630,7 @@ export function FleetMapPanel({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
-
-    if (map.getLayer(LAYER_VEHICLE_HALO)) {
-      map.setFilter(LAYER_VEHICLE_HALO, buildHaloFilter(selectedVehicleId));
-    }
-
-    popupRef.current?.remove();
-    popupRef.current = null;
-
-    if (!selectedVehicleId) return;
-    const selected = vehicles.find((v) => v.vehicleId === selectedVehicleId);
-    if (!selected || !selected.telemetry) return;
-
-    const popup = new Popup({ offset: 14, closeButton: true })
-      .setLngLat([selected.telemetry.longitude, selected.telemetry.latitude])
-      .setDOMContent(buildVehiclePopupNode(selected))
-      .addTo(map);
-    popupRef.current = popup;
+    syncSelectedVehicleOverlay(map, vehicles, selectedVehicleId, popupRef);
   }, [selectedVehicleId, vehicles]);
 
   const handleFitFleet = () => {

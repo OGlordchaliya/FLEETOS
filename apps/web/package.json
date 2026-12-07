@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "sync:maplibre-worker": "node scripts/sync-maplibre-worker.mjs",
+    "predev": "npm run sync:maplibre-worker",
+    "prebuild": "npm run sync:maplibre-worker",
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start --port 3000",
