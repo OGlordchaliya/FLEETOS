@@ -21,22 +21,22 @@
 | 1 | Map initialization | `apps/web/test/FleetMapPanel.spec.tsx` *(Local PASS)* | N/A |
 | 2 | Map rendering & error recovery | `apps/web/test/FleetMapPanel.spec.tsx` *(Local PASS)* | N/A |
 | 3 | Map provider configuration | `packages/map-core/test/map-core.spec.ts` *(Local PASS)* | N/A |
-| 4 | Vehicle marker rendering | `apps/web/test/FleetMapPanel.spec.tsx`, `map-core.spec.ts` *(Local PASS)* | Enriched metadata verified in `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
+| 4 | Vehicle marker rendering | `apps/web/test/FleetMapPanel.spec.tsx`, `map-core.spec.ts` *(Local PASS)* | Enriched metadata verified in `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
 | 5 | Vehicle selection & XSS-safe popup | `apps/web/test/FleetMapPanel.spec.tsx` *(Local PASS)* | N/A |
 | 6 | Marker clustering & expansion zoom | `apps/web/test/FleetMapPanel.spec.tsx` *(Local PASS)* | N/A |
-| 7 | Map viewport queries | `apps/api/test/gps/spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
-| 8 | PostGIS migration & triggers | Prisma validation *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
-| 9 | GiST index existence (`pg_indexes`) | Migration SQL inspection | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
-| 10 | Spatial distance queries (`ST_DWithin`/`ST_Distance`) | `apps/api/test/gps/spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
-| 11 | Tenant isolation across spatial queries | `spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` + `tenant-rls.integration.spec.ts` *(Queued on CI push)* |
+| 7 | Map viewport queries | `apps/api/test/gps/spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
+| 8 | PostGIS migration & triggers | Prisma validation *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
+| 9 | GiST index existence (`pg_indexes`) | Migration SQL inspection | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
+| 10 | Spatial distance queries (`ST_DWithin`/`ST_Distance`) | `apps/api/test/gps/spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
+| 11 | Tenant isolation across spatial queries | `spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` + `tenant-rls.integration.spec.ts` *(CI `47760108660` PASS)* |
 | 12 | WebSocket authorization & room isolation | `apps/api/test/gps/telemetry-gateway.spec.ts` *(Local PASS)* | N/A |
 | 13 | Real-time telemetry out-of-order updates | `apps/web/test/telemetry-state.spec.ts`, `FleetMapPanel.spec.tsx` *(Local PASS)* | N/A |
-| 14 | Historical route retrieval & PostGIS length | `apps/api/test/gps/spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
+| 14 | Historical route retrieval & PostGIS length | `apps/api/test/gps/spatial-query.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
 | 15 | Historical route playback UI & controls | `apps/web/test/LiveTrackingPlayback.spec.tsx` *(Local PASS)* | N/A |
-| 16 | Geofence point-in-polygon detection | `apps/api/test/gps/geofence-geometry.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
-| 17 | Geofence entry/exit event detection & dedup | `apps/api/test/gps/geofence-geometry.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(Queued on CI push)* |
+| 16 | Geofence point-in-polygon detection | `apps/api/test/gps/geofence-geometry.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
+| 17 | Geofence entry/exit event detection & dedup | `apps/api/test/gps/geofence-geometry.spec.ts` *(Local PASS)* | `postgis-spatial.integration.spec.ts` *(CI `47760108660` PASS)* |
 
-## 3. Live PostgreSQL / PostGIS CI Status
+## 3. Live PostgreSQL / PostGIS CI Status (`47760108660`)
 
-- **Prior Phase B Verification:** Run `47751458291` (`4f9e9bc98f4de42a31b71c12a2ca4e798c7bba5d`) concluded `success` across all 25 tables, `migration 0006`, `fleetos_auth`, and atomic webhook tests.
-- **Phase C PostGIS Migration & 10-Spec Integration Run (`npm run test:rls`):** Queued for live `postgis/postgis:16-3.4` verification in GitHub Actions upon committing and pushing these changes.
+- **Phase C Live PostGIS CI Run (`47760108660`, commit `92b41a6ca583cb40bc654e9402af6f491796961d`):** Concluded **`success`** across Job `146432369782` Steps `1`–`13` & `24`–`27` (`2026-12-07T05:57:43Z`–`05:59:55Z`), including Step `8` (`migrate deploy` applying `20261207000001_postgis_spatial_infrastructure`), Step `12` (`npm test` across `api`, `web`, `map-core`), and Step `13` (`test:rls` running all 10 live DB integration specs across `tenant-rls` and `postgis-spatial`).
+- **Raw Log Access Constraint:** Unauthenticated GitHub REST `/actions/runs/{id}/logs` returns `HTTP 403 Must have admin rights to Repository.` and `artifacts_count` is `0`, so CI verification rests on step conclusions via `/actions/runs/{id}/jobs` combined with direct local Vitest stdout observations.
