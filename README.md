@@ -4,7 +4,16 @@ FleetOS is a multi-tenant, security-first fleet management platform spanning Web
 
 ## Status
 
-Currently in **Phase 1 — Project Foundation**. See [PROJECT_PLAN.md](./PROJECT_PLAN.md) and [TODO.md](./TODO.md) for current milestones.
+- **Completed & Verified Phases:** **Phase A** (Foundation & Auth/RBAC Baseline), **Phase B** (Fail-Closed 25-Table PostgreSQL RLS, Dual-Role `fleetos_app` / `fleetos_auth`, Raw-Body HMAC Webhooks — CI Run `47751458291`), and **Phase C** (MapLibre GL JS, PostGIS `SRID 4326` + `GiST` Spatial Queries & Geofencing, Live Tracking WS Lifecycle & Viewport Reconciliation, Reproducible Headless Browser Smoke `C-01`–`C-18` — CI Run `47885274664`).
+- **Next Gate:** **Phase D** (Redis/BullMQ Queue Workers & Commercial OEM GPS Hardware Adapters) remains unstarted pending explicit user approval. See [PROJECT_STATUS.md](./PROJECT_STATUS.md), [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), and [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md).
+
+## Verification Commands
+
+- `npm run typecheck` — TypeScript check across all 5 workspaces (`api`, `web`, `mobile`, `map-core`, `shared-types`)
+- `npm run lint` — ESLint across `@fleetos/api` and `@fleetos/web`
+- `npm run build` — Production builds (includes `sync:maplibre-worker` before `next build`)
+- `npm test` — Workspace Vitest suites (note PostgreSQL/PostGIS RLS integration specs execute with `RUN_DB_INTEGRATION_TESTS=true` in CI `postgis/postgis:16-3.4`)
+- `npm run smoke:maplibre` — Reproducible real headless Chromium/Edge MapLibre WebGL smoke test against production `next start` (`FLEETOS_SMOKE_LOCAL_TILES=true` for offline/CI runs)
 
 ## Repository Structure
 

@@ -1,5 +1,7 @@
 # FleetOS — Production Readiness Assessment
 
+> **Archival Snapshot Notice (2026-12-05):** Superseded for Phase B & Phase C runtime verification status by [PROJECT_STATUS.md](./PROJECT_STATUS.md), [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), and [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md) (live CI Run `47885274664` on `postgis/postgis:16-3.4`).
+
 **Assessment Date:** 2026-12-05  
 **Current Decision:** **STAGING-READY CODEBASE / PRE-PRODUCTION (NO-GO FOR LIVE CUSTOMER TRAFFIC UNTIL RUNTIME CHECKS BELOW PASS)**
 

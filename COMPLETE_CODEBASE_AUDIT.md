@@ -1,5 +1,7 @@
 # FleetOS — Complete Codebase Audit
 
+> **Archival Snapshot Notice (2026-12-06):** Phase B audit snapshot prior to Phase C implementation. Current issue-by-issue verification (`A-01`–`M-06`, including completed `C-01`–`C-18` on CI Run `47885274664`) is maintained in [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md) and [PROJECT_STATUS.md](./PROJECT_STATUS.md).
+
 **Audit Date:** 2026-12-06  
 **Verified Baseline CI Revision:** `6cf0d97` (GitHub Actions Run `47532646302`, 25-table PostgreSQL RLS PASS across Steps 1–12; `47531384409` / `a416d13` earlier baseline PASS) + local Phase B final hardening (`migration 0006`, `fleetos_auth`, ephemeral CI secrets, atomic `webhook_receipts` transaction)  
 **Host Runtime:** Windows x64, Node `v26.13.0`, `npm.cmd` `11.20.0`, `git` `2.56.0`. *(Docker Desktop, `psql`, `redis-server`, and WSL Linux distros are NOT installed on this local host; PostgreSQL 16 + PostGIS 3.4 runtime checks execute in GitHub Actions CI.)*

@@ -2,6 +2,16 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.8.0-phaseC] - 2026-12-07
+### Added / Fixed
+- Completed Phase C (`C-01`–`C-18`) MapLibre GL JS replacement, PostGIS spatial schema (`migration 20261207000001_postgis_spatial_infrastructure`), 5 `GiST` indexes, tenant-safe spatial viewport/nearby/geofence queries, and PostGIS geofencing (`PATCH /geofences/:id`, `ST_Covers` / `ST_DWithin` + `FOR UPDATE`).
+- Resolved Next.js 15 MapLibre worker bundling via `sync-maplibre-worker.mjs` + `setWorkerUrl`, stabilized Socket.IO lifecycle across viewport updates & auth expiry (`C-14`), added deterministic viewport membership reconciliation + debounced/coalesced metadata refresh + cross-tenant guards (`C-15`), removed React state updater side effects (`C-16`), added reproducible headless browser WebGL smoke (`apps/web/scripts/smoke-maplibre-browser.mjs`, `npm run smoke:maplibre`, `C-17`), and reconciled project documentation (`C-18`).
+- Verified locally (`71` Vitest + `smoke:maplibre` live OSM & `--local-tiles`) and in GitHub Actions Run `47885274664` (`4d74f36`).
+
+## [0.7.0-phaseB] - 2026-12-07
+### Fixed
+- Completed Phase B (`B-01`–`B-12`): fail-closed `FORCE RLS` across 25 tenant tables, separated `fleetos_app` vs `fleetos_auth` with SQL-validated `SECURITY DEFINER` boundary (`migration 0006`), externalized secrets/provisioning (`infra/scripts/provision-db-roles.*`), raw-body HMAC webhooks, atomic `webhook_receipts` transaction rollback, and ephemeral CI secret rotation (verified in CI Run `47751458291`).
+
 ## [0.6.0-phase7-9] - 2026-12-05
 ### Added
 - Implemented Expo mobile application (`apps/mobile`) with `expo-secure-store` token rotation, MFA login, dashboard summary, vehicles, live tracking, trips status updates, alerts, and settings.

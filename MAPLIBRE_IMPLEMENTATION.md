@@ -1,19 +1,23 @@
-# FleetOS — MapLibre GL JS & Provider Abstraction Implementation (`C-01`, `C-02`, `C-03`, `C-08`)
+# FleetOS — MapLibre GL JS & Provider Abstraction Implementation (`C-01`, `C-02`, `C-03`, `C-08`, `C-17`)
 
 **Date:** 2026-12-07  
 **Components:**  
 - `packages/map-core/src/index.ts`  
 - `apps/web/src/components/map/FleetMapPanel.tsx`  
+- `apps/web/scripts/sync-maplibre-worker.mjs`  
+- `apps/web/scripts/smoke-maplibre-browser.mjs`  
 - `apps/web/src/app/live-tracking/page.tsx`  
-- `apps/web/src/app/geofencing/page.tsx`
+- `apps/web/src/app/geofencing/page.tsx`  
 
 ---
 
 ## 1. SVG Replacement & MapLibre GL JS Integration
 The previous SVG projection in `FleetMapPanel.tsx` has been completely replaced with genuine WebGL rendering via `maplibre-gl` (`^6.21.0`):
 - **Map Initialization & Controls:** Instantiates `MapLibreMap` inside a client lifecycle hook with `NavigationControl` (`showCompass: true`), `ScaleControl` (`metric`), `attributionControl: { compact: true }`, and `ResizeObserver` invoking `map.resize()` across responsive containers.
-- **Error Handling & Cleanup:** Catches synchronous WebGL initialization exceptions into an interactive recovery panel (`Retry Map Init`), surfaces runtime tile/style `error` events cleanly, removes `Popup` overlays and `ResizeObserver` listeners, and calls `map.remove()` on unmount.
+- **Next.js Worker Bundle Sync (`sync-maplibre-worker.mjs`):** `apps/web/package.json` runs `predev` / `prebuild` -> `npm run sync:maplibre-worker`, copying `maplibre-gl/dist/maplibre-gl-worker.mjs` into `apps/web/public/maplibre/maplibre-gl-worker.mjs` (also copied inside `apps/web/Dockerfile` runner stage), and `configureMapLibreWorker()` calls `setWorkerUrl('/maplibre/maplibre-gl-worker.mjs')` before map initialization so module GeoJSON workers never 404 under Next.js `_next/static/chunks/`.
+- **Error Handling & Cleanup:** Catches synchronous WebGL initialization exceptions into an interactive recovery panel (`Retry Map Init`), surfaces runtime tile/style `error` events cleanly, syncs any pre-selected vehicle overlay (`syncSelectedVehicleOverlay`) as soon as `load` completes, removes `Popup` overlays and `ResizeObserver` listeners, and calls `map.remove()` on unmount.
 - **Zero Map Recreation on Updates:** Live telemetry, geofences, route polylines, and playback cursors update GeoJSON sources incrementally (`GeoJSONSource.setData(...)`) without destroying or recreating the underlying MapLibre canvas.
+- **Reproducible Real-Browser Smoke Test (`C-17`):** `npm run smoke:maplibre` executes `apps/web/scripts/smoke-maplibre-browser.mjs` against a compiled `next start` server using headless Chromium/Chrome/Edge WebGL (`54/54` live OSM tiles HTTP `200` locally and `FLEETOS_SMOKE_LOCAL_TILES=true` in CI Run `47885274664` Step `13`).
 
 ## 2. Vehicle Markers, Native Clustering & XSS-Safe Popups
 - **Clustered Vehicle Source (`fleetos-vehicles`):** Uses MapLibre GeoJSON clustering (`cluster: true`, `clusterMaxZoom: 13`, `clusterRadius: 48`) with step-scaled cluster circles and counts. Clicking any cluster resolves `getClusterExpansionZoom(clusterId)` and eases smoothly (`map.easeTo`).

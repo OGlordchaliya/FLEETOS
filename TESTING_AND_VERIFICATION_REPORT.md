@@ -9,8 +9,9 @@
 | TypeScript Typecheck | `npm.cmd run typecheck` | `0` | **PASS** | All 5 workspaces (`@fleetos/api`, `@fleetos/mobile`, `@fleetos/web`, `@fleetos/map-core`, `@fleetos/shared-types`). |
 | ESLint | `npm.cmd run lint` | `0` | **PASS** | `@fleetos/api` & `@fleetos/web` (`0` warnings/errors). |
 | Prisma Schema Validation | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Validated PostGIS `Unsupported("geometry(...)")` + core schema cleanly. |
-| Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (`22/22` routes with `maplibre-gl`), `map-core`, `shared-types`. |
-| Monorepo Vitest Suite (`task-1610`) | `npm.cmd test` | `0` | **PASS (`23 passed \| 2 skipped`, `65 passed \| 10 skipped`)** | `@fleetos/api`: `19 passed \| 2 skipped` (`58 passed \| 10 skipped`); `@fleetos/web`: `3 passed` (`4 passed`, `maplibre-gl` canvas mocked in jsdom); `@fleetos/map-core`: `1 passed` (`3 passed`). Live DB specs (`tenant-rls` 7 + `postgis-spatial` 3) skip locally (`RUN_DB_INTEGRATION_TESTS` unset). |
+| Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (`prebuild` -> `sync:maplibre-worker`, `22/22` routes), `map-core`, `shared-types`. |
+| Monorepo Vitest Suite | `npm.cmd test` | `0` | **PASS (`24 passed \| 2 skipped`, `71 passed \| 10 skipped`)** | `@fleetos/api`: `19 passed \| 2 skipped` (`58 passed \| 10 skipped`, `testTimeout: 15000`); `@fleetos/web`: `4 passed` (`10 passed`, including C-14/C-15/C-16 `<React.StrictMode>` & MapLibre mock lifecycle); `@fleetos/map-core`: `1 passed` (`3 passed`). Live DB specs (`tenant-rls` 7 + `postgis-spatial` 3) skip locally (`RUN_DB_INTEGRATION_TESTS` unset). |
+| Reproducible Browser MapLibre Smoke | `npm.cmd run smoke:maplibre` | `0` | **PASS (Live OSM & CI Local Tiles)** | Verified headless Edge WebGL live OSM mode (`54/54` tiles HTTP `200`, worker HTTP `200`, popup, `2.85 km` playback, `500 m -> 100 m` zoom) and `FLEETOS_SMOKE_LOCAL_TILES=true` (`57/57` local tiles, zero errors). |
 
 ## 2. GitHub Actions CI Verification History (`postgis/postgis:16-3.4`)
 
@@ -20,7 +21,10 @@
 | `47532646302` | `6cf0d972fe84933b16ee7628e03ba720370a3450` | 2026-12-05T14:49:04Z–14:50:53Z | **`success`** | Expanded 25-table `tenant-rls.integration.spec.ts` + migrations `0001`–`0005` (Steps 1–12). |
 | `47613325811` | `9b3b8fc9fce04cda9e6be8ccc1727566f9490e9e` | 2026-12-06T05:29:37Z | `failure` | Workflow YAML heredoc indentation error before job dispatch (`0` check runs); fixed in `4f9e9bc`. |
 | `47751458291` | `4f9e9bc98f4de42a31b71c12a2ca4e798c7bba5d` | 2026-12-07T04:45:11Z–04:47:23Z | **`success`** | **Phase B Final Verification:** All Steps 1–13 & 24–27 passed (`migration 0006`, dual-role `fleetos_app` vs `fleetos_auth`, ephemeral CI secrets, atomic `webhook_receipts` + 25-table RLS suite). |
-| `47760108660` | `92b41a6ca583cb40bc654e9402af6f491796961d` | 2026-12-07T05:57:43Z–05:59:55Z | **`success`** | **Phase C Verification:** All Steps `1`–`13` & `24`–`27` passed (`migration 20261207000001_postgis_spatial_infrastructure`, all 5 `GiST` indexes, `npm test` across `api`/`web`/`map-core`, and `test:rls` executing both `tenant-rls` and `postgis-spatial` against live `postgis/postgis:16-3.4`). |
+| `47760108660` | `92b41a6ca583cb40bc654e9402af6f491796961d` | 2026-12-07T05:57:43Z–05:59:55Z | **`success`** | **Phase C Baseline Verification:** All Steps `1`–`13` & `24`–`27` passed (`migration 20261207000001_postgis_spatial_infrastructure`, 5 `GiST` indexes, `npm test`, and `test:rls` on `postgis/postgis:16-3.4`). |
+| `47761210055` | `d01cb3d8aa8a25cc062a7c0206c0479d14fb63fb` | 2026-12-07T06:06:14Z–06:08:23Z | **`success`** | Phase C docs/status sync run across Steps `1`–`13` & `24`–`27`. |
+| `47834134287` | `4d6c3ffc1db86c4fa5411d2ad6d767064a01eb14` | 2026-12-07T13:45:58Z–13:48:34Z | **`success`** | Phase C `C-14`/`C-15` + Next.js MapLibre worker fix verified across Steps `1`–`13` & `24`–`27`. |
+| `47885274664` | `4d74f36c23581c1c11a718e7b0f68aaa1822aef5` | 2026-12-07T17:59:19Z–18:01:49Z | **`success`** | **Phase C Final Remediation (`C-14`–`C-17`):** All Steps `1`–`14` & `26`–`29` passed, including Step `13` (`smoke:maplibre` headless Ubuntu Chrome WebGL) and Step `14` (`test:rls` across all 10 live PostGIS specs). |
 
 - **Raw Log Access Constraint:** Unauthenticated GitHub REST `/actions/runs/{id}/logs` returns `HTTP 403 Must have admin rights to Repository.` and `artifacts_count` is `0`, so CI evidence uses step conclusions via `/actions/runs/{id}/jobs` combined with direct local Vitest stdout execution.
 
