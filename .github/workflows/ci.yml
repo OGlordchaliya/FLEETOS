@@ -51,8 +51,8 @@ jobs:
           echo "::add-mask::${JWT_REFRESH_SECRET}"
           echo "::add-mask::${INTEGRATION_ENCRYPTION_KEY}"
           PGPASSWORD="${BOOT_PW}" psql -h localhost -p 5432 -U fleetos -d fleetos_test -v ON_ERROR_STOP=1 -v admin_pw="${ADMIN_PW}" <<'SQL'
-ALTER USER "fleetos" WITH PASSWORD :'admin_pw';
-SQL
+          ALTER USER "fleetos" WITH PASSWORD :'admin_pw';
+          SQL
           echo "FLEETOS_ADMIN_DATABASE_URL=postgresql://fleetos:${ADMIN_PW}@localhost:5432/fleetos_test?schema=public" >> "$GITHUB_ENV"
           echo "DATABASE_URL=postgresql://fleetos:${ADMIN_PW}@localhost:5432/fleetos_test?schema=public" >> "$GITHUB_ENV"
           echo "JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET}" >> "$GITHUB_ENV"
