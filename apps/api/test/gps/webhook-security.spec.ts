@@ -14,6 +14,7 @@ import { EncryptionService } from '../../src/common/crypto/encryption.service';
 import { EntitlementService } from '../../src/entitlements/entitlement.service';
 import { GpsController } from '../../src/gps/gps.controller';
 import { GpsService, MAX_WEBHOOK_PAYLOAD_BYTES } from '../../src/gps/gps.service';
+import { SpatialQueryService } from '../../src/gps/spatial-query.service';
 import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import { captureRawRequestBody, WEBHOOK_BODY_LIMIT } from '../../src/main';
 import { PrismaService } from '../../src/prisma/prisma.service';
@@ -105,7 +106,10 @@ describe('GPS Webhook Raw-Body Capture, Exact-Bytes HMAC & Replay Protection', (
     const { gpsService, processReadings } = createHarness();
     const moduleRef = await Test.createTestingModule({
       controllers: [GpsController],
-      providers: [{ provide: GpsService, useValue: gpsService }],
+      providers: [
+        { provide: GpsService, useValue: gpsService },
+        { provide: SpatialQueryService, useValue: {} },
+      ],
     }).compile();
 
     const app = moduleRef.createNestApplication({ rawBody: true });

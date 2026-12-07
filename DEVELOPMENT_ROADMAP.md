@@ -1,14 +1,11 @@
 # FleetOS — Remediation & Completion Roadmap
 
-Ordered strictly per Part 17 execution sequence:
+Ordered strictly per Part 17 execution sequence and tracked permanently in [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md):
 
-1. **Repository Audit & CI Failure Investigation** *(Complete — Identified & fixed `prisma:seed` ESM `require.main` crash, `?schema=` URI handling in DB scripts, and LF script endings via `.gitattributes`; verified in CI `47531384409`.)*
-2. **Phase B Security Corrections (`SECURITY DEFINER` Boundary, Dual-Role `fleetos_auth` Separation, Ephemeral CI Credentials & Strict Config)** *(Complete & Unit-Tested; `migration 0006` + `fleetos_auth` CI verification executing on push.)*
-3. **GPS Webhook Raw-Body Capture, Exact-Byte HMAC & Atomic `webhook_receipts` Transaction** *(Complete & Unit/HTTP-Tested; live PostgreSQL rollback & replay test queued on push.)*
-4. **Phase B PostgreSQL 25-Table RLS Live Verification** *(25-table suite verified `success` in CI Run `47532646302` on `6cf0d97`; 7-test expanded `0006` dual-role & atomic webhook suite executing in CI on push.)*
-5. **Phase B Acceptance Gate Review** *(Awaiting confirmation of final `0006` CI run completion + user confirmation before starting Phase C.)*
-6. **Phase C — Real MapLibre GL JS Map & PostGIS Spatial Completion** *(Not Started — Blocked Until Phase B Gate & Approval)*
-7. **Phase D/GPS — Commercial GPS Vendor Adapters & Redis/BullMQ Background Workers** *(OEM Connectors Require Vendor Docs & Credentials)*
-8. **Phase E/F — Core Fleet Workflow Verification & Private Object Storage (MinIO/S3)**
-9. **Phase G–K — Auth `logout-all`, Web Dashboard Completion, Mobile Offline Sync & Builds, AI LLM Tool-Calling, Notifications/SMTP, Subscriptions & Super Admin**
-10. **Phase L/M — Playwright E2E, Load/Performance, Backup/Restore Execution & Production Readiness**
+1. **Phase A — Foundation & Strict Monorepo Baseline (`A-01`–`A-05`)** — *Complete & Baseline Tested (`A-02` full live DB/SMTP flow finishes in Phases G/K).*
+2. **Phase B — Fail-Closed RLS (`25` Tables), Dual-Role Separation (`0006`) & Webhook Security (`B-01`–`B-12`)** — *Verified Green in CI Run `47751458291` (`4f9e9bc`, 2026-12-07).*
+3. **Phase C — Real MapLibre GL JS Map & PostGIS Spatial Infrastructure (`C-01`–`C-13`)** — *Implemented & unit/component-tested locally (`65` tests passing); live PostGIS migration (`0007`), GiST index verification, and spatial DB integration suite queued for CI on push before Phase C Gate sign-off.*
+4. **Phase D — Redis/BullMQ Background Workers & Commercial OEM GPS Adapters (`D-01`–`D-07`)** — *Not Started (Blocked until Phase C Acceptance Gate & explicit user approval).*
+5. **Phase E/F — Core Fleet Workflow DB Integration & Private S3/MinIO Storage (`E-01`–`E-08`, `F-01`–`F-05`)**
+6. **Phase G–K — Auth Completeness (`logout-all`), AI LLM Tool-Calling, PDF Reporting, Mobile Offline Sync, SMTP/Notifications & Super Admin (`G-01`–`K-06`)**
+7. **Phase L/M — Playwright E2E, Load Testing, Backup/Restore Drill & Production Readiness (`L-01`–`M-06`)**

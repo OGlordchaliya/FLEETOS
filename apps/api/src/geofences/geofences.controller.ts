@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -17,7 +18,11 @@ import {
 } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
-import { AssignGeofenceVehiclesDto, CreateGeofenceDto } from './dto/geofence.dto';
+import {
+  AssignGeofenceVehiclesDto,
+  CreateGeofenceDto,
+  UpdateGeofenceDto,
+} from './dto/geofence.dto';
 import { GeofencesService } from './geofences.service';
 
 @ApiTags('Geofencing')
@@ -41,6 +46,17 @@ export class GeofencesController {
     @Body() dto: CreateGeofenceDto,
   ): Promise<GeofenceView> {
     return this.geofencesService.create(auth, dto);
+  }
+
+  @Patch(':id')
+  @RequirePermissions(PermissionCode.GEOFENCES_WRITE)
+  @ApiOperation({ summary: 'Edit geofence metadata or spatial boundary' })
+  async update(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateGeofenceDto,
+  ): Promise<GeofenceView> {
+    return this.geofencesService.update(auth, id, dto);
   }
 
   @Post(':id/vehicles')

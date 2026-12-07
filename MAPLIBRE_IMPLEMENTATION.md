@@ -1,0 +1,30 @@
+# FleetOS — MapLibre GL JS & Provider Abstraction Implementation (`C-01`, `C-02`, `C-03`, `C-08`)
+
+**Date:** 2026-12-07  
+**Components:**  
+- `packages/map-core/src/index.ts`  
+- `apps/web/src/components/map/FleetMapPanel.tsx`  
+- `apps/web/src/app/live-tracking/page.tsx`  
+- `apps/web/src/app/geofencing/page.tsx`
+
+---
+
+## 1. SVG Replacement & MapLibre GL JS Integration
+The previous SVG projection in `FleetMapPanel.tsx` has been completely replaced with genuine WebGL rendering via `maplibre-gl` (`^6.21.0`):
+- **Map Initialization & Controls:** Instantiates `MapLibreMap` inside a client lifecycle hook with `NavigationControl` (`showCompass: true`), `ScaleControl` (`metric`), `attributionControl: { compact: true }`, and `ResizeObserver` invoking `map.resize()` across responsive containers.
+- **Error Handling & Cleanup:** Catches synchronous WebGL initialization exceptions into an interactive recovery panel (`Retry Map Init`), surfaces runtime tile/style `error` events cleanly, removes `Popup` overlays and `ResizeObserver` listeners, and calls `map.remove()` on unmount.
+- **Zero Map Recreation on Updates:** Live telemetry, geofences, route polylines, and playback cursors update GeoJSON sources incrementally (`GeoJSONSource.setData(...)`) without destroying or recreating the underlying MapLibre canvas.
+
+## 2. Vehicle Markers, Native Clustering & XSS-Safe Popups
+- **Clustered Vehicle Source (`fleetos-vehicles`):** Uses MapLibre GeoJSON clustering (`cluster: true`, `clusterMaxZoom: 13`, `clusterRadius: 48`) with step-scaled cluster circles and counts. Clicking any cluster resolves `getClusterExpansionZoom(clusterId)` and eases smoothly (`map.easeTo`).
+- **Status-Coded Vehicle Pins & Labels:** Distinct colors mark live `ONLINE` hardware (`#10b981`), `ONLINE` simulator ticks (`#f59e0b`), `STALE` (`#fb923c`), and `OFFLINE`/`UNCONFIGURED` (`#ef4444`), paired with registration number labels and selected halo ring.
+- **XSS-Safe DOM Popups (`buildVehiclePopupNode`):** Uses safe DOM node creation (`textContent`, never `innerHTML`) displaying registration number, vehicle type, connection status, real vs `SIMULATED TELEMETRY` classification, `[lat, lng]`, speed, updated timestamp, driver name (when assigned), and active trip summary (when present) without inventing missing fields.
+
+## 3. Provider Abstraction, Attribution & Usage Restrictions (`@fleetos/map-core`)
+Map style/tile selection is externalized in `resolveMapStyleConfig()` via public client env variables (`NEXT_PUBLIC_MAP_PROVIDER`, `NEXT_PUBLIC_MAP_STYLE_URL`, `NEXT_PUBLIC_MAP_TILE_URL`). `isSafePublicMapUrl()` restricts URLs to `http(s)://` and blocks accidental secret query/token patterns (`sk.`, `secret=`, `private_key=`).
+
+| Provider Key | Default / Requirement | Attribution | Usage & Terms Restrictions |
+|---|---|---|---|
+| `maplibre_osm` *(default)* | Style Spec v8 raster (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`) or custom `NEXT_PUBLIC_MAP_STYLE_URL` | `© OpenStreetMap contributors` | OpenStreetMap Foundation Tile Usage Policy prohibits bulk scraping/heavy commercial load without self-hosted or commercial vector tile hosting. |
+| `mapbox` | Requires valid public `NEXT_PUBLIC_MAP_STYLE_URL`; falls back cleanly to OSM if omitted | `© Mapbox © OpenStreetMap contributors` | Requires Mapbox account & ToS compliance; never ship private `sk.*` tokens in frontend code. |
+| `google_maps` | Requires Google Maps Tiles adapter/style URL; falls back cleanly to OSM if omitted | `© Google` | Governed by Google Maps Platform Terms; MapLibre alone does not supply commercial map tiles. |

@@ -74,15 +74,53 @@ export interface GpsDeviceView {
   isSimulated: boolean;
 }
 
+export interface ActiveTripSummary {
+  id: string;
+  status: string;
+  origin: string;
+  destination: string;
+}
+
 export interface LiveVehicleTrackingView {
   vehicleId: string;
   registrationNumber: string;
   vehicleName: string;
+  vehicleType?: string;
+  assignedDriverName?: string | null;
+  activeTrip?: ActiveTripSummary | null;
   telemetry: NormalizedTelemetry | null;
   lastUpdatedAt: string | null;
   connectionStatus: DeviceConnectionStatus;
   isSimulated: boolean;
   dataSource: TelemetryDataSource | null;
+}
+
+export interface SpatialNearbyVehicleView {
+  vehicle: LiveVehicleTrackingView;
+  distanceMeters: number;
+}
+
+export interface GeofenceSpatialVehiclesView {
+  geofenceId: string;
+  geofenceName: string;
+  insideVehicleIds: string[];
+  outsideVehicleIds: string[];
+}
+
+export interface VehicleRoutePlaybackSummary {
+  pointCount: number;
+  distanceMeters: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  maxSpeedKmh: number;
+  containsSimulated: boolean;
+}
+
+export interface VehicleRoutePlaybackResponse {
+  vehicleId: string;
+  points: NormalizedTelemetry[];
+  summary: VehicleRoutePlaybackSummary;
+  nextCursor: string | null;
 }
 
 export interface GeofencePoint {

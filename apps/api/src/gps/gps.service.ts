@@ -324,22 +324,49 @@ export class GpsService {
       const vehicles = await tx.vehicle.findMany({
         where: {
           organizationId: auth.organizationId,
+          archivedAt: null,
           status: { not: VehicleStatus.ARCHIVED },
         },
         include: {
           location: {
             include: { device: { select: { deviceIdentifier: true } } },
           },
+          assignments: {
+            where: { isActive: true, driver: { archivedAt: null } },
+            orderBy: { assignedAt: 'desc' },
+            take: 1,
+            include: { driver: { select: { fullName: true } } },
+          },
+          trips: {
+            where: { status: { in: ['ASSIGNED', 'IN_PROGRESS', 'DELAYED'] } },
+            orderBy: { plannedDeparture: 'desc' },
+            take: 1,
+            select: { id: true, status: true, origin: true, destination: true },
+          },
         },
         orderBy: { name: 'asc' },
       });
 
       return vehicles.map((v) => {
+        const assignedDriverName = v.assignments[0]?.driver.fullName ?? null;
+        const activeTripRow = v.trips[0] ?? null;
+        const activeTrip = activeTripRow
+          ? {
+              id: activeTripRow.id,
+              status: activeTripRow.status,
+              origin: activeTripRow.origin,
+              destination: activeTripRow.destination,
+            }
+          : null;
+
         if (!v.location) {
           return {
             vehicleId: v.id,
             registrationNumber: v.registrationNumber,
             vehicleName: v.name,
+            vehicleType: v.vehicleType,
+            assignedDriverName,
+            activeTrip,
             telemetry: null,
             lastUpdatedAt: null,
             connectionStatus: DeviceConnectionStatus.UNCONFIGURED,
@@ -353,6 +380,9 @@ export class GpsService {
           vehicleId: v.id,
           registrationNumber: v.registrationNumber,
           vehicleName: v.name,
+          vehicleType: v.vehicleType,
+          assignedDriverName,
+          activeTrip,
           lastUpdatedAt: v.location.recordedAt.toISOString(),
           connectionStatus,
           isSimulated: v.location.isSimulated,
@@ -381,14 +411,43 @@ export class GpsService {
   async getVehicleHistory(
     auth: AuthContext,
     vehicleId: string,
-    limit = 200,
+    optionsOrLimit:
+      | number
+      | { limit?: number; from?: string; to?: string; order?: 'asc' | 'desc' } = 200,
   ): Promise<NormalizedTelemetry[]> {
-    const safeLimit = Math.min(Math.max(limit, 1), 1000);
+    const opts =
+      typeof optionsOrLimit === 'number'
+        ? { limit: optionsOrLimit }
+        : optionsOrLimit;
+    const safeLimit = Math.min(Math.max(opts.limit ?? 200, 1), 1000);
+    const fromDate = opts.from ? new Date(opts.from) : undefined;
+    const toDate = opts.to ? new Date(opts.to) : undefined;
+    if (fromDate && Number.isNaN(fromDate.getTime())) {
+      throw new BadRequestException('Invalid "from" ISO timestamp.');
+    }
+    if (toDate && Number.isNaN(toDate.getTime())) {
+      throw new BadRequestException('Invalid "to" ISO timestamp.');
+    }
+    if (fromDate && toDate && fromDate > toDate) {
+      throw new BadRequestException('"from" timestamp must not exceed "to" timestamp.');
+    }
+
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       const rows = await tx.telemetryEvent.findMany({
-        where: { organizationId: auth.organizationId, vehicleId },
+        where: {
+          organizationId: auth.organizationId,
+          vehicleId,
+          ...(fromDate || toDate
+            ? {
+                recordedAt: {
+                  ...(fromDate ? { gte: fromDate } : {}),
+                  ...(toDate ? { lte: toDate } : {}),
+                },
+              }
+            : {}),
+        },
         include: { device: { select: { deviceIdentifier: true } } },
-        orderBy: { recordedAt: 'desc' },
+        orderBy: { recordedAt: opts.order === 'asc' ? 'asc' : 'desc' },
         take: safeLimit,
       });
 

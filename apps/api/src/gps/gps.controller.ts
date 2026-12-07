@@ -19,29 +19,39 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import {
   AuthContext,
+  GeofenceSpatialVehiclesView,
   GpsDeviceView,
   GpsProviderCatalogView,
   IntegrationConfigView,
   LiveVehicleTrackingView,
   NormalizedTelemetry,
   PermissionCode,
+  SpatialNearbyVehicleView,
+  VehicleRoutePlaybackResponse,
 } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
 import { Public } from '../security/decorators/public.decorator';
 import {
   CreateIntegrationConfigDto,
+  NearbySpatialQueryDto,
   PairGpsDeviceDto,
   RegisterGpsDeviceDto,
   SimulatorTickDto,
+  VehiclePlaybackQueryDto,
+  ViewportSpatialQueryDto,
 } from './dto/gps.dto';
 import { GpsService } from './gps.service';
+import { SpatialQueryService } from './spatial-query.service';
 import type { IngestOutcome } from './telemetry-processor.service';
 
 @ApiTags('GPS & Live Telemetry')
 @Controller('gps')
 export class GpsController {
-  constructor(@Inject(GpsService) private readonly gpsService: GpsService) {}
+  constructor(
+    @Inject(GpsService) private readonly gpsService: GpsService,
+    @Inject(SpatialQueryService) private readonly spatialQueryService: SpatialQueryService,
+  ) {}
 
   @Get('providers')
   @ApiBearerAuth()
@@ -110,17 +120,66 @@ export class GpsController {
     return this.gpsService.getLiveTracking(auth);
   }
 
+  @Get('spatial/viewport')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.TELEMETRY_READ)
+  @ApiOperation({ summary: 'PostGIS spatial query: active vehicle locations inside WGS84 map viewport' })
+  async getVehiclesInViewport(
+    @CurrentAuth() auth: AuthContext,
+    @Query() query: ViewportSpatialQueryDto,
+  ): Promise<LiveVehicleTrackingView[]> {
+    return this.spatialQueryService.findVehiclesInViewport(auth, query);
+  }
+
+  @Get('spatial/nearby')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.TELEMETRY_READ)
+  @ApiOperation({ summary: 'PostGIS geodesic query: vehicles within radiusMeters of point' })
+  async getVehiclesNearby(
+    @CurrentAuth() auth: AuthContext,
+    @Query() query: NearbySpatialQueryDto,
+  ): Promise<SpatialNearbyVehicleView[]> {
+    return this.spatialQueryService.findVehiclesNearby(auth, query);
+  }
+
+  @Get('spatial/geofences/:geofenceId/vehicles')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.TELEMETRY_READ)
+  @ApiOperation({ summary: 'PostGIS spatial classification of vehicles inside/outside a geofence' })
+  async getVehiclesByGeofence(
+    @CurrentAuth() auth: AuthContext,
+    @Param('geofenceId', ParseUUIDPipe) geofenceId: string,
+  ): Promise<GeofenceSpatialVehiclesView> {
+    return this.spatialQueryService.findVehiclesByGeofence(auth, geofenceId);
+  }
+
   @Get('vehicles/:vehicleId/history')
   @ApiBearerAuth()
   @RequirePermissions(PermissionCode.TELEMETRY_READ)
-  @ApiOperation({ summary: 'Get vehicle telemetry history' })
+  @ApiOperation({ summary: 'Get bounded vehicle telemetry history' })
   async getVehicleHistory(
     @CurrentAuth() auth: AuthContext,
     @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
-    @Query('limit') limit?: string,
+    @Query() query: VehiclePlaybackQueryDto,
   ): Promise<NormalizedTelemetry[]> {
-    const parsed = limit ? Number.parseInt(limit, 10) : 200;
-    return this.gpsService.getVehicleHistory(auth, vehicleId, Number.isNaN(parsed) ? 200 : parsed);
+    return this.gpsService.getVehicleHistory(auth, vehicleId, {
+      limit: query.limit,
+      from: query.from,
+      to: query.to,
+      order: query.order,
+    });
+  }
+
+  @Get('vehicles/:vehicleId/playback')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.TELEMETRY_READ)
+  @ApiOperation({ summary: 'Get chronological paginated route playback points and PostGIS geodesic route distance' })
+  async getVehiclePlayback(
+    @CurrentAuth() auth: AuthContext,
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
+    @Query() query: VehiclePlaybackQueryDto,
+  ): Promise<VehicleRoutePlaybackResponse> {
+    return this.spatialQueryService.getVehiclePlayback(auth, vehicleId, query);
   }
 
   @Post('simulator/tick')

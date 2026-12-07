@@ -1,30 +1,33 @@
 # FleetOS — Project Status Tracker
 
-**Last Updated:** 2026-12-06  
-**Current Phase:** Phase B Final Security & Database Remediation *(Phase C Not Started — Awaiting Final CI Gate & User Approval)*
+**Last Updated:** 2026-12-07  
+**Current Phase:** Phase C MapLibre GL JS & PostGIS Spatial Infrastructure *(Implemented; Awaiting Final Phase C Live PostGIS CI Gate before Phase D)*
 
 ---
 
-## 1. Phase B Acceptance Criteria Status
+## 1. Phase B Acceptance Criteria Status *(Verified Complete on `47751458291`)*
 
-| Acceptance Criterion | Status | Evidence / Blocker |
+| Acceptance Criterion | Status | Evidence / Notes |
 |---|---|---|
-| 1. System-auth security weakness corrected | **COMPLETE AND TESTED** | Deleted spoofable `app.system_auth_context` GUC bypass & `runInSystemAuthTransaction`; replaced with 9 narrow `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`) owned by `NOLOGIN` `fleetos_auth_definer` (`migration 0004`), hardened with SQL input validation & separated into dedicated `fleetos_auth` role (`migration 0006` + `PrismaService.getAuthClient()`). |
-| 2. Unnecessary privileged DB access removed | **COMPLETE AND TESTED** | `fleetos_app` (`NOSUPERUSER NOBYPASSRLS`) holds zero `EXECUTE` grants on the 9 pre-tenant `SECURITY DEFINER` functions, zero privileges on `auth_tokens`, and zero global `DELETE`/`TRUNCATE` privileges (`migration 0006`). `fleetos_auth_definer` has zero privileges on all 20 core fleet/telemetry tables. |
-| 3. Tenant isolation verified across all 25 relevant tables | **CI-VERIFIED (25 Tables)** + **Hardening Expansion Queued** | GitHub Actions Run `47532646302` (`6cf0d97`) concluded `success` on Step 12 (`test:rls`) executing the 25-table `tenant-rls.integration.spec.ts` (`subscriptions`..`audit_logs` + `webhook_receipts`), after baseline Run `47531384409` (`a416d13`). Revision `0006` adds dual-role negative checks & live `webhook_receipts` atomic rollback tests (`7` specs total in `tenant-rls.integration.spec.ts`). |
-| 4. RLS tests use real non-superuser DB role | **COMPLETE AND TESTED** *(CI)* | Tested under `fleetos_app` and `fleetos_auth` (`NOSUPERUSER NOBYPASSRLS`) dynamically provisioned via `infra/scripts/provision-db-roles.sh`. |
-| 5. Missing/invalid tenant context fails closed | **COMPLETE AND TESTED** *(CI + Unit)* | `public.fn_current_tenant_id()` (`SET search_path = pg_catalog, public`) evaluates missing & malformed UUID settings to `NULL` (0 rows on reads, RLS `42501` on writes); `PrismaService.runInTenantTransaction` validates UUIDs before SQL. |
-| 6. Connection-pool isolation tested | **COMPLETE AND TESTED** *(CI)* | `connection_limit=1` test proves `app.current_organization_id` resets on commit and subsequent queries return 0 rows. |
-| 7. Hardcoded DB & CI test secrets removed | **COMPLETE AND TESTED** | Migrations `0001`–`0006`, `.github/workflows/ci.yml`, `.env.example`, and test specs embed zero database passwords or static CI JWT/encryption secrets (CI rotates per-run passwords via `openssl rand -hex 24` + `::add-mask::`). |
-| 8. GPS webhook verification uses original request bytes | **COMPLETE AND TESTED** | `main.ts` (`rawBody: true`, `256kb` parser) + `GpsController` + `GpsService` verified over real Nest/Express HTTP requests (`webhook-security.spec.ts`). |
-| 9. Replay protection & atomic webhook persistence tested | **COMPLETE AND TESTED** | Timestamp replay window (`±300s`/`+60s`), payload normalization prior to DB TX, atomic single-transaction `webhook_receipts` + `processReadingsInTransaction` (`P2002` replay rejection & full receipt rollback on processing error), archived-vehicle rejection, and post-commit-only side effects verified in `webhook-security.spec.ts` and `tenant-rls.integration.spec.ts`. |
-| 10–12. TypeScript checks, lint, Prisma & builds pass | **COMPLETE AND TESTED** | Local `typecheck` (5/5 workspaces), `lint`, `prisma:validate`, `build` (`nest`, `next` 22 routes, `map-core`, `shared-types`), and `vitest` unit/security/HTTP suites (`17` files / `53` passed, `1` skipped integration file / `7` tests locally without Postgres) exit `0`. |
-| 13. GitHub Actions CI succeeds | **VERIFIED ON `47532646302`; RE-RUNNING FOR `0006` ON PUSH** | Run `47532646302` (`6cf0d97`, Job `145713045804`) concluded `success` across Steps 1–12 (`prisma:migrate:deploy`, `prisma:seed`, `test:rls`), following baseline Run `47531384409` (`a416d13`). *(Unauthenticated GitHub REST API `/logs` download returns `403`; job/step results come from `/actions/runs/{id}/jobs` and `artifacts_count` is `0`.)* |
-| 14. Documentation matches implementation | **COMPLETE** | All 8 root `.md` reports reconciled to observed repository files, local host checks, and GitHub Actions REST API evidence. |
+| 1. System-auth boundary & SQL validation (`0004`, `0006`) | **VERIFIED** | 9 `SECURITY DEFINER` boundary functions owned by `NOLOGIN` `fleetos_auth_definer`, restricted to `fleetos_auth` via `AUTH_DATABASE_URL`, with SQL UUID/SHA-256/`SIMULATOR` guards; verified in CI Run `47751458291` (`4f9e9bc`). |
+| 2. Restricted least-privilege separation (`fleetos_app` vs `fleetos_auth`) | **VERIFIED** | `fleetos_app` has zero `EXECUTE` on auth functions, zero `auth_tokens` access, zero global deletes; verified via negative tests in CI `47751458291`. |
+| 3. 25-table tenant isolation (`FORCE RLS`) | **VERIFIED** | Verified across all 25 tables in CI Run `47532646302` (`6cf0d97`) and expanded `47751458291` (`4f9e9bc`), following baseline Run `47531384409` (`a416d13`). |
+| 4–6. Real non-superuser role, fail-closed GUCs, pool reset | **VERIFIED** | Executed under `fleetos_app`/`fleetos_auth` (`NOSUPERUSER NOBYPASSRLS`) with `connection_limit=1` tests in CI `47751458291`. |
+| 7. Zero hardcoded passwords / static CI secrets | **VERIFIED** | Migrations `0001`–`0007`, `.github/workflows/ci.yml`, and `.env.example` embed zero static DB or test secrets (`openssl rand` + `::add-mask::` per CI run). |
+| 8–9. Exact raw-body webhook HMAC & atomic receipt rollback | **VERIFIED** | Verified in `webhook-security.spec.ts` (`5` tests) and live Postgres test #7 in CI `47751458291`. |
+| 10–14. CI status reconciliation & docs | **VERIFIED** | Run `47751458291` (`4f9e9bc`), `47532646302` (`6cf0d97`), and `47531384409` (`a416d13`) reconciled; raw `/actions/runs/{id}/logs` `HTTP 403` documented cleanly. |
 
 ---
 
-## 2. External Dependencies & Host Constraints
+## 2. Phase C Acceptance Criteria Status (`C-01` – `C-13`)
 
-- **Local Windows Host Limits:** `docker`, `psql`, `pg_isready`, `redis-server`, MinIO/S3, SMTP/Mailpit, and WSL distros are NOT installed locally; live PostgreSQL 16 + PostGIS 3.4 migrations and `test:rls` execute in GitHub Actions CI.
-- **Future Phases:** Commercial OEM GPS vendor specs/credentials, S3/MinIO runtime, SMTP credentials, and LLM API keys (`AI_API_KEY`) are external dependencies for Phases D–M.
+- **MapLibre GL JS, Clustering, Popups & Playback UI (`C-01..C-03`, `C-08`, `C-10` UI):** **IMPLEMENTED & UNIT/COMPONENT-TESTED LOCALLY** (`@fleetos/map-core` `3/3`, `@fleetos/web` `4/4`, `next build` `22/22` routes).
+- **WebSocket Gateway Auth & Out-of-Order Sync (`C-09`):** **IMPLEMENTED & UNIT-TESTED LOCALLY** (`telemetry-gateway.spec.ts` + `telemetry-state.spec.ts`).
+- **PostGIS Migration `0007`, 5 `GiST` Indexes, Spatial Queries & PostGIS Geofencing (`C-04..C-07`, `C-11`, `C-12`, `C-13` DB):** **IMPLEMENTED & TYPECHECKED; LIVE POSTGIS CI RUN QUEUED ON PUSH** (local Windows host lacks PostgreSQL/Docker).
+
+---
+
+## 3. External Dependencies & Host Constraints
+
+- **Local Windows Host Limits:** `docker`, `psql`, `redis-server`, MinIO/S3, and SMTP are absent on the workstation, so PostgreSQL 16 + PostGIS 3.4 integration execution relies on GitHub Actions CI (`postgis/postgis:16-3.4`).
+- **Future Phases:** Commercial OEM GPS vendor specs/credentials, Redis/BullMQ runtime, S3/MinIO object store, SMTP credentials, and `AI_API_KEY` remain Phase D–M dependencies tracked in [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md).

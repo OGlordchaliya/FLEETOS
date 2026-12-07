@@ -91,3 +91,56 @@ export class AssignGeofenceVehiclesDto {
   @IsUUID('4', { each: true })
   vehicleIds!: string[];
 }
+
+export class UpdateGeofenceDto {
+  @ApiPropertyOptional({ example: 'Mumbai Central Depot (Updated)' })
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name?: string;
+
+  @ApiPropertyOptional({ enum: GeofenceZoneType })
+  @IsOptional()
+  @IsEnum(GeofenceZoneType)
+  zoneType?: GeofenceZoneType;
+
+  @ApiPropertyOptional({ enum: GeofenceShapeType })
+  @IsOptional()
+  @IsEnum(GeofenceShapeType)
+  shapeType?: GeofenceShapeType;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  centerLat?: number | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  centerLng?: number | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(10)
+  @Max(500_000)
+  radiusMeters?: number | null;
+
+  @ApiPropertyOptional({ type: [GeofencePointDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => GeofencePointDto)
+  polygonPoints?: GeofencePointDto[] | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isEnabled?: boolean;
+}

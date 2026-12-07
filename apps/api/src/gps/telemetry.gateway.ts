@@ -1,13 +1,17 @@
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import {
+  ConnectedSocket,
+  MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
+  WsException,
 } from '@nestjs/websockets';
-import { MembershipStatus, UserStatus } from '@prisma/client';
-import type { NormalizedTelemetry } from '@fleetos/shared-types';
+import { MembershipStatus, OrganizationStatus, UserStatus } from '@prisma/client';
+import { PermissionCode, type NormalizedTelemetry } from '@fleetos/shared-types';
 import type { Server, Socket } from 'socket.io';
 import { getSecurityConfig } from '../common/config/security.config';
 import { PrismaService } from '../prisma/prisma.service';
@@ -57,6 +61,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
         session.revokedAt !== null ||
         session.expiresAt <= new Date() ||
         session.userId !== claims.sub ||
+        session.activeOrganizationId !== claims.orgId ||
         session.user.status !== UserStatus.ACTIVE
       ) {
         client.disconnect(true);
@@ -73,14 +78,42 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
                 userId: session.userId,
               },
             },
-            select: { status: true },
+            select: {
+              status: true,
+              organization: { select: { status: true } },
+              role: {
+                select: {
+                  permissions: {
+                    select: { permission: { select: { code: true } } },
+                  },
+                },
+              },
+            },
           }),
       );
 
-      if (!membership || membership.status !== MembershipStatus.ACTIVE) {
+      if (
+        !membership ||
+        membership.status !== MembershipStatus.ACTIVE ||
+        membership.organization.status === OrganizationStatus.SUSPENDED
+      ) {
         client.disconnect(true);
         return;
       }
+
+      const hasTelemetryRead = membership.role.permissions.some(
+        (rp) => rp.permission.code === PermissionCode.TELEMETRY_READ,
+      );
+      if (!hasTelemetryRead) {
+        client.disconnect(true);
+        return;
+      }
+
+      client.data = {
+        ...(typeof client.data === 'object' && client.data ? client.data : {}),
+        userId: session.userId,
+        organizationId: session.activeOrganizationId,
+      };
 
       await client.join(`org:${session.activeOrganizationId}`);
     } catch {
@@ -90,6 +123,26 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
 
   handleDisconnect(client: Socket): void {
     this.logger.debug(`Telemetry client disconnected: ${client.id}`);
+  }
+
+  @SubscribeMessage('telemetry:subscribe')
+  async handleSubscribeRequest(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: { organizationId?: string } | undefined,
+  ): Promise<{ subscribedOrganizationId: string }> {
+    const boundOrgId = (client.data as { organizationId?: string } | undefined)?.organizationId;
+    if (!boundOrgId) {
+      client.disconnect(true);
+      throw new WsException('Unauthorized telemetry socket.');
+    }
+
+    if (payload?.organizationId && payload.organizationId !== boundOrgId) {
+      client.disconnect(true);
+      throw new WsException('Cross-tenant WebSocket subscription forbidden.');
+    }
+
+    await client.join(`org:${boundOrgId}`);
+    return { subscribedOrganizationId: boundOrgId };
   }
 
   broadcastTelemetry(organizationId: string, telemetry: NormalizedTelemetry): void {

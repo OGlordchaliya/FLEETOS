@@ -1,0 +1,20 @@
+import path from 'node:path';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  esbuild: {
+    jsx: 'automatic',
+  },
+  test: {
+    environment: 'jsdom',
+    css: false,
+    include: ['test/**/*.spec.ts', 'test/**/*.spec.tsx'],
+  },
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, 'src'),
+      '@fleetos/map-core': path.resolve(__dirname, '../../packages/map-core/src/index.ts'),
+      '@fleetos/shared-types': path.resolve(__dirname, '../../packages/shared-types/src/index.ts'),
+    },
+  },
+});
