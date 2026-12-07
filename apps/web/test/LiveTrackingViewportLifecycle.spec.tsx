@@ -18,20 +18,27 @@ const harness = vi.hoisted(() => {
     handlers: Map<string, Listener[]>;
     ioHandlers: Map<string, Listener[]>;
     emit: ReturnType<typeof vi.fn>;
+    off: ReturnType<typeof vi.fn>;
+    ioOff: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
     trigger: (event: string, ...args: unknown[]) => void;
     triggerIo: (event: string, ...args: unknown[]) => void;
   }
 
   const sockets: MockSocketRecord[] = [];
-  let sessionState = {
+  let sessionState: {
+    accessToken: string;
+    activeOrganization: { id: string; name: string };
+  } | null = {
     accessToken: 'jwt-org-1',
     activeOrganization: { id: 'org-1', name: 'Org One' },
   };
   let boundsCallback: ((b: ViewportBounds) => void) | null = null;
+  const refreshSessionMock = vi.fn().mockResolvedValue(undefined);
 
   return {
     sockets,
+    refreshSessionMock,
     getSession: () => sessionState,
     setSession: (next: typeof sessionState) => {
       sessionState = next;
@@ -45,11 +52,25 @@ const harness = vi.hoisted(() => {
     createSocket: (token: string) => {
       const handlers = new Map<string, Listener[]>();
       const ioHandlers = new Map<string, Listener[]>();
+      const offFn = vi.fn((event: string, fn: Listener) => {
+        handlers.set(
+          event,
+          (handlers.get(event) ?? []).filter((listener) => listener !== fn),
+        );
+      });
+      const ioOffFn = vi.fn((event: string, fn: Listener) => {
+        ioHandlers.set(
+          event,
+          (ioHandlers.get(event) ?? []).filter((listener) => listener !== fn),
+        );
+      });
       const rec: MockSocketRecord = {
         token,
         handlers,
         ioHandlers,
         emit: vi.fn(),
+        off: offFn,
+        ioOff: ioOffFn,
         disconnect: vi.fn(),
         trigger(event: string, ...args: unknown[]) {
           for (const fn of handlers.get(event) ?? []) fn(...args);
@@ -63,12 +84,14 @@ const harness = vi.hoisted(() => {
         on(event: string, fn: Listener) {
           handlers.set(event, [...(handlers.get(event) ?? []), fn]);
         },
+        off: offFn,
         emit: rec.emit,
         disconnect: rec.disconnect,
         io: {
           on(event: string, fn: Listener) {
             ioHandlers.set(event, [...(ioHandlers.get(event) ?? []), fn]);
           },
+          off: ioOffFn,
         },
       };
     },
@@ -142,14 +165,16 @@ vi.mock('@/lib/auth-context', () => ({
   useAuth: () => ({
     session: harness.getSession(),
     apiCall: apiCallMock,
+    refreshSession: harness.refreshSessionMock,
   }),
 }));
 
 import LiveTrackingPage from '../src/app/live-tracking/page';
 
-describe('LiveTrackingPage — C-14 WebSocket Lifecycle Stability & C-15 Viewport Membership Sync', () => {
+describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconciliation & C-16 Pure State Updaters', () => {
   beforeEach(() => {
     harness.sockets.length = 0;
+    harness.refreshSessionMock.mockClear();
     harness.setSession({
       accessToken: 'jwt-org-1',
       activeOrganization: { id: 'org-1', name: 'Org One' },
@@ -256,8 +281,63 @@ describe('LiveTrackingPage — C-14 WebSocket Lifecycle Stability & C-15 Viewpor
       expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
     });
 
+    // Cross-tenant telemetry event tagged with org-1 while active org is org-2 must be dropped cleanly
+    act(() => {
+      sock2.trigger('telemetry:update', {
+        vehicleId: 'veh-1',
+        organizationId: 'org-1',
+        deviceId: 'dev-org1',
+        deviceIdentifier: 'HW-ORG1',
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 50,
+        heading: 90,
+        ignitionOn: true,
+        odometerKm: 500,
+        accuracyMeters: 5,
+        recordedAt: '2026-12-07T10:12:00.000Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+        connectionStatus: DeviceConnectionStatus.ONLINE,
+      });
+    });
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
+
+    // Token rotation within same org reconnects socket without unmounting map canvas, and auth expiry disconnects cleanly
+    harness.setSession({
+      accessToken: 'jwt-org-2-rotated',
+      activeOrganization: { id: 'org-2', name: 'Org Two' },
+    });
+    rerender(<LiveTrackingPage />);
+    await waitFor(() => {
+      expect(sock2.disconnect).toHaveBeenCalledTimes(1);
+      expect(sock2.off).toHaveBeenCalledWith('telemetry:update', expect.any(Function));
+      expect(harness.sockets).toHaveLength(3);
+    });
+    expect(screen.getByTestId('mock-map-panel')).toBeTruthy();
+
+    const sock3 = harness.sockets[2]!;
+    act(() => {
+      sock3.trigger('connect_error', new Error('401 Unauthorized: jwt expired'));
+    });
+    expect(sock3.disconnect).toHaveBeenCalledTimes(1);
+    expect(harness.refreshSessionMock).toHaveBeenCalledTimes(1);
+
+    // Clearing expired session clears lingering tenant vehicles immediately
+    harness.setSession(null);
+    rerender(<LiveTrackingPage />);
+    await waitFor(() => {
+      expect(screen.queryByTestId('map-vehicle-ids')?.textContent ?? '').toBe('');
+    });
+
     unmount();
-    expect(sock2.disconnect).toHaveBeenCalledTimes(1);
+    expect(sock3.off).toHaveBeenCalledWith('connect', expect.any(Function));
+    expect(sock3.off).toHaveBeenCalledWith('disconnect', expect.any(Function));
+    expect(sock3.off).toHaveBeenCalledWith('connect_error', expect.any(Function));
+    expect(sock3.off).toHaveBeenCalledWith('telemetry:update', expect.any(Function));
+    expect(sock3.ioOff).toHaveBeenCalledWith('reconnect_attempt', expect.any(Function));
+    expect([...sock3.handlers.values()].every((arr) => arr.length === 0)).toBe(true);
+    expect([...sock3.ioHandlers.values()].every((arr) => arr.length === 0)).toBe(true);
   });
 
   it('C-15: fetches complete metadata on viewport entry, removes vehicles on exit, rejects stale packets, and debounces rapid bursts', async () => {
@@ -381,5 +461,105 @@ describe('LiveTrackingPage — C-14 WebSocket Lifecycle Stability & C-15 Viewpor
     });
 
     expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-2,veh-3');
+  });
+
+  it('C-15 & C-16: runs cleanly under React.StrictMode with simultaneous telemetry updates, API failure preservation, and retry recovery', async () => {
+    const v1 = makeVehicle('veh-1', 'MH12-0001', 19.076, 72.8777, '2026-12-07T10:00:00.000Z');
+    const v2 = makeVehicle('veh-2', 'MH12-0002', 19.08, 72.88, '2026-12-07T10:00:00.000Z', 'Meera Rao');
+    const v3 = makeVehicle('veh-3', 'MH14-ENT3', 19.09, 72.89, '2026-12-07T10:03:00.000Z', 'Kabir Das');
+
+    let failNextViewportFetch = true;
+    apiCallMock.mockImplementation(async (path: string) => {
+      if (path === '/gps/live') return [v1, v2];
+      if (path.startsWith('/gps/spatial/viewport')) {
+        if (failNextViewportFetch) {
+          throw new Error('Temporary PostGIS viewport timeout');
+        }
+        return [v1, v2, v3];
+      }
+      if (path.includes('/playback')) {
+        return {
+          vehicleId: 'veh-1',
+          points: [],
+          nextCursor: null,
+          summary: {
+            pointCount: 0,
+            distanceMeters: 0,
+            startedAt: null,
+            endedAt: null,
+            maxSpeedKmh: 0,
+            containsSimulated: false,
+          },
+        };
+      }
+      return [];
+    });
+
+    render(
+      <React.StrictMode>
+        <LiveTrackingPage />
+      </React.StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1,veh-2');
+    });
+
+    const activeSock = harness.sockets[harness.sockets.length - 1]!;
+    act(() => {
+      activeSock.trigger('connect');
+      harness.emitBounds({ west: 72.8, south: 19.0, east: 72.95, north: 19.15 });
+    });
+
+    // Enable viewport filter; first fetch fails -> must preserve existing vehicles rather than wiping state!
+    fireEvent.click(screen.getByRole('button', { name: /Viewport Filter: OFF/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Unable to load live GPS tracking|Temporary PostGIS viewport timeout/i)).toBeTruthy();
+    });
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1,veh-2');
+
+    // Simultaneous telemetry updates for veh-1 and veh-2 in one synchronous batch must preserve BOTH updates
+    act(() => {
+      activeSock.trigger('telemetry:update', {
+        ...v1.telemetry!,
+        latitude: 19.077,
+        longitude: 72.878,
+        speedKmh: 66,
+        recordedAt: '2026-12-07T10:02:00.000Z',
+      });
+      activeSock.trigger('telemetry:update', {
+        ...v2.telemetry!,
+        latitude: 19.081,
+        longitude: 72.881,
+        speedKmh: 77,
+        recordedAt: '2026-12-07T10:02:01.000Z',
+      });
+    });
+
+    // Unknown vehicle veh-3 enters while strict mode + debouncer run -> triggers 1 retry fetch which now succeeds
+    failNextViewportFetch = false;
+    vi.useFakeTimers();
+    act(() => {
+      activeSock.trigger('telemetry:update', {
+        ...v3.telemetry!,
+        recordedAt: '2026-12-07T10:03:00.000Z',
+      });
+    });
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1,veh-2');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1,veh-2,veh-3');
+    expect(screen.getByText('MH14-ENT3')).toBeTruthy();
+    expect(screen.getByText(/Kabir Das/i)).toBeTruthy();
+
+    // Verify simultaneous updates from before retry were preserved by mergeSnapshotWithCachedRealtime
+    vi.useRealTimers();
+    fireEvent.click(screen.getByText('MH12-0001'));
+    await waitFor(() => {
+      expect(screen.getByText(/Speed: 66 km\/h/i)).toBeTruthy();
+    });
   });
 });

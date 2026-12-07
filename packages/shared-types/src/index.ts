@@ -39,6 +39,7 @@ export enum DeviceConnectionStatus {
 }
 
 export interface NormalizedTelemetry {
+  organizationId?: string;
   vehicleId: string;
   deviceId: string;
   deviceIdentifier: string;

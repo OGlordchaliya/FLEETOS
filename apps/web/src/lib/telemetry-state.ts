@@ -11,12 +11,15 @@ export type TelemetryReconcileAction =
   | 'needs_metadata_refresh'
   | 'ignored_outside_viewport'
   | 'ignored_stale'
+  | 'ignored_duplicate'
+  | 'ignored_cross_tenant'
   | 'ignored_invalid';
 
 export interface TelemetryReconcileOptions {
   viewportMode?: boolean;
   viewportBounds?: ViewportBounds | null;
   latestTimestamps?: Map<string, number>;
+  expectedOrganizationId?: string | null;
 }
 
 export interface TelemetryReconcileResult {
@@ -24,6 +27,7 @@ export interface TelemetryReconcileResult {
   action: TelemetryReconcileAction;
   needsRefresh: boolean;
   vehicleId: string;
+  acceptedTimestampMs?: number | null;
 }
 
 export function isValidViewportBounds(
@@ -71,6 +75,22 @@ export function reconcileRealtimeTelemetryUpdate(
   update: NormalizedTelemetry,
   options: TelemetryReconcileOptions = {},
 ): TelemetryReconcileResult {
+  if (
+    typeof update.organizationId === 'string' &&
+    update.organizationId.length > 0 &&
+    typeof options.expectedOrganizationId === 'string' &&
+    options.expectedOrganizationId.length > 0 &&
+    update.organizationId !== options.expectedOrganizationId
+  ) {
+    return {
+      vehicles: prev,
+      action: 'ignored_cross_tenant',
+      needsRefresh: false,
+      vehicleId: update.vehicleId,
+      acceptedTimestampMs: null,
+    };
+  }
+
   const incomingTs = Date.parse(update.recordedAt);
   if (
     Number.isNaN(incomingTs) ||
@@ -86,6 +106,7 @@ export function reconcileRealtimeTelemetryUpdate(
       action: 'ignored_invalid',
       needsRefresh: false,
       vehicleId: update.vehicleId,
+      acceptedTimestampMs: null,
     };
   }
 
@@ -103,6 +124,17 @@ export function reconcileRealtimeTelemetryUpdate(
       action: 'ignored_stale',
       needsRefresh: false,
       vehicleId: update.vehicleId,
+      acceptedTimestampMs: null,
+    };
+  }
+
+  if (existing?.telemetry && isSameTelemetrySample(existing.telemetry, update)) {
+    return {
+      vehicles: prev,
+      action: 'ignored_duplicate',
+      needsRefresh: false,
+      vehicleId: update.vehicleId,
+      acceptedTimestampMs: null,
     };
   }
 
@@ -123,6 +155,7 @@ export function reconcileRealtimeTelemetryUpdate(
           action: 'removed_left_viewport',
           needsRefresh: false,
           vehicleId: update.vehicleId,
+          acceptedTimestampMs: incomingTs,
         };
       }
       return {
@@ -130,6 +163,7 @@ export function reconcileRealtimeTelemetryUpdate(
         action: 'ignored_outside_viewport',
         needsRefresh: false,
         vehicleId: update.vehicleId,
+        acceptedTimestampMs: incomingTs,
       };
     }
 
@@ -139,6 +173,7 @@ export function reconcileRealtimeTelemetryUpdate(
         action: 'entered_viewport_needs_fetch',
         needsRefresh: true,
         vehicleId: update.vehicleId,
+        acceptedTimestampMs: incomingTs,
       };
     }
 
@@ -149,6 +184,7 @@ export function reconcileRealtimeTelemetryUpdate(
       action: 'updated_in_viewport',
       needsRefresh: false,
       vehicleId: update.vehicleId,
+      acceptedTimestampMs: incomingTs,
     };
   }
 
@@ -159,6 +195,7 @@ export function reconcileRealtimeTelemetryUpdate(
       action: 'needs_metadata_refresh',
       needsRefresh: true,
       vehicleId: update.vehicleId,
+      acceptedTimestampMs: incomingTs,
     };
   }
 
@@ -169,6 +206,7 @@ export function reconcileRealtimeTelemetryUpdate(
     action: 'updated_existing',
     needsRefresh: false,
     vehicleId: update.vehicleId,
+    acceptedTimestampMs: incomingTs,
   };
 }
 
@@ -240,4 +278,19 @@ function mergeTelemetryFields(
     isSimulated: update.isSimulated,
     dataSource: update.dataSource,
   };
+}
+
+function isSameTelemetrySample(a: NormalizedTelemetry, b: NormalizedTelemetry): boolean {
+  return (
+    a.recordedAt === b.recordedAt &&
+    a.latitude === b.latitude &&
+    a.longitude === b.longitude &&
+    a.speedKmh === b.speedKmh &&
+    a.heading === b.heading &&
+    a.ignitionOn === b.ignitionOn &&
+    a.odometerKm === b.odometerKm &&
+    a.connectionStatus === b.connectionStatus &&
+    a.isSimulated === b.isSimulated &&
+    a.dataSource === b.dataSource
+  );
 }

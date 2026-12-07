@@ -86,6 +86,9 @@ jobs:
       - name: Run unit and security test suites
         run: npm test
 
+      - name: Run real-browser MapLibre WebGL smoke test
+        run: FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre
+
       - name: Provision ephemeral restricted DB roles and run 25-table RLS & GPS Postgres suite
         run: |
           APP_PW="$(openssl rand -hex 24)"

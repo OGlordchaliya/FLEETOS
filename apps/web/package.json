@@ -11,7 +11,8 @@
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "smoke:maplibre": "node scripts/smoke-maplibre-browser.mjs"
   },
   "dependencies": {
     "@fleetos/map-core": "*",

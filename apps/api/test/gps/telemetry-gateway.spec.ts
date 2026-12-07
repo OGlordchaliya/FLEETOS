@@ -154,7 +154,7 @@ describe('TelemetryGateway WebSocket Auth, RBAC & Tenant Room Isolation', () => 
     expect(to).toHaveBeenCalledWith(`org:${orgId}`);
     expect(emit).toHaveBeenCalledWith(
       'telemetry:update',
-      expect.objectContaining({ vehicleId: 'veh-1' }),
+      expect.objectContaining({ vehicleId: 'veh-1', organizationId: orgId }),
     );
   });
 });

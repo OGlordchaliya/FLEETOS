@@ -147,7 +147,10 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
 
   broadcastTelemetry(organizationId: string, telemetry: NormalizedTelemetry): void {
     if (!this.server) return;
-    this.server.to(`org:${organizationId}`).emit('telemetry:update', telemetry);
+    this.server.to(`org:${organizationId}`).emit('telemetry:update', {
+      ...telemetry,
+      organizationId,
+    });
   }
 
   private extractToken(client: Socket): string | null {

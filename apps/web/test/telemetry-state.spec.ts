@@ -178,4 +178,84 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
     });
     expect(merged).toHaveLength(0);
   });
+
+  it('rejects duplicate telemetry samples, rejects cross-tenant organizationId frames, and preserves simultaneous updates', () => {
+    const latestTimestamps = new Map<string, number>();
+
+    // Exact duplicate telemetry frame returns identical array reference with ignored_duplicate
+    const dupResult = reconcileRealtimeTelemetryUpdate(
+      baseSnapshot,
+      { ...baseSnapshot[0]!.telemetry! },
+      {
+        viewportMode: true,
+        viewportBounds: bounds,
+        latestTimestamps,
+        expectedOrganizationId: 'org-1',
+      },
+    );
+    expect(dupResult.action).toBe('ignored_duplicate');
+    expect(dupResult.needsRefresh).toBe(false);
+    expect(dupResult.vehicles).toBe(baseSnapshot);
+
+    // Cross-tenant frame (organizationId !== expectedOrganizationId) must be dropped cleanly
+    const crossTenant = reconcileRealtimeTelemetryUpdate(
+      baseSnapshot,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        organizationId: 'org-attacker',
+        latitude: 19.09,
+        longitude: 72.89,
+        recordedAt: '2026-12-07T10:15:00.000Z',
+      },
+      {
+        viewportMode: true,
+        viewportBounds: bounds,
+        latestTimestamps,
+        expectedOrganizationId: 'org-1',
+      },
+    );
+    expect(crossTenant.action).toBe('ignored_cross_tenant');
+    expect(crossTenant.needsRefresh).toBe(false);
+    expect(crossTenant.vehicles).toBe(baseSnapshot);
+    expect(latestTimestamps.has('veh-1')).toBe(false);
+
+    // Two distinct vehicles seeded cleanly retain simultaneous updates without overwrites
+    const twoVehicles: LiveVehicleTrackingView[] = [
+      ...baseSnapshot,
+      {
+        ...baseSnapshot[0]!,
+        vehicleId: 'veh-2',
+        registrationNumber: 'MH12-0002',
+        telemetry: {
+          ...baseSnapshot[0]!.telemetry!,
+          vehicleId: 'veh-2',
+          deviceId: 'dev-2',
+          deviceIdentifier: 'HW-2',
+          latitude: 19.082,
+          longitude: 72.882,
+        },
+      },
+    ];
+
+    const step1 = reconcileRealtimeTelemetryUpdate(
+      twoVehicles,
+      {
+        ...twoVehicles[0]!.telemetry!,
+        speedKmh: 61,
+        recordedAt: '2026-12-07T10:05:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, latestTimestamps, expectedOrganizationId: 'org-1' },
+    );
+    const step2 = reconcileRealtimeTelemetryUpdate(
+      step1.vehicles,
+      {
+        ...twoVehicles[1]!.telemetry!,
+        speedKmh: 72,
+        recordedAt: '2026-12-07T10:05:01.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, latestTimestamps, expectedOrganizationId: 'org-1' },
+    );
+    expect(step2.vehicles.find((v) => v.vehicleId === 'veh-1')?.telemetry?.speedKmh).toBe(61);
+    expect(step2.vehicles.find((v) => v.vehicleId === 'veh-2')?.telemetry?.speedKmh).toBe(72);
+  });
 });

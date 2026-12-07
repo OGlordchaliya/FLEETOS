@@ -28,7 +28,7 @@ import {
 } from '@/lib/telemetry-state';
 
 export default function LiveTrackingPage() {
-  const { apiCall, session } = useAuth();
+  const { apiCall, refreshSession, session } = useAuth();
   const [vehicles, setVehicles] = useState<LiveVehicleTrackingView[]>([]);
   const [geofences, setGeofences] = useState<GeofenceView[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -48,9 +48,19 @@ export default function LiveTrackingPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2 | 4>(1);
 
-  // Latest-state refs prevent map viewport updates from recreating WebSocket connections or using stale closures
+  // Authoritative latest refs keep React state updaters pure and decouple WebSocket lifecycle from viewport state
   const apiCallRef = useRef(apiCall);
   apiCallRef.current = apiCall;
+  const refreshSessionRef = useRef(refreshSession);
+  refreshSessionRef.current = refreshSession;
+  const activeOrgIdRef = useRef<string | null>(session?.activeOrganization.id ?? null);
+  activeOrgIdRef.current = session?.activeOrganization.id ?? null;
+
+  const vehiclesRef = useRef<LiveVehicleTrackingView[]>(vehicles);
+  const playbackRef = useRef<VehicleRoutePlaybackResponse | null>(playback);
+  const playbackIndexRef = useRef<number>(playbackIndex);
+  playbackIndexRef.current = playbackIndex;
+
   const viewportModeRef = useRef(viewportMode);
   viewportModeRef.current = viewportMode;
   const viewportBoundsRef = useRef<ViewportBounds | null>(null);
@@ -63,6 +73,21 @@ export default function LiveTrackingPage() {
   const queuedSilentRefreshRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastOrgIdRef = useRef<string | null>(null);
+
+  const commitVehicles = useCallback((next: LiveVehicleTrackingView[]) => {
+    vehiclesRef.current = next;
+    setVehicles(next);
+  }, []);
+
+  const commitPlayback = useCallback((next: VehicleRoutePlaybackResponse | null) => {
+    playbackRef.current = next;
+    setPlayback(next);
+  }, []);
+
+  const commitPlaybackIndex = useCallback((next: number) => {
+    playbackIndexRef.current = next;
+    setPlaybackIndex(next);
+  }, []);
 
   const clearDebounceTimer = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -105,7 +130,7 @@ export default function LiveTrackingPage() {
         // Ignore stale HTTP responses if tenant/organization switched or component unmounted while in-flight
         if (epoch !== requestEpochRef.current) return;
 
-        setVehicles(
+        commitVehicles(
           mergeSnapshotWithCachedRealtime(liveData, cachedRealtimeRef.current, {
             viewportMode: viewportModeRef.current,
             viewportBounds: viewportBoundsRef.current,
@@ -127,7 +152,7 @@ export default function LiveTrackingPage() {
         }
       }
     },
-    [],
+    [commitVehicles],
   );
 
   const loadSnapshotRef = useRef(loadSnapshot);
@@ -147,7 +172,7 @@ export default function LiveTrackingPage() {
   const scheduleDebouncedRefreshRef = useRef(scheduleDebouncedRefresh);
   scheduleDebouncedRefreshRef.current = scheduleDebouncedRefresh;
 
-  // Initial load and clean tenant-switch reset
+  // Initial load and clean tenant-switch / session-expiry reset
   useEffect(() => {
     const activeOrgId = session?.activeOrganization.id ?? null;
     if (lastOrgIdRef.current !== activeOrgId) {
@@ -160,23 +185,38 @@ export default function LiveTrackingPage() {
       viewportModeRef.current = false;
       viewportBoundsRef.current = null;
       setViewportMode(false);
-      setVehicles([]);
+      commitVehicles([]);
       setGeofences([]);
       setSelectedId(null);
-      setPlayback(null);
-      setPlaybackIndex(0);
+      commitPlayback(null);
+      commitPlaybackIndex(0);
       setIsPlaying(false);
       lastOrgIdRef.current = activeOrgId;
     }
 
-    if (!session?.accessToken) return;
-    void loadSnapshotRef.current({ silent: false });
+    if (!session?.accessToken) {
+      requestEpochRef.current += 1;
+      clearDebounceTimer();
+      commitVehicles([]);
+      setGeofences([]);
+      setLoading(false);
+      return;
+    }
+
+    void loadSnapshotRef.current({ silent: vehiclesRef.current.length > 0 });
 
     return () => {
       requestEpochRef.current += 1;
       clearDebounceTimer();
     };
-  }, [clearDebounceTimer, session?.accessToken, session?.activeOrganization.id]);
+  }, [
+    clearDebounceTimer,
+    commitPlayback,
+    commitPlaybackIndex,
+    commitVehicles,
+    session?.accessToken,
+    session?.activeOrganization.id,
+  ]);
 
   // Authenticated Socket.IO lifecycle: depends strictly on access token + active organization (NOT viewport state)
   useEffect(() => {
@@ -189,6 +229,7 @@ export default function LiveTrackingPage() {
 
     let isInitialConnect = true;
     let disposed = false;
+    let authRefreshTriggered = false;
 
     const socket = io(`${WS_BASE_URL}/telemetry`, {
       auth: { token },
@@ -196,8 +237,8 @@ export default function LiveTrackingPage() {
       reconnection: true,
     });
 
-    socket.on('connect', () => {
-      if (disposed) return;
+    const handleConnect = () => {
+      if (disposed || activeOrgIdRef.current !== orgId) return;
       setWsStatus('connected');
       socket.emit('telemetry:subscribe', {
         organizationId: orgId,
@@ -206,48 +247,77 @@ export default function LiveTrackingPage() {
         void loadSnapshotRef.current({ silent: true });
       }
       isInitialConnect = false;
-    });
+    };
 
-    socket.on('disconnect', () => {
+    const handleDisconnect = () => {
       if (disposed) return;
       setWsStatus('disconnected');
-    });
+    };
 
-    socket.io.on('reconnect_attempt', () => {
+    const handleReconnectAttempt = () => {
       if (disposed) return;
       setWsStatus('reconnecting');
-    });
+    };
 
-    socket.on('telemetry:update', (update: NormalizedTelemetry) => {
+    const handleConnectError = (err: unknown) => {
       if (disposed) return;
-
-      let refreshNeeded = false;
-      setVehicles((prev) => {
-        const result = reconcileRealtimeTelemetryUpdate(prev, update, {
-          viewportMode: viewportModeRef.current,
-          viewportBounds: viewportBoundsRef.current,
-          latestTimestamps: latestTimestampsRef.current,
-        });
-
-        if (result.action !== 'ignored_stale' && result.action !== 'ignored_invalid') {
-          cachedRealtimeRef.current.set(update.vehicleId, update);
+      setWsStatus('disconnected');
+      const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      if (/unauthoriz|forbidden|expired|jwt|token|401/i.test(message)) {
+        socket.disconnect();
+        setError('Live WebSocket authentication expired. Re-authenticating session...');
+        if (!authRefreshTriggered) {
+          authRefreshTriggered = true;
+          void refreshSessionRef.current?.();
         }
-        if (result.needsRefresh) {
-          refreshNeeded = true;
-        }
-        return result.vehicles;
+      }
+    };
+
+    // Pure event-layer reconciliation (C-16): compute next state outside React updaters before committing
+    const handleTelemetryUpdate = (update: NormalizedTelemetry) => {
+      if (disposed || activeOrgIdRef.current !== orgId) return;
+
+      const result = reconcileRealtimeTelemetryUpdate(vehiclesRef.current, update, {
+        viewportMode: viewportModeRef.current,
+        viewportBounds: viewportBoundsRef.current,
+        latestTimestamps: latestTimestampsRef.current,
+        expectedOrganizationId: orgId,
       });
 
-      if (refreshNeeded) {
+      if (
+        result.action !== 'ignored_stale' &&
+        result.action !== 'ignored_invalid' &&
+        result.action !== 'ignored_cross_tenant' &&
+        result.action !== 'ignored_duplicate'
+      ) {
+        cachedRealtimeRef.current.set(update.vehicleId, update);
+      }
+
+      if (result.vehicles !== vehiclesRef.current) {
+        commitVehicles(result.vehicles);
+      }
+
+      if (result.needsRefresh) {
         scheduleDebouncedRefreshRef.current(VIEWPORT_REFRESH_DEBOUNCE_MS);
       }
-    });
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', handleDisconnect);
+    socket.on('connect_error', handleConnectError);
+    socket.on('telemetry:update', handleTelemetryUpdate);
+    socket.io.on('reconnect_attempt', handleReconnectAttempt);
 
     return () => {
       disposed = true;
+      socket.off?.('connect', handleConnect);
+      socket.off?.('disconnect', handleDisconnect);
+      socket.off?.('connect_error', handleConnectError);
+      socket.off?.('telemetry:update', handleTelemetryUpdate);
+      socket.io.off?.('reconnect_attempt', handleReconnectAttempt);
       socket.disconnect();
     };
-  }, [session?.accessToken, session?.activeOrganization.id]);
+  }, [commitVehicles, session?.accessToken, session?.activeOrganization.id]);
 
   const handleBoundsChange = useCallback(
     (bounds: ViewportBounds) => {
@@ -288,65 +358,68 @@ export default function LiveTrackingPage() {
           params.set('cursorRecordedAt', cursorRecordedAt);
         }
 
+        const epoch = requestEpochRef.current;
         const res = await apiCall<VehicleRoutePlaybackResponse>(
           `/gps/vehicles/${vehicleId}/playback?${params.toString()}`,
         );
+        if (epoch !== requestEpochRef.current || !Array.isArray(res?.points)) return;
 
-        setPlayback((prev) => {
-          if (cursorRecordedAt && prev && prev.vehicleId === vehicleId) {
-            const merged = [...prev.points, ...res.points];
-            return {
-              vehicleId,
-              points: merged,
-              nextCursor: res.nextCursor,
-              summary: {
-                pointCount: merged.length,
-                distanceMeters:
-                  Math.round((prev.summary.distanceMeters + res.summary.distanceMeters) * 100) / 100,
-                startedAt: merged[0]?.recordedAt ?? null,
-                endedAt: merged[merged.length - 1]?.recordedAt ?? null,
-                maxSpeedKmh: Math.max(prev.summary.maxSpeedKmh, res.summary.maxSpeedKmh),
-                containsSimulated: prev.summary.containsSimulated || res.summary.containsSimulated,
-              },
-            };
-          }
-          setPlaybackIndex(0);
+        const prev = playbackRef.current;
+        if (cursorRecordedAt && prev && prev.vehicleId === vehicleId) {
+          const merged = [...(prev.points ?? []), ...res.points];
+          commitPlayback({
+            vehicleId,
+            points: merged,
+            nextCursor: res.nextCursor,
+            summary: {
+              pointCount: merged.length,
+              distanceMeters:
+                Math.round(((prev.summary?.distanceMeters ?? 0) + (res.summary?.distanceMeters ?? 0)) * 100) / 100,
+              startedAt: merged[0]?.recordedAt ?? null,
+              endedAt: merged[merged.length - 1]?.recordedAt ?? null,
+              maxSpeedKmh: Math.max(prev.summary?.maxSpeedKmh ?? 0, res.summary?.maxSpeedKmh ?? 0),
+              containsSimulated: Boolean(prev.summary?.containsSimulated || res.summary?.containsSimulated),
+            },
+          });
+        } else {
+          commitPlayback(res);
+          commitPlaybackIndex(0);
           setIsPlaying(false);
-          return res;
-        });
+        }
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : 'Unable to load route playback.');
       } finally {
         setPlaybackLoading(false);
       }
     },
-    [apiCall, fromInput, toInput],
+    [apiCall, commitPlayback, commitPlaybackIndex, fromInput, toInput],
   );
 
   useEffect(() => {
     if (!selectedId) {
-      setPlayback(null);
+      commitPlayback(null);
       setIsPlaying(false);
-      setPlaybackIndex(0);
+      commitPlaybackIndex(0);
       return;
     }
     void loadPlayback(selectedId);
-  }, [loadPlayback, selectedId]);
+  }, [commitPlayback, commitPlaybackIndex, loadPlayback, selectedId]);
 
   useEffect(() => {
     if (!isPlaying || !playback || playback.points.length <= 1) return;
     const intervalMs = Math.max(180, Math.round(900 / playbackSpeed));
     const timer = window.setInterval(() => {
-      setPlaybackIndex((idx) => {
-        if (idx >= playback.points.length - 1) {
-          setIsPlaying(false);
-          return idx;
-        }
-        return idx + 1;
-      });
+      const lastIdx = playback.points.length - 1;
+      const nextIdx = playbackIndexRef.current + 1;
+      if (nextIdx >= lastIdx) {
+        commitPlaybackIndex(lastIdx);
+        setIsPlaying(false);
+        return;
+      }
+      commitPlaybackIndex(nextIdx);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isPlaying, playback, playbackSpeed]);
+  }, [commitPlaybackIndex, isPlaying, playback, playbackSpeed]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -362,7 +435,7 @@ export default function LiveTrackingPage() {
 
   const selectedVehicle = vehicles.find((v) => v.vehicleId === selectedId) ?? null;
   const activePlaybackPoint =
-    playback && playback.points.length > 0
+    playback && Array.isArray(playback.points) && playback.points.length > 0
       ? (playback.points[Math.min(playbackIndex, playback.points.length - 1)] ?? null)
       : null;
 
@@ -512,8 +585,8 @@ export default function LiveTrackingPage() {
                       <Button
                         variant="primary"
                         onClick={() => {
-                          if (playbackIndex >= playback.points.length - 1) setPlaybackIndex(0);
-                          setIsPlaying((p) => !p);
+                          if (playbackIndex >= playback.points.length - 1) commitPlaybackIndex(0);
+                          setIsPlaying(!isPlaying);
                         }}
                       >
                         {isPlaying ? 'Pause' : 'Play'}
@@ -522,7 +595,7 @@ export default function LiveTrackingPage() {
                         variant="secondary"
                         onClick={() => {
                           setIsPlaying(false);
-                          setPlaybackIndex(0);
+                          commitPlaybackIndex(0);
                         }}
                       >
                         Reset
@@ -545,7 +618,7 @@ export default function LiveTrackingPage() {
                         value={playbackIndex}
                         onChange={(e) => {
                           setIsPlaying(false);
-                          setPlaybackIndex(Number(e.target.value));
+                          commitPlaybackIndex(Number(e.target.value));
                         }}
                         className="min-w-[160px] flex-1"
                       />
