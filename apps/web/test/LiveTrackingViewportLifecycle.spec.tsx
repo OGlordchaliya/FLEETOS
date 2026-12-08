@@ -281,27 +281,54 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
       expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
     });
 
-    // Cross-tenant telemetry event tagged with org-1 while active org is org-2 must be dropped cleanly
+    // Cross-tenant, missing, null, empty, and invalid-format telemetry events on org-2 socket MUST ALL be dropped cleanly
+    for (const invalidOrg of ['org-1', undefined, null, '', '   ', '../org-2', 'bad org'] as const) {
+      act(() => {
+        sock2.trigger('telemetry:update', {
+          vehicleId: 'veh-intruder',
+          organizationId: invalidOrg,
+          deviceId: 'dev-org1',
+          deviceIdentifier: 'HW-ORG1',
+          latitude: 28.62,
+          longitude: 77.21,
+          speedKmh: 99,
+          heading: 90,
+          ignitionOn: true,
+          odometerKm: 500,
+          accuracyMeters: 5,
+          recordedAt: '2026-12-07T10:12:00.000Z',
+          dataSource: TelemetryDataSource.WEBHOOK,
+          isSimulated: false,
+          connectionStatus: DeviceConnectionStatus.ONLINE,
+        });
+      });
+    }
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
+
+    // Valid matching organizationId ('org-2') telemetry event IS accepted cleanly
     act(() => {
       sock2.trigger('telemetry:update', {
-        vehicleId: 'veh-1',
-        organizationId: 'org-1',
-        deviceId: 'dev-org1',
-        deviceIdentifier: 'HW-ORG1',
-        latitude: 19.076,
-        longitude: 72.8777,
-        speedKmh: 50,
+        vehicleId: 'veh-org2',
+        organizationId: 'org-2',
+        deviceId: 'dev-veh-org2',
+        deviceIdentifier: 'HW-veh-org2',
+        latitude: 28.63,
+        longitude: 77.22,
+        speedKmh: 84,
         heading: 90,
         ignitionOn: true,
-        odometerKm: 500,
+        odometerKm: 1005,
         accuracyMeters: 5,
-        recordedAt: '2026-12-07T10:12:00.000Z',
+        recordedAt: '2026-12-07T10:13:00.000Z',
         dataSource: TelemetryDataSource.WEBHOOK,
         isSimulated: false,
         connectionStatus: DeviceConnectionStatus.ONLINE,
       });
     });
-    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
+    fireEvent.click(screen.getByText('DL01-ORG2'));
+    await waitFor(() => {
+      expect(screen.getByText(/Speed:\s*84 km\/h/i)).toBeTruthy();
+    });
 
     // Token rotation within same org reconnects socket without unmounting map canvas, and auth expiry disconnects cleanly
     harness.setSession({
@@ -373,6 +400,7 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
     // 1. Out-of-order stale frame MUST be ignored without updating or fetching
     const staleFrame: NormalizedTelemetry = {
       vehicleId: 'veh-1',
+      organizationId: 'org-1',
       deviceId: 'dev-veh-1',
       deviceIdentifier: 'HW-veh-1',
       latitude: 18.0,
@@ -408,6 +436,7 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
       act(() => {
         sock.trigger('telemetry:update', {
           vehicleId: id,
+          organizationId: 'org-1',
           deviceId: `dev-${id}`,
           deviceIdentifier: `HW-${id}`,
           latitude: lat,
@@ -444,6 +473,7 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
     act(() => {
       sock.trigger('telemetry:update', {
         vehicleId: 'veh-1',
+        organizationId: 'org-1',
         deviceId: 'dev-veh-1',
         deviceIdentifier: 'HW-veh-1',
         latitude: 18.5,
@@ -522,6 +552,7 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
     act(() => {
       activeSock.trigger('telemetry:update', {
         ...v1.telemetry!,
+        organizationId: 'org-1',
         latitude: 19.077,
         longitude: 72.878,
         speedKmh: 66,
@@ -529,6 +560,7 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
       });
       activeSock.trigger('telemetry:update', {
         ...v2.telemetry!,
+        organizationId: 'org-1',
         latitude: 19.081,
         longitude: 72.881,
         speedKmh: 77,
@@ -542,6 +574,7 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
     act(() => {
       activeSock.trigger('telemetry:update', {
         ...v3.telemetry!,
+        organizationId: 'org-1',
         recordedAt: '2026-12-07T10:03:00.000Z',
       });
     });

@@ -10,6 +10,9 @@ import {
   applyRealtimeTelemetryUpdate,
   createTelemetryRetentionStore,
   isCoordinateWithinViewport,
+  isValidOrganizationId,
+  MAX_CACHED_TELEMETRY_ENTRIES,
+  MAX_HIGH_WATER_TIMESTAMP_ENTRIES,
   mergeSnapshotWithCachedRealtime,
   reconcileRealtimeTelemetryUpdate,
 } from '../src/lib/telemetry-state';
@@ -36,6 +39,7 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
       dataSource: TelemetryDataSource.WEBHOOK,
       telemetry: {
         vehicleId: 'veh-1',
+        organizationId: 'org-1',
         deviceId: 'dev-1',
         deviceIdentifier: 'HW-1',
         latitude: 19.076,
@@ -280,6 +284,7 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
         current,
         {
           vehicleId: `unknown-out-${i}`,
+          organizationId: 'org-1',
           deviceId: `dev-out-${i}`,
           deviceIdentifier: `HW-OUT-${i}`,
           latitude: 28.61,
@@ -314,6 +319,7 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
           telemetry: {
             ...baseSnapshot[0]!.telemetry!,
             vehicleId: exitVehId,
+            organizationId: 'org-1',
             latitude: 19.076,
             longitude: 72.8777,
             recordedAt: new Date(Date.parse('2026-12-07T10:10:00.000Z') + i * 2000).toISOString(),
@@ -324,6 +330,7 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
         seeded,
         {
           ...seeded[1]!.telemetry!,
+          organizationId: 'org-1',
           latitude: 18.4,
           longitude: 73.9, // Exits bounds
           recordedAt: new Date(Date.parse('2026-12-07T10:10:01.000Z') + i * 2000).toISOString(),
@@ -347,6 +354,7 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
       current,
       {
         vehicleId: 'known-exit-0',
+        organizationId: 'org-1',
         deviceId: 'dev-ex-0',
         deviceIdentifier: 'HW-EX-0',
         latitude: 19.076,
@@ -371,6 +379,7 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
       current,
       {
         vehicleId: 'known-exit-59',
+        organizationId: 'org-1',
         deviceId: 'dev-ex-59',
         deviceIdentifier: 'HW-EX-59',
         latitude: 19.076,
@@ -398,5 +407,209 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
       retiredFloorMs: -Infinity,
       evictionCount: 0,
     });
+  });
+
+  it('C-19 hard bounds: never exceeds 500 cached or 2,000 high-water entries with >500 and >2,000 active vehicles, handles repeated updates, stale post-eviction events, and snapshot reconciliation', () => {
+    const store = createTelemetryRetentionStore();
+    expect(store.getLimits()).toEqual({
+      maxCachedEntries: MAX_CACHED_TELEMETRY_ENTRIES,
+      maxTimestampEntries: MAX_HIGH_WATER_TIMESTAMP_ENTRIES,
+    });
+
+    // 1. Seed 2,400 active vehicles (> 500 cached limit and > 2,000 timestamp limit)
+    const largeFleet: LiveVehicleTrackingView[] = Array.from({ length: 2400 }, (_, i) => {
+      const ts = new Date(Date.parse('2026-12-08T08:00:00.000Z') + i * 1000).toISOString();
+      return {
+        ...baseSnapshot[0]!,
+        vehicleId: `active-${i}`,
+        registrationNumber: `MH12-A-${i}`,
+        lastUpdatedAt: ts,
+        telemetry: {
+          ...baseSnapshot[0]!.telemetry!,
+          vehicleId: `active-${i}`,
+          organizationId: 'org-1',
+          deviceId: `dev-${i}`,
+          deviceIdentifier: `HW-${i}`,
+          recordedAt: ts,
+        },
+      };
+    });
+
+    let current = store.mergeSnapshot(largeFleet, { viewportMode: false });
+    expect(current).toHaveLength(2400);
+    expect(store.getStats().cachedCount).toBe(0);
+    expect(store.getStats().timestampCount).toBe(MAX_HIGH_WATER_TIMESTAMP_ENTRIES);
+    expect(store.getStats().timestampCount).toBeLessThanOrEqual(2000);
+    expect(store.getStats().evictionCount).toBeGreaterThanOrEqual(400);
+
+    // 2. Stream WS updates across ALL 2,400 active vehicles (> 500 & > 2,000!) -> limits NEVER exceeded
+    for (let i = 0; i < 2400; i += 1) {
+      const nextTs = new Date(Date.parse('2026-12-08T10:00:00.000Z') + i * 1000).toISOString();
+      const res = store.reconcile(
+        current,
+        {
+          ...current[i]!.telemetry!,
+          speedKmh: 55 + (i % 20),
+          recordedAt: nextTs,
+        },
+        { viewportMode: false, expectedOrganizationId: 'org-1' },
+      );
+      expect(res.action).toBe('updated_existing');
+      current = res.vehicles;
+      expect(store.getStats().cachedCount).toBeLessThanOrEqual(MAX_CACHED_TELEMETRY_ENTRIES);
+      expect(store.getStats().timestampCount).toBeLessThanOrEqual(MAX_HIGH_WATER_TIMESTAMP_ENTRIES);
+    }
+
+    expect(store.getStats().cachedCount).toBe(MAX_CACHED_TELEMETRY_ENTRIES);
+    expect(store.getStats().timestampCount).toBe(MAX_HIGH_WATER_TIMESTAMP_ENTRIES);
+    expect(store.hasCachedVehicle('active-0')).toBe(false);
+    expect(store.hasCachedVehicle('active-2399')).toBe(true);
+    expect(store.hasTimestampFor('active-0')).toBe(false);
+    expect(store.hasTimestampFor('active-2399')).toBe(true);
+
+    // 3. Repeated telemetry events for the SAME active vehicle keep size bounded (zero bloat) and update MRU position
+    for (let j = 0; j < 200; j += 1) {
+      const repeatTs = new Date(Date.parse('2026-12-08T12:00:00.000Z') + j * 1000).toISOString();
+      const rep = store.reconcile(
+        current,
+        {
+          ...current[0]!.telemetry!,
+          speedKmh: 70 + (j % 10),
+          recordedAt: repeatTs,
+        },
+        { viewportMode: false, expectedOrganizationId: 'org-1' },
+      );
+      expect(rep.action).toBe('updated_existing');
+      current = rep.vehicles;
+    }
+    expect(store.getStats().cachedCount).toBe(MAX_CACHED_TELEMETRY_ENTRIES);
+    expect(store.getStats().timestampCount).toBe(MAX_HIGH_WATER_TIMESTAMP_ENTRIES);
+    expect(store.hasCachedVehicle('active-0')).toBe(true);
+    expect(store.hasTimestampFor('active-0')).toBe(true);
+
+    // 4. Stale telemetry event targeting an EVICTED active vehicle (active-50) MUST still be rejected cleanly!
+    const staleForEvictedActive = store.reconcile(
+      current,
+      {
+        ...current[50]!.telemetry!,
+        latitude: 11.11,
+        speedKmh: 5,
+        recordedAt: '2026-12-08T09:00:00.000Z',
+      },
+      { viewportMode: false, expectedOrganizationId: 'org-1' },
+    );
+    expect(staleForEvictedActive.action).toBe('ignored_stale');
+    expect(staleForEvictedActive.vehicles[50]!.telemetry?.speedKmh).not.toBe(5);
+
+    // 5. Snapshot reconciliation:
+    //    - active-100 had fresher WS update (10:01:40, evicted from 500-cap cache) vs stale HTTP snapshot (08:01:40) -> preserved via currentVehicles!
+    //    - active-2399 had fresher WS update settled when HTTP snapshot catches up (11:00:00 >= 10:39:59) -> pruned from cachedRealtime!
+    const snapshotCatchup = largeFleet.map((item, idx) => {
+      if (idx === 2399) {
+        return {
+          ...item,
+          telemetry: {
+            ...item.telemetry!,
+            speedKmh: 88,
+            recordedAt: '2026-12-08T11:00:00.000Z',
+          },
+        };
+      }
+      return item;
+    });
+
+    const reconciled = store.mergeSnapshot(snapshotCatchup, {
+      viewportMode: false,
+      currentVehicles: current,
+    });
+    expect(reconciled[100]!.telemetry?.recordedAt).toBe(
+      new Date(Date.parse('2026-12-08T10:00:00.000Z') + 100 * 1000).toISOString(),
+    );
+    expect(reconciled[2399]!.telemetry?.speedKmh).toBe(88);
+    expect(store.hasCachedVehicle('active-2399')).toBe(false);
+    expect(store.getStats().cachedCount).toBeLessThanOrEqual(MAX_CACHED_TELEMETRY_ENTRIES);
+    expect(store.getStats().timestampCount).toBeLessThanOrEqual(MAX_HIGH_WATER_TIMESTAMP_ENTRIES);
+  });
+
+  it('C-20: strictly rejects missing, null, empty, invalid-format, and cross-tenant organization IDs before mutating state or caches', () => {
+    expect(isValidOrganizationId('org-1')).toBe(true);
+    expect(isValidOrganizationId('11111111-1111-4111-8111-111111111111')).toBe(true);
+    expect(isValidOrganizationId('')).toBe(false);
+    expect(isValidOrganizationId('   ')).toBe(false);
+    expect(isValidOrganizationId(null)).toBe(false);
+    expect(isValidOrganizationId(undefined)).toBe(false);
+    expect(isValidOrganizationId('../org-1')).toBe(false);
+    expect(isValidOrganizationId('org 1')).toBe(false);
+
+    const store = createTelemetryRetentionStore();
+    const initial = store.mergeSnapshot(baseSnapshot, {
+      viewportMode: true,
+      viewportBounds: bounds,
+    });
+    const beforeStats = store.getStats();
+
+    const invalidOrgs: Array<{ label: string; org: unknown; expectedAction: 'ignored_invalid_organization' | 'ignored_cross_tenant' }> = [
+      { label: 'missing', org: undefined, expectedAction: 'ignored_invalid_organization' },
+      { label: 'null', org: null, expectedAction: 'ignored_invalid_organization' },
+      { label: 'empty string', org: '', expectedAction: 'ignored_invalid_organization' },
+      { label: 'whitespace string', org: '   ', expectedAction: 'ignored_invalid_organization' },
+      { label: 'invalid format path', org: '../org-1', expectedAction: 'ignored_invalid_organization' },
+      { label: 'invalid format spaces', org: 'org 1', expectedAction: 'ignored_invalid_organization' },
+      { label: 'different org', org: 'org-2', expectedAction: 'ignored_cross_tenant' },
+    ];
+
+    for (const testCase of invalidOrgs) {
+      const payload = {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-intruder',
+        latitude: 19.09,
+        longitude: 72.89,
+        recordedAt: '2026-12-08T10:30:00.000Z',
+        organizationId: testCase.org,
+      } as unknown as NormalizedTelemetry;
+
+      const res = store.reconcile(initial, payload, {
+        viewportMode: true,
+        viewportBounds: bounds,
+        expectedOrganizationId: 'org-1',
+      });
+
+      expect(res.action, testCase.label).toBe(testCase.expectedAction);
+      expect(res.needsRefresh, testCase.label).toBe(false);
+      expect(res.vehicles, testCase.label).toBe(initial);
+      expect(store.hasCachedVehicle('veh-intruder'), testCase.label).toBe(false);
+      expect(store.hasTimestampFor('veh-intruder'), testCase.label).toBe(false);
+    }
+
+    expect(store.getStats()).toEqual(beforeStats);
+
+    // Also validate strict UUID org format enforcement when session uses a UUID organization ID
+    const uuidExpected = '11111111-1111-4111-8111-111111111111';
+    const nonUuidIncoming = store.reconcile(
+      initial,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        organizationId: 'org-1',
+        speedKmh: 77,
+        recordedAt: '2026-12-08T10:31:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: uuidExpected },
+    );
+    expect(nonUuidIncoming.action).toBe('ignored_invalid_organization');
+    expect(nonUuidIncoming.vehicles).toBe(initial);
+
+    // Correct matching organization ID is accepted cleanly
+    const validRes = store.reconcile(
+      initial,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        organizationId: 'org-1',
+        speedKmh: 78,
+        recordedAt: '2026-12-08T10:32:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(validRes.action).toBe('updated_in_viewport');
+    expect(validRes.vehicles[0]!.telemetry?.speedKmh).toBe(78);
   });
 });

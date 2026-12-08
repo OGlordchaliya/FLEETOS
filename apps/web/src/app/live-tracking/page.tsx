@@ -22,6 +22,7 @@ import { ApiClientError, WS_BASE_URL } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import {
   createTelemetryRetentionStore,
+  isValidOrganizationId,
   isValidViewportBounds,
   VIEWPORT_REFRESH_DEBOUNCE_MS,
 } from '@/lib/telemetry-state';
@@ -132,6 +133,7 @@ export default function LiveTrackingPage() {
           retentionStoreRef.current.mergeSnapshot(liveData, {
             viewportMode: viewportModeRef.current,
             viewportBounds: viewportBoundsRef.current,
+            currentVehicles: vehiclesRef.current,
           }),
         );
         setGeofences(gfData);
@@ -270,9 +272,17 @@ export default function LiveTrackingPage() {
       }
     };
 
-    // Pure event-layer reconciliation (C-16 + C-19): compute next state outside React updaters with bounded cache retention
+    // Pure event-layer reconciliation (C-16, C-19, C-20): enforce strict org validation and bounded retention outside React setters
     const handleTelemetryUpdate = (update: NormalizedTelemetry) => {
-      if (disposed || activeOrgIdRef.current !== orgId) return;
+      if (
+        disposed ||
+        !update ||
+        typeof update !== 'object' ||
+        activeOrgIdRef.current !== orgId ||
+        !isValidOrganizationId(orgId)
+      ) {
+        return;
+      }
 
       const result = retentionStoreRef.current.reconcile(vehiclesRef.current, update, {
         viewportMode: viewportModeRef.current,

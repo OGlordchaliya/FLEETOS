@@ -156,5 +156,25 @@ describe('TelemetryGateway WebSocket Auth, RBAC & Tenant Room Isolation', () => 
       'telemetry:update',
       expect.objectContaining({ vehicleId: 'veh-1', organizationId: orgId }),
     );
+
+    // Blank organizationId must never emit un-scoped broadcasts
+    emit.mockClear();
+    gw.broadcastTelemetry('   ', {
+      vehicleId: 'veh-1',
+      deviceId: 'dev-1',
+      deviceIdentifier: 'HW-1',
+      latitude: 19.076,
+      longitude: 72.8777,
+      speedKmh: 50,
+      heading: 0,
+      ignitionOn: true,
+      odometerKm: null,
+      accuracyMeters: null,
+      recordedAt: '2026-12-07T10:00:00Z',
+      dataSource: TelemetryDataSource.WEBHOOK,
+      isSimulated: false,
+      connectionStatus: DeviceConnectionStatus.ONLINE,
+    });
+    expect(emit).not.toHaveBeenCalled();
   });
 });

@@ -146,7 +146,9 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
   }
 
   broadcastTelemetry(organizationId: string, telemetry: NormalizedTelemetry): void {
-    if (!this.server) return;
+    if (!this.server || typeof organizationId !== 'string' || organizationId.trim().length === 0) {
+      return;
+    }
     this.server.to(`org:${organizationId}`).emit('telemetry:update', {
       ...telemetry,
       organizationId,
