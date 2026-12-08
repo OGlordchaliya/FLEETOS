@@ -2,6 +2,13 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.8.2-phaseC-narrow-correction] - 2026-12-08
+### Fixed / Added
+- Completed Phase C narrow correction (`C-19`–`C-21`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:
+  - `C-19`: Enforced unconditional hard limits in `TelemetryRetentionStore` (`500` cached telemetry, `2,000` high-water timestamps) with deterministic 2-tier LRU eviction (no active-vehicle capacity bypass), chronological snapshot timestamp ingestion, `currentVehicles` state preservation on snapshot reconciliation, settled WS delta pruning, and `2,400`-vehicle default-cap tests.
+  - `C-20`: Enforced strict `isValidOrganizationId` validation in `reconcileRealtimeTelemetryUpdate`, `LiveTrackingPage`, and `TelemetryGateway.broadcastTelemetry` rejecting missing, `null`, empty, whitespace, invalid-format, and cross-tenant `organizationId` payloads before any state or cache update.
+  - `C-21`: Updated `PROJECT_STATUS.md` (`2026-12-08`), `PHASE_C_COMPLETION_REPORT.md`, `DEVELOPMENT_ROADMAP.md`, `MASTER_ISSUE_REGISTER.md` (`C-01`–`C-21`), and `PHASE_C_FINAL_REMEDIATION_REPORT.md`, distinguishing implemented, locally tested (`75 passed | 10 skipped` Vitest + `smoke:maplibre`), CI-verified (`48111215184` on `4e62a4c`), and unexecuted/unverified items cleanly.
+
 ## [0.8.1-phaseC-settlement] - 2026-12-08
 ### Fixed / Added
 - Completed consolidated Phase C final settlement (`C-14`–`C-19`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:

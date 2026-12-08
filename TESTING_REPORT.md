@@ -1,6 +1,6 @@
 # FleetOS — Testing Report
 
-> **Archival Snapshot Notice (2026-12-05):** Phases 7–9 point-in-time test snapshot. For current Phase B & Phase C verification results (`73 passed | 10 skipped` Vitest, 18-check `npm run smoke:maplibre`, and CI Run `48096585128` on `postgis/postgis:16-3.4`), see [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md), [PHASE_C_TESTING_REPORT.md](./PHASE_C_TESTING_REPORT.md), and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md).
+> **Archival Snapshot Notice (2026-12-05):** Phases 7–9 point-in-time test snapshot. For current Phase B & Phase C verification results (`75 passed | 10 skipped` Vitest, 18-check `npm run smoke:maplibre`, and CI Run `48111215184` on `postgis/postgis:16-3.4`), see [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md), [PHASE_C_TESTING_REPORT.md](./PHASE_C_TESTING_REPORT.md), and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md).
 
 **Report Date:** 2026-12-05  
 **Phase:** Phases 7–9 — Expo Mobile App, Dockerfiles, CI/CD & Backup Scripts

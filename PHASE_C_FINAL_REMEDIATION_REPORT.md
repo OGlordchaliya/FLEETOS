@@ -1,80 +1,107 @@
-# FleetOS — Phase C Final Remediation Report (`C-14` – `C-19`)
+# FleetOS — Phase C Final Remediation Report (`C-19` – `C-21`)
 
 **Report Date:** 2026-12-08  
-**Branch / Verified Code Commit:** `main` (`5448c6a5139afaa16947cec9213d01367f394087`)  
-**Verified Live CI Run:** GitHub Actions `FleetOS CI` Run `48096585128` (Run `#12`, Job `147584242304`, `completed / success`, Steps `1`–`14` & `26`–`29`, `postgis/postgis:16-3.4`)  
-**Acceptance Recommendation:** **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**  
+**Branch / Verified Code & Test Commit:** `main` (`4e62a4c536cb00359a40f85f9e02165796228842`)  
+**Verified Live CI Run:** GitHub Actions `FleetOS CI` Run `48111215184` (Run `#14`, Job `147636440546`, `2026-12-08T16:51:54Z`–`16:54:36Z`, `completed / success` across all Steps `1`–`14` & `26`–`29`, `postgis/postgis:16-3.4`)  
+**Final Acceptance Recommendation:** **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**  
 *(Phase D — Redis/BullMQ queue workers & commercial OEM GPS adapters — remains unstarted awaiting explicit Project Owner sign-off.)*
 
 ---
 
-## 1. Executive Summary of Remediated Issues (`C-14` – `C-19`)
+## 1. C-19 Implementation Details — Genuine Hard Telemetry Cache Bounds
 
-This final settlement consolidated and verified all six remaining Phase C remediation items without beginning Phase D:
-
-- **`C-14` (WebSocket Lifecycle Stability — `Verified resolved`):** Decoupled the Socket.IO `/telemetry` connection `useEffect` in `apps/web/src/app/live-tracking/page.tsx` from viewport bounds/mode state, binding strictly to `[commitVehicles, session?.accessToken, session?.activeOrganization.id]`. Listener cleanup unregisters named handlers (`socket.off`/`io.off`), handles expired `connect_error` JWT failures cleanly, preserves the mounted WebGL canvas across silent token rotation, and isolates organization switches.
-- **`C-15` (Viewport Membership & Metadata Reconciliation — `Verified resolved`):** Tagged backend `telemetry:update` frames with `organizationId` in `TelemetryGateway`, implemented deterministic membership reconciliation (`reconcileRealtimeTelemetryUpdate`, `mergeSnapshotWithCachedRealtime`), evicted exited viewport vehicles immediately with monotonic high-water timestamp guards, coalesced `350ms` debounced `/gps/spatial/viewport` enrichment fetches without fabrication, and preserved visible state on API failures.
-- **`C-16` (Pure React State Transitions — `Verified resolved`):** Eliminated impure mutations, ref/cache updates, timers, and nested state triggers inside React setters (`setVehicles`, `setPlayback`, `setPlaybackIndex`) via `commitVehicles`, `commitPlayback`, and `commitPlaybackIndex` helpers verified under `<React.StrictMode>`, and stabilized `setAssignVehicleId` in `apps/web/src/app/geofencing/page.tsx`.
-- **`C-17` (Reproducible 18-Check MapLibre WebGL Smoke & Responsive Audit — `Verified resolved`):** Exposed non-invasive `data-testid="fleet-map-container"` runtime dataset metrics (`mapLoaded`, `sourcesLoaded`, `layersLoaded`, `mapCenter`, `mapZoom`, `mapResizeCount`, `vehicleCount`, `geofenceCount`, `routePointCount`) in `FleetMapPanel.tsx`, upgraded `apps/web/scripts/smoke-maplibre-browser.mjs` to 18 checks (plus `--presentation-audit` across all `17` desktop and `4` mobile routes), documented procedures in [docs/MAPLIBRE_BROWSER_TESTING.md](./docs/MAPLIBRE_BROWSER_TESTING.md), and passed CI Step `13` (`48096585128`).
-- **`C-18` (Documentation Reconciliation — `Documentation reconciled`):** Removed all premature `PHASE C ACCEPTED` wording, standardized **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**, synchronized `C-14`–`C-19` evidence across `MASTER_ISSUE_REGISTER.md` and project `.md` reports, and published this remediation report.
-- **`C-19` (Bounded Telemetry & Timestamp Retention — `Verified resolved`):** Added `TelemetryRetentionStore` (`createTelemetryRetentionStore`, `MAX_CACHED_TELEMETRY_ENTRIES = 500`, `MAX_HIGH_WATER_TIMESTAMP_ENTRIES = 2000`) in `apps/web/src/lib/telemetry-state.ts`, pinning active vehicles, applying LRU eviction to inactive exited vehicles via safe ES6 `Map` array snapshots, enforcing a monotonic `retiredFloorMs` watermark so pre-exit delayed packets cannot resurrect retired vehicles, pruning settled exits on `mergeSnapshot`, and resetting cleanly on org switch or missing token.
-
----
-
-## 2. Root Causes, Technical Solutions & Files Modified
-
-| Issue | Root Cause | Implemented Technical Solution | Modified / Added Files |
-|---|---|---|---|
-| **C-14** | `loadSnapshot` depended on `viewportBounds`/`viewportMode`, causing the Socket.IO `useEffect` to tear down and reconnect on map pan/zoom. | Stored viewport state/callbacks in refs (`viewportBoundsRef`, `viewportModeRef`, `loadSnapshotRef`, `scheduleDebouncedRefreshRef`, `apiCallRef`), restricted `useEffect` deps cleanly, unregistered listeners (`socket.off`/`io.off`), disconnected once on `connect_error` JWT expiry, and reset state on org change. | `apps/web/src/app/live-tracking/page.tsx`, `apps/web/src/components/map/FleetMapPanel.tsx`, `packages/map-core/src/index.ts` |
-| **C-15** | Viewport WS messages lacked `organizationId` tags and deterministic add/remove/stale/coalesced enrichment logic. | Added `organizationId` to `NormalizedTelemetry` and `TelemetryGateway` emissions, implemented `reconcileRealtimeTelemetryUpdate` & `mergeSnapshotWithCachedRealtime`, and wired `350ms` debounced/coalesced viewport fetches + API error preservation. | `packages/shared-types/src/index.ts`, `apps/api/src/gps/telemetry.gateway.ts`, `apps/api/test/gps/telemetry-gateway.spec.ts`, `apps/web/src/lib/telemetry-state.ts`, `apps/web/src/app/live-tracking/page.tsx` |
-| **C-16** | React state updaters mutated external caches/refs and scheduled timers inside updater functions (violating StrictMode purity); geofencing double-loaded initial selection. | Extracted `commitVehicles`, `commitPlayback`, `commitPlaybackIndex` outside setters and replaced `setAssignVehicleId` initialization with `(prev) => prev \|\| v[0]!.vehicleId`. | `apps/web/src/app/live-tracking/page.tsx`, `apps/web/src/app/geofencing/page.tsx` |
-| **C-17** | Existing browser check lacked pan/resize/unmount checks, dataset observability, full 17-route layout auditing, and documentation. | Added `data-testid="fleet-map-container"` runtime dataset attributes in `FleetMapPanel.tsx`; upgraded `smoke-maplibre-browser.mjs` to 18 checks + `--presentation-audit` (all `17` desktop + `4` mobile routes with `ReportResponse` / `SubscriptionEntitlementsView` fixtures & `Invalid InterceptionId` guard); authored `docs/MAPLIBRE_BROWSER_TESTING.md`. | `apps/web/src/components/map/FleetMapPanel.tsx`, `apps/web/scripts/smoke-maplibre-browser.mjs`, `docs/MAPLIBRE_BROWSER_TESTING.md`, `apps/web/package.json`, `package.json`, `.github/workflows/ci.yml` |
-| **C-18** | Prior docs held older test counts (`71`), earlier CI run IDs, and premature `PHASE C ACCEPTED` wording instead of owner-gated approval language. | Reconciled register, status, acceptance, testing, roadmap, design, implementation, changelog, TODO, README, archival notices, and authored `PHASE_C_FINAL_REMEDIATION_REPORT.md`. | `MASTER_ISSUE_REGISTER.md`, `PHASE_C_*`, `PROJECT_STATUS.md`, `TESTING_AND_VERIFICATION_REPORT.md`, `DEVELOPMENT_ROADMAP.md`, `REALTIME_TRACKING_DESIGN.md`, `MAPLIBRE_IMPLEMENTATION.md`, `README.md`, `CHANGELOG.md`, `TODO.md`, archival headers |
-| **C-19** | `cachedRealtime` and `latestTimestamps` grew unboundedly across long-lived streaming sessions, and naive map deletion during iteration can skip entries. | Created `TelemetryRetentionStore` (`500` cached entries, `2000` high-water timestamps), ignored unknown outside-viewport packets, pinned active vehicles, evicted oldest exited vehicles via snapshot arrays, enforced monotonic `retiredFloorMs` against delayed packet resurrection, pruned exited entries on snapshot merge, and cleared on org switch or missing token. | `apps/web/src/lib/telemetry-state.ts`, `apps/web/src/app/live-tracking/page.tsx`, `apps/web/test/telemetry-state.spec.ts`, `apps/web/test/LiveTrackingViewportLifecycle.spec.tsx` |
+- **Root Cause Fixed:** `TelemetryRetentionStore.evictInactiveOverCapacity()` previously skipped evicting any vehicle key in `activeVehicleIds`, allowing `cachedRealtime` and `latestTimestamps` to exceed their configured limits (`500` and `2,000`) in large fleets with more active vehicles than capacity. Additionally, `mergeSnapshotWithCachedRealtime()` could write snapshot timestamps without enforcing cap ordering.
+- **Implemented Fix (`apps/web/src/lib/telemetry-state.ts`, `apps/web/src/app/live-tracking/page.tsx`):**
+  1. Enforced hard ceilings unconditionally across **all** entries (`this.cachedRealtime.size <= this.maxCachedEntries` = `500`, `this.latestTimestamps.size <= this.maxTimestampEntries` = `2000`) before and after every insertion (`recordCachedTelemetry`, `recordTimestamp`, `enforceLimits`).
+  2. Implemented deterministic 2-tier LRU eviction (`evictOneCacheEntry`, `evictOneTimestampEntry`): evict inactive (`!activeVehicleIds.has(key)`) entries oldest-first, then continue evicting the LRU-oldest entries regardless of active status until strictly within cap (zero capacity bypasses).
+  3. Preserved accurate reconciliation across eviction:
+     - Active vehicle latest telemetry on `vehiclesRef.current` prevents stale WS packets (`existingItemTs`) from regressing even after timestamp cache eviction, and passing `currentVehicles: vehiclesRef.current` into `mergeSnapshot(...)` keeps fresher UI telemetry from being overwritten by delayed HTTP snapshots.
+     - Settled WS deltas (`fetchedTs >= cachedTs` or exited vehicles absent from active snapshot) are pruned cleanly during `mergeSnapshot(...)`.
+     - Snapshot timestamps are ingested in chronological ascending order so capacity overflow evicts the oldest timestamps rather than arbitrary sort-order entries, while advancing monotonic `retiredFloorMs` to suppress delayed pre-eviction telemetry.
+  4. Dropped unknown outside-viewport packets (`ignored_outside_viewport`) without allocating cache or timestamp entries, and cleared all tenant state cleanly via `clear()` on organization switch or session removal.
+- **C-19 Verification (`telemetry-state.spec.ts` `7/7`, `LiveTrackingViewportLifecycle.spec.tsx` `4/4`):**
+  - Default-cap test (`500` / `2000`) across `2,400` active vehicles: `cachedCount === 500`, `timestampCount === 2000`, never exceeded before or after updates.
+  - Tested `2,500` & `1,000` outside-viewport telemetry events (zero cache/timestamp bloat), `200` repeated events for the same vehicle (single MRU slot updated), stale events after eviction (both active & exited paths rejected as `ignored_stale`), snapshot reconciliation pruning + `currentVehicles` preservation, and `clear()` tenant reset.
 
 ---
 
-## 3. Executed Checks & Exact Counts
+## 2. C-20 Implementation Details — Strict WebSocket Organization Validation
 
-### Local Monorepo Suite (`d:\antigravity\upgrade convoy fleet`, post-code-edit `5448c6a`)
-
-| Check | Command | Exit Code | Passed / Failed / Skipped | Scope & Notes |
-|---|---|---|---|---|
-| **Typecheck (5/5)** | `npm.cmd run typecheck` | `0` | 5/5 workspaces PASS | `@fleetos/api`, `@fleetos/web`, `@fleetos/mobile`, `@fleetos/map-core`, `@fleetos/shared-types`. |
-| **ESLint (`api` + `web`)** | `npm.cmd run lint` | `0` | 0 errors / 0 warnings | Clean lint across `@fleetos/api` & `@fleetos/web`. |
-| **Prisma Validate** | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | PASS | Core + PostGIS `Unsupported("geometry(...)")` schema validated. |
-| **Production Build** | `npm.cmd run build` | `0` | 4/4 packages PASS (`22/22` Next routes) | `nest build`, `next build` + `sync:maplibre-worker`, `map-core`, `shared-types`. |
-| **Monorepo Vitest (`npm test`)** | `npm.cmd test` | `0` | **`24 passed \| 2 skipped` (`26` files), `73 passed \| 10 skipped` (`83` tests), `0` failed** | `@fleetos/api`: `19 passed \| 2 skipped` files (`58 passed \| 10 skipped` tests; `tenant-rls` `7` + `postgis-spatial` `3` skip locally without Docker/Postgres); `@fleetos/web`: `4 passed` files (`12 passed` tests, including `telemetry-state.spec.ts` `5/5`, `LiveTrackingViewportLifecycle.spec.tsx` `4/4`, `FleetMapPanel.spec.tsx` `2/2`, `LiveTrackingPlayback.spec.tsx` `1/1`); `@fleetos/map-core`: `1 passed` file (`3 passed` tests). |
-
-### Browser Verification & Presentation Audit (`apps/web/scripts/smoke-maplibre-browser.mjs`)
-
-- **Host & Browser Environment:** Windows host (`d:\antigravity\upgrade convoy fleet`), production Next.js server (`next start`, `apps/web`), headless Edge CDP with SwiftShader/WebGL (`WebGL 2.0`), worker asset `maplibre-gl-worker.mjs` served HTTP `200` (`524,030` bytes).
-- **Run 1 — External OSM Mode (`npm.cmd run smoke:maplibre`, `localTiles: false`):**
-  - **Exit Code:** `0` (`PASS`, 18 checks verified).
-  - **Tile & WebGL Checks:** `57/57` external OpenStreetMap tiles HTTP `200`, `tileFailedCount: 0`, WebGL `2.0` context verified, all `5` GeoJSON sources and `11` MapLibre layers active.
-  - **Interactive / Spatial / Cleanup Checks:** Popup (`MH12-REAL-1`, `Asha Patil`, `JNPT Port → Bhiwandi Hub`), route playback `2.85 km`, zoom scale transition (`500 m -> 100 m`, `mapZoom: 13.61 -> 15.61`), pan geographic center movement (`centerMovedDelta: 0.001957 > 0.0005`), container resize (`ResizeObserver`, width `630 -> 755`, `mapResizeCount: 2 -> 3`), and navigation unmount cleanup on `/alerts` (`hasMapCanvas: false`).
-  - **Errors:** `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 4` (expected WS connection warnings against mocked offline backend).
-- **Run 2 — Offline Fixture PNG & Full Presentation Audit (`FLEETOS_SMOKE_LOCAL_TILES=true` + `FLEETOS_PRESENTATION_AUDIT=true`):**
-  - **Exit Code:** `0` (`PASS`).
-  - **Tile & Layout Checks:** `65/65` local PNG fixture tiles HTTP `200` (`tileFailedCount: 0`), all `17` desktop routes (`1280x900`) and `4` mobile routes (`390x844`) rendered with `hasHeading: true` and zero horizontal overflow (`overflowPx: 0`).
-  - **Errors:** `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 6`.
-
-### GitHub Actions Live CI Verification (`48096585128`)
-
-- **Workflow / Run:** `FleetOS CI`, Run ID `48096585128`, Run `#12`, Commit `5448c6a5139afaa16947cec9213d01367f394087`, Job `147584242304`, `2026-12-08T15:41:10Z`–`15:43:53Z` — **`completed / success`**.
-- **Steps Verified (`1`–`14` & `26`–`29`):** Includes Step `11` (`build` + `sync:maplibre-worker`), Step `12` (`npm test` unit/security/state suite including `C-19`), Step `13` (`FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre` on Ubuntu headless Chrome WebGL), and Step `14` (`npm run test:rls` across all `10` live DB integration tests on `postgis/postgis:16-3.4`).
-- **CI API Note:** Unauthenticated GitHub REST `/actions/runs/{id}/logs` returns `HTTP 403 Must have admin rights to Repository.` (`artifacts_count: 0`), so remote CI evidence uses `/actions/runs/{id}/jobs` step outcomes paired with full local execution outputs.
+- **Root Cause Fixed:** `reconcileRealtimeTelemetryUpdate()` previously only rejected cross-tenant payloads when `typeof update.organizationId === 'string' && update.organizationId.length > 0`, letting payloads with missing (`undefined`), `null`, empty (`""`), whitespace, or malformed `organizationId` bypass tenant rejection even when `expectedOrganizationId` was active.
+- **Implemented Fix (`apps/web/src/lib/telemetry-state.ts`, `apps/web/src/app/live-tracking/page.tsx`, `apps/api/src/gps/telemetry.gateway.ts`):**
+  1. Added `isValidOrganizationId()` (`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`) plus strict UUID consistency check (`UUID_REGEX`) when `expectedOrganizationId` is UUID-formatted.
+  2. Whenever `options.expectedOrganizationId !== undefined`, `reconcileRealtimeTelemetryUpdate()` validates both `expectedOrganizationId` and `update.organizationId` **first** — returning `'ignored_invalid_organization'` (for missing, `null`, empty, whitespace, non-string, or invalid-format organization IDs) or `'ignored_cross_tenant'` (for mismatched valid organization IDs) **before** touching `vehicles`, `latestTimestamps`, `cachedRealtime`, or scheduling metadata refreshes.
+  3. Guarded `handleTelemetryUpdate()` in `apps/web/src/app/live-tracking/page.tsx` with `isValidOrganizationId(orgId)` and `activeOrgIdRef.current === orgId`, and guarded `TelemetryGateway.broadcastTelemetry()` in `apps/api/src/gps/telemetry.gateway.ts` against empty/whitespace `organizationId` emissions.
+  4. Preserved backend authorization (`TelemetryGateway.handleConnection` JWT + session + `TELEMETRY_READ` + `org:<id>` room isolation) as the authoritative boundary.
+- **C-20 Verification:** Covered across `telemetry-state.spec.ts` (`7/7`), `LiveTrackingViewportLifecycle.spec.tsx` (`4/4`), and `apps/api/test/gps/telemetry-gateway.spec.ts` (`2/2`) testing accepted matching org, rejected different org, rejected missing (`undefined`), `null`, empty (`""`), whitespace (`"   "`), invalid format (`"../org-1"`, `"org 1"`, non-UUID vs UUID), and rejected pre-switch org events after switching tenants (`org-1 -> org-2`).
 
 ---
 
-## 4. Remaining Limitations
+## 3. C-21 Documentation Corrections
 
-1. **Local Windows Host Services:** `docker`, `psql`, and `redis-server` are absent on the Windows development workstation; PostgreSQL 16 + PostGIS 3.4 RLS & spatial integration tests execute inside GitHub Actions CI (`postgis/postgis:16-3.4`).
-2. **Browser Smoke Mock Harness vs Live Stack:** `smoke:maplibre` exercises production compiled Next.js UI + real WebGL MapLibre rendering + real raster tiles using controlled mock auth/API responses (without live Socket.IO `/telemetry` backend sockets, accounted in `filteredSocketErrors`).
-3. **Unstarted Future Scope (`Phases D–M`):** Redis/BullMQ queue workers, commercial OEM GPS adapters, private S3/MinIO uploads, SMTP notifications, full Playwright E2E, load benchmarks, multi-node Redis WS adapter, and backup/restore drills remain deferred by design until explicit Project Owner acceptance of Phase C.
+Updated repository status, roadmap, completion, testing, acceptance, design, changelog, README, TODO, archival notices, and `MASTER_ISSUE_REGISTER.md` to:
+1. Update `PROJECT_STATUS.md` **Last Updated** date to `2026-12-08`.
+2. Reconcile all Phase C scope statements across `C-01`–`C-21`.
+3. Explicitly separate **Implemented**, **Tested Locally**, **CI-Verified (`48111215184`)**, and **Not Executed / Independently Unverified** checks.
+4. Preserve strict Project Owner acceptance gating (**`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**) without self-declaring acceptance.
+5. Remove stale test counts (`71`/`73`) and superseded run citations (`47885274664`/`48096585128` as latest code runs).
 
 ---
 
-## 5. Final Decision & Acceptance Status
+## 4. Files Modified
+
+- **Code & Automated Tests (`4e62a4c`):**
+  - `apps/web/src/lib/telemetry-state.ts`
+  - `apps/web/src/app/live-tracking/page.tsx`
+  - `apps/api/src/gps/telemetry.gateway.ts`
+  - `apps/web/test/telemetry-state.spec.ts`
+  - `apps/web/test/LiveTrackingViewportLifecycle.spec.tsx`
+  - `apps/api/test/gps/telemetry-gateway.spec.ts`
+- **Documentation Reconciliation (`C-21`):**
+  - `PROJECT_STATUS.md`, `PHASE_C_COMPLETION_REPORT.md`, `DEVELOPMENT_ROADMAP.md`, `MASTER_ISSUE_REGISTER.md`, `PHASE_C_FINAL_REMEDIATION_REPORT.md`, `TESTING_AND_VERIFICATION_REPORT.md`, `PHASE_C_TESTING_REPORT.md`, `PHASE_C_ACCEPTANCE_CRITERIA.md`, `REALTIME_TRACKING_DESIGN.md`, `README.md`, `CHANGELOG.md`, `TODO.md`, and archival notices (`COMPLETE_CODEBASE_AUDIT.md`, `IMPLEMENTATION_GAP_REPORT.md`, `PRODUCTION_READINESS.md`, `TESTING_REPORT.md`).
+
+---
+
+## 5. Tests Executed & Actual Results
+
+### Local Host (`d:\antigravity\upgrade convoy fleet`, post-code-edit `4e62a4c`)
+- **TypeScript (`npm.cmd run typecheck`):** PASS (`exit 0`, 5/5 workspaces: `api`, `mobile`, `web`, `map-core`, `shared-types`).
+- **ESLint (`npm.cmd run lint`):** PASS (`exit 0`, 0 errors / 0 warnings across `api` & `web`).
+- **Prisma Validate (`npm.cmd run prisma:validate --workspace @fleetos/api`):** PASS (`exit 0`) when provided a transient in-memory placeholder `DATABASE_URL` (`P1012` without `.env` because PostgreSQL is absent locally).
+- **Production Build (`npm.cmd run build`):** PASS (`exit 0`, `nest build`, `sync:maplibre-worker`, `next build` `22/22` routes, `map-core`, `shared-types`).
+- **Vitest (`npm.cmd test`):** PASS (`exit 0`, **`24 passed | 2 skipped (26)` files**, **`75 passed | 10 skipped (85)` tests**, `0` failures):
+  - `@fleetos/api`: `19 passed | 2 skipped (21)` files, `58 passed | 10 skipped (68)` tests (includes `webhook-security.spec.ts` `5`, `geofence-geometry.spec.ts` `3`, `spatial-query.spec.ts` `2`, `telemetry-gateway.spec.ts` `2`, `telemetry-processor-and-security.spec.ts` `3`, `prisma-rls-context.spec.ts` `5`). **Skipped locally (`NOT VERIFIED` locally):** `postgis-spatial.integration.spec.ts` (`3 skipped`) and `tenant-rls.integration.spec.ts` (`7 skipped`) because `RUN_DB_INTEGRATION_TESTS` is unset / PostgreSQL+PostGIS is absent on the Windows workstation.
+  - `@fleetos/web`: `4 passed (4)` files, `14 passed (14)` tests (`telemetry-state.spec.ts` `7`, `LiveTrackingViewportLifecycle.spec.tsx` `4`, `FleetMapPanel.spec.tsx` `2`, `LiveTrackingPlayback.spec.tsx` `1`).
+  - `@fleetos/map-core`: `1 passed (1)` file, `3 passed (3)` tests (`map-core.spec.ts` `3`).
+- **Real-Browser MapLibre Smoke (`npm.cmd run smoke:maplibre`, outside Windows sandbox, Edge WebGL 2.0, worker HTTP `200` `524,030` bytes):**
+  - **External OSM (`localTiles: false`):** PASS (`exit 0`, **`63/63` tiles HTTP `200`**, `tileFailedCount: 0`, `5` GeoJSON sources, `11` layers, popup `MH12-REAL-1` / `Asha Patil` / `JNPT Port → Bhiwandi Hub`, route playback banner present, zoom `13.61 -> 15.61` (`500 m -> 100 m`), pan `centerMovedDelta: 0.00193`, resize `630 -> 755` (`mapResizeCount: 2 -> 3`), `/alerts` unmount cleanup `hasMapCanvas: false`, `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 4`).
+  - **Fixture PNG (`FLEETOS_SMOKE_LOCAL_TILES=true`):** PASS (`exit 0`, **`72/72` PNG tiles HTTP `200`**, `tileFailedCount: 0`, pan `centerMovedDelta: 0.001975`, `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 4`).
+
+---
+
+## 6. GitHub Actions CI Verification
+
+- **Code + Test Commit SHA:** `4e62a4c536cb00359a40f85f9e02165796228842`
+- **GitHub Actions Run ID:** `48111215184` (`FleetOS CI`, Run `#14`, `2026-12-08T16:51:54Z`–`16:54:36Z`)
+- **Overall Result:** **`completed / success`**
+- **Job Result:** Job `147636440546` (`Typecheck, Lint, Build, Test & DB Migration Check`) — **`completed / success`** with Steps `1`–`14` & `26`–`29` explicitly `completed / success`:
+  - Step `8`: Prisma schema validation + PostGIS migrations + seed (`postgis/postgis:16-3.4`) — `success`
+  - Step `9`–`11`: Typecheck, ESLint, production builds — `success`
+  - Step `12`: Monorepo unit & security tests (including `C-19`/`C-20` updates) — `success`
+  - Step `13`: Real-browser Chrome WebGL `smoke:maplibre` (`FLEETOS_SMOKE_LOCAL_TILES=true`) — `success`
+  - Step `14`: Restricted `fleetos_app`/`fleetos_auth` provisioning & 10 live PostGIS + 25-table RLS integration tests (`test:rls`) — `success`
+
+---
+
+## 7. Remaining Limitations
+
+1. **Local Windows Infrastructure Absence:** Local workstation lacks Docker, PostgreSQL/PostGIS, and Redis; therefore local execution of the 10 DB integration specs (`tenant-rls` 7 + `postgis-spatial` 3) is **NOT VERIFIED locally** and is covered exclusively by GitHub Actions CI (`postgis/postgis:16-3.4`).
+2. **CI Raw Log Endpoint (`HTTP 403`):** Unauthenticated GitHub REST `/actions/runs/{id}/logs` returns `HTTP 403`; CI verification uses `/actions/runs/{id}/jobs` step outcomes + direct local test outputs.
+3. **Browser Smoke Fixture Scope:** `smoke:maplibre` tests production UI + WebGL MapLibre rendering + raster tiles over mocked CDP `Fetch` auth/REST endpoints (`filteredSocketErrors: 4`).
+4. **Deferred Future Phases:** Phases D–M (BullMQ/Redis workers, commercial OEM GPS connectors, S3/MinIO uploads, SMTP notifications, Playwright E2E, load tests, backup/restore drills, multi-node Socket.IO Redis adapter) remain **unstarted / unverified**.
+
+---
+
+## 8. Final Phase C Acceptance Recommendation
 
 **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
