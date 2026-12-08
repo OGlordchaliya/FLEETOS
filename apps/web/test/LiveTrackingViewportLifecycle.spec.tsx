@@ -107,9 +107,11 @@ vi.mock('socket.io-client', () => ({
 vi.mock('@/components/map/FleetMapPanel', () => ({
   FleetMapPanel: ({
     vehicles,
+    routePoints = [],
     onBoundsChange,
   }: {
     vehicles: LiveVehicleTrackingView[];
+    routePoints?: unknown[];
     onBoundsChange?: (bounds: ViewportBounds) => void;
   }) => {
     harness.setBoundsCallback(onBoundsChange ?? null);
@@ -118,6 +120,7 @@ vi.mock('@/components/map/FleetMapPanel', () => ({
         <span data-testid="map-vehicle-ids">
           {vehicles.map((v) => v.vehicleId).join(',')}
         </span>
+        <span data-testid="map-route-count">{routePoints.length}</span>
       </div>
     );
   },
@@ -666,6 +669,123 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
     });
 
     expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('');
+    expect(apiCallMock).not.toHaveBeenCalled();
+  });
+
+  it('C-20: preserves playback, vehicle list, and viewport idle state against invalid/missing/cross-org WS events and across org switches', async () => {
+    const v1 = makeVehicle('veh-1', 'MH12-0001', 19.076, 72.8777, '2026-12-08T10:00:00.000Z');
+    apiCallMock.mockImplementation(async (path: string) => {
+      if (path === '/gps/live' || path.startsWith('/gps/spatial/viewport')) return [v1];
+      if (path.includes('/playback')) {
+        return {
+          vehicleId: 'veh-1',
+          nextCursor: null,
+          summary: {
+            pointCount: 2,
+            distanceMeters: 2100,
+            startedAt: '2026-12-08T09:50:00.000Z',
+            endedAt: '2026-12-08T10:00:00.000Z',
+            maxSpeedKmh: 55,
+            containsSimulated: false,
+          },
+          points: [
+            { ...v1.telemetry!, organizationId: 'org-1', recordedAt: '2026-12-08T09:50:00.000Z' },
+            { ...v1.telemetry!, organizationId: 'org-1', latitude: 19.08, longitude: 72.88, recordedAt: '2026-12-08T10:00:00.000Z' },
+          ],
+        };
+      }
+      return [];
+    });
+
+    const { rerender } = render(<LiveTrackingPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1');
+    });
+
+    // Select vehicle & confirm route playback loads cleanly
+    fireEvent.click(screen.getByText('MH12-0001'));
+    await waitFor(() => {
+      expect(screen.getByTestId('map-route-count').textContent).toBe('2');
+    });
+
+    const sock1 = harness.sockets[0]!;
+    act(() => {
+      sock1.trigger('connect');
+      harness.emitBounds({ west: 72.8, south: 19.0, east: 72.95, north: 19.15 });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Viewport Filter: OFF/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Viewport Filter: ON/i })).toBeTruthy();
+    });
+
+    apiCallMock.mockClear();
+
+    // Inject missing, null, empty, whitespace, invalid-format, and cross-org telemetry events
+    for (const badOrg of [undefined, null, '', '   ', '../org-1', 'bad org', 'org-2'] as const) {
+      act(() => {
+        sock1.trigger('telemetry:update', {
+          vehicleId: 'veh-intruder',
+          organizationId: badOrg,
+          deviceId: 'dev-bad',
+          deviceIdentifier: 'HW-BAD',
+          latitude: 19.09,
+          longitude: 72.89,
+          speedKmh: 110,
+          heading: 90,
+          ignitionOn: true,
+          odometerKm: 500,
+          accuracyMeters: 5,
+          recordedAt: '2026-12-08T10:30:00.000Z',
+          dataSource: TelemetryDataSource.WEBHOOK,
+          isSimulated: false,
+          connectionStatus: DeviceConnectionStatus.ONLINE,
+        });
+      });
+    }
+
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1');
+    expect(screen.getByTestId('map-route-count').textContent).toBe('2');
+    expect(apiCallMock).not.toHaveBeenCalled();
+
+    // Organization switch invalidates org-1 state/playback and rejects delayed org-1 events on both old & new sockets
+    apiCallMock.mockImplementation(async (path: string) => {
+      if (path === '/gps/live') {
+        return [makeVehicle('veh-org2', 'DL01-ORG2', 28.61, 77.2, '2026-12-08T10:35:00.000Z')];
+      }
+      return [];
+    });
+    harness.setSession({
+      accessToken: 'jwt-org-2',
+      activeOrganization: { id: 'org-2', name: 'Org Two' },
+    });
+    rerender(<LiveTrackingPage />);
+
+    await waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+      expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
+    });
+    expect(screen.getByTestId('map-route-count').textContent).toBe('0');
+
+    const sock2 = harness.sockets[1]!;
+    apiCallMock.mockClear();
+
+    // Delayed org-1 event via old sock1 AND spoofed org-1 event via sock2 MUST both be ignored
+    act(() => {
+      sock1.trigger('telemetry:update', {
+        ...v1.telemetry!,
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T10:40:00.000Z',
+      });
+      sock2.trigger('telemetry:update', {
+        ...v1.telemetry!,
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T10:41:00.000Z',
+      });
+    });
+
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
+    expect(screen.getByTestId('map-route-count').textContent).toBe('0');
     expect(apiCallMock).not.toHaveBeenCalled();
   });
 });

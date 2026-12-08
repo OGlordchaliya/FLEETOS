@@ -98,7 +98,25 @@ export function reconcileRealtimeTelemetryUpdate(
   update: NormalizedTelemetry,
   options: TelemetryReconcileOptions = {},
 ): TelemetryReconcileResult {
-  const incomingOrgRaw = (update as { organizationId?: unknown } | null | undefined)?.organizationId;
+  const safeVehicleId =
+    update && typeof update === 'object' && typeof (update as { vehicleId?: unknown }).vehicleId === 'string'
+      ? update.vehicleId
+      : '';
+
+  if (!update || typeof update !== 'object') {
+    return {
+      vehicles: prev,
+      action:
+        options.expectedOrganizationId !== undefined
+          ? 'ignored_invalid_organization'
+          : 'ignored_invalid',
+      needsRefresh: false,
+      vehicleId: '',
+      acceptedTimestampMs: null,
+    };
+  }
+
+  const incomingOrgRaw = (update as { organizationId?: unknown }).organizationId;
   const hasExpectedOrgOption = options.expectedOrganizationId !== undefined;
 
   if (hasExpectedOrgOption) {
@@ -108,7 +126,7 @@ export function reconcileRealtimeTelemetryUpdate(
         vehicles: prev,
         action: 'ignored_invalid_organization',
         needsRefresh: false,
-        vehicleId: update.vehicleId,
+        vehicleId: safeVehicleId,
         acceptedTimestampMs: null,
       };
     }
@@ -118,7 +136,7 @@ export function reconcileRealtimeTelemetryUpdate(
         vehicles: prev,
         action: 'ignored_invalid_organization',
         needsRefresh: false,
-        vehicleId: update.vehicleId,
+        vehicleId: safeVehicleId,
         acceptedTimestampMs: null,
       };
     }
@@ -128,7 +146,7 @@ export function reconcileRealtimeTelemetryUpdate(
         vehicles: prev,
         action: 'ignored_cross_tenant',
         needsRefresh: false,
-        vehicleId: update.vehicleId,
+        vehicleId: safeVehicleId,
         acceptedTimestampMs: null,
       };
     }
@@ -137,7 +155,7 @@ export function reconcileRealtimeTelemetryUpdate(
       vehicles: prev,
       action: 'ignored_invalid_organization',
       needsRefresh: false,
-      vehicleId: update.vehicleId,
+      vehicleId: safeVehicleId,
       acceptedTimestampMs: null,
     };
   }
@@ -152,6 +170,7 @@ export function reconcileRealtimeTelemetryUpdate(
 
   const incomingTs = Date.parse(update.recordedAt);
   if (
+    safeVehicleId.trim().length === 0 ||
     Number.isNaN(incomingTs) ||
     !Number.isFinite(update.latitude) ||
     !Number.isFinite(update.longitude) ||
@@ -164,7 +183,7 @@ export function reconcileRealtimeTelemetryUpdate(
       vehicles: prev,
       action: 'ignored_invalid',
       needsRefresh: false,
-      vehicleId: update.vehicleId,
+      vehicleId: safeVehicleId,
       acceptedTimestampMs: null,
     };
   }
@@ -364,6 +383,7 @@ export class TelemetryRetentionStore {
       viewportMode: options.viewportMode,
       viewportBounds: options.viewportBounds,
       currentVehicles: options.currentVehicles,
+      knownLatestTimestamps: this.latestTimestamps,
     });
 
     this.activeVehicleIds = new Set(merged.map((v) => v.vehicleId));
@@ -550,6 +570,7 @@ export function mergeSnapshotWithCachedRealtime(
     viewportMode?: boolean;
     viewportBounds?: ViewportBounds | null;
     latestTimestamps?: Map<string, number>;
+    knownLatestTimestamps?: ReadonlyMap<string, number>;
     currentVehicles?: readonly LiveVehicleTrackingView[];
   } = {},
 ): LiveVehicleTrackingView[] {
@@ -567,6 +588,8 @@ export function mergeSnapshotWithCachedRealtime(
 
   for (const item of fetched) {
     const fetchedTs = item.telemetry ? Date.parse(item.telemetry.recordedAt) : -Infinity;
+    const knownHighWater = options.knownLatestTimestamps?.get(item.vehicleId) ?? -Infinity;
+
     if (!Number.isNaN(fetchedTs) && options.latestTimestamps) {
       const prevTs = options.latestTimestamps.get(item.vehicleId) ?? -Infinity;
       if (fetchedTs > prevTs) {
@@ -596,6 +619,13 @@ export function mergeSnapshotWithCachedRealtime(
         continue;
       }
       merged.push(mergeTelemetryFields(item, currentTelemetry));
+      continue;
+    }
+
+    // If an exited vehicle had its outside-viewport cached payload evicted (>500 cap) while
+    // latestTimestamps still records a newer timestamp (> fetchedTs) and the vehicle is absent
+    // from currentVehicles, do not re-introduce it from a slower in-flight snapshot.
+    if (activeViewport && !cachedWs && !currentTelemetry && knownHighWater > fetchedTs) {
       continue;
     }
 

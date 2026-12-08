@@ -612,4 +612,131 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
     expect(validRes.action).toBe('updated_in_viewport');
     expect(validRes.vehicles[0]!.telemetry?.speedKmh).toBe(78);
   });
+
+  it('C-19 viewport exit, cache eviction, and re-entry: prevents stale snapshot resurrection while allowing valid newer re-entry and clearing cleanly on org switch', () => {
+    const store = createTelemetryRetentionStore(); // Genuine production 500 / 2,000 defaults
+    const anchor = {
+      ...baseSnapshot[0]!,
+      vehicleId: 'veh-anchor',
+      registrationNumber: 'MH12-ANC',
+      telemetry: {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-anchor',
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T09:50:00.000Z',
+      },
+    };
+    const transient = {
+      ...baseSnapshot[0]!,
+      vehicleId: 'veh-transient',
+      registrationNumber: 'MH12-TRN',
+      telemetry: {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-transient',
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T10:00:00.000Z',
+      },
+    };
+
+    let current = store.mergeSnapshot([anchor, transient], {
+      viewportMode: true,
+      viewportBounds: bounds,
+    });
+    expect(current).toHaveLength(2);
+
+    // 1. veh-transient exits viewport at 10:05
+    const exitRes = store.reconcile(
+      current,
+      {
+        ...transient.telemetry!,
+        latitude: 18.4,
+        longitude: 73.9,
+        recordedAt: '2026-12-08T10:05:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(exitRes.action).toBe('removed_left_viewport');
+    current = exitRes.vehicles;
+    expect(current).toHaveLength(1);
+
+    // 2. Overflow 500-cap cachedRealtime with 520 active vehicle updates (keeps cachedCount <= 500 and evicts veh-transient's cached exit payload)
+    const manyActive = Array.from({ length: 520 }, (_, i) => ({
+      ...baseSnapshot[0]!,
+      vehicleId: `peer-${i}`,
+      registrationNumber: `MH12-P-${i}`,
+      telemetry: {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: `peer-${i}`,
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T10:01:00.000Z',
+      },
+    }));
+    current = [...current, ...manyActive];
+    for (let i = 0; i < 520; i += 1) {
+      const upd = store.reconcile(
+        current,
+        {
+          ...manyActive[i]!.telemetry!,
+          speedKmh: 60 + (i % 5),
+          recordedAt: new Date(Date.parse('2026-12-08T10:06:00.000Z') + i * 1000).toISOString(),
+        },
+        { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+      );
+      current = upd.vehicles;
+    }
+    expect(store.getStats().cachedCount).toBe(MAX_CACHED_TELEMETRY_ENTRIES);
+    expect(store.hasCachedVehicle('veh-transient')).toBe(false);
+    expect(store.hasTimestampFor('veh-transient')).toBe(true);
+
+    // 3. Stale in-flight HTTP viewport snapshot returning veh-transient at 10:04 (< 10:05) MUST NOT resurrect it!
+    const afterStaleSnapshot = store.mergeSnapshot([anchor, transient], {
+      viewportMode: true,
+      viewportBounds: bounds,
+      currentVehicles: current,
+    });
+    expect(afterStaleSnapshot.some((v) => v.vehicleId === 'veh-transient')).toBe(false);
+
+    // 4. Stale WS event at 10:03 inside bounds MUST be rejected
+    const staleReentry = store.reconcile(
+      afterStaleSnapshot,
+      {
+        ...transient.telemetry!,
+        latitude: 19.08,
+        longitude: 72.88,
+        recordedAt: '2026-12-08T10:03:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(staleReentry.action).toBe('ignored_stale');
+    expect(staleReentry.needsRefresh).toBe(false);
+
+    // 5. Valid NEWER re-entry at 10:20 triggers refresh & allows veh-transient back into active viewport
+    const validReentry = store.reconcile(
+      afterStaleSnapshot,
+      {
+        ...transient.telemetry!,
+        latitude: 19.082,
+        longitude: 72.882,
+        speedKmh: 64,
+        recordedAt: '2026-12-08T10:20:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(validReentry.action).toBe('entered_viewport_needs_fetch');
+    expect(validReentry.needsRefresh).toBe(true);
+
+    const reconciledReentry = store.mergeSnapshot([anchor, transient], {
+      viewportMode: true,
+      viewportBounds: bounds,
+      currentVehicles: validReentry.vehicles,
+    });
+    const reentered = reconciledReentry.find((v) => v.vehicleId === 'veh-transient');
+    expect(reentered?.telemetry?.recordedAt).toBe('2026-12-08T10:20:00.000Z');
+    expect(reentered?.telemetry?.speedKmh).toBe(64);
+
+    // 6. Switching organizations clears all cached telemetry & high-water timestamps
+    store.clear();
+    expect(store.getStats().cachedCount).toBe(0);
+    expect(store.getStats().timestampCount).toBe(0);
+  });
 });
