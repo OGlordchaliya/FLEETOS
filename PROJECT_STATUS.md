@@ -1,7 +1,7 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-08  
-**Current Phase:** Phase C Technical Remediation Complete (`C-01` – `C-21`, CI Run `48111215184`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
+**Current Phase:** Phase C Technical Remediation Complete (`C-01` – `C-21`, CI Run `48120131310` / `9745f29`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
 
 ---
 
@@ -19,18 +19,26 @@
 
 ---
 
-## 2. Phase C Acceptance Criteria Status (`C-01` – `C-21`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`** (`48111215184`)
+## 2. Phase C Verification & Acceptance Gate (`C-01` – `C-21`)
 
-- **Implemented & Locally Tested (`4e62a4c`):**
-  - **MapLibre GL JS, Worker Sync, Clustering, Popups, Playback & 18-Check Browser Smoke (`C-01`–`C-03`, `C-08`, `C-10`, `C-17`):** `@fleetos/map-core` (`3/3` Vitest), `@fleetos/web` (`14/14` Vitest), `npm run build` (`22/22` Next routes with `sync:maplibre-worker`), `npm run typecheck` (`5/5`), `npm run lint` (`0` errors/warnings), and `npm run smoke:maplibre` (`external-osm` `63/63` HTTP `200`, `centerMovedDelta: 0.00193`; `fixture-local-png` `72/72` HTTP `200`, `centerMovedDelta: 0.001975`; `0` uncaught or non-tile console errors).
-  - **Hard-Bounded Telemetry Retention (`C-19`) & Strict WebSocket Organization Validation (`C-20`):** `TelemetryRetentionStore` (`MAX_CACHED_TELEMETRY_ENTRIES = 500`, `MAX_HIGH_WATER_TIMESTAMP_ENTRIES = 2000`) enforces hard upper bounds across >500 and >2,000 active vehicles with deterministic 2-tier LRU eviction, monotonic `retiredFloorMs` watermark, and `currentVehicles` snapshot preservation; `reconcileRealtimeTelemetryUpdate` & `LiveTrackingPage` enforce `isValidOrganizationId` (rejecting missing, `null`, empty, cross-tenant, and invalid-format payloads before state/cache mutation). Verified in `telemetry-state.spec.ts` (`7/7`), `LiveTrackingViewportLifecycle.spec.tsx` (`4/4`), and `@fleetos/api` `telemetry-gateway.spec.ts` (`2/2`).
-- **CI-Verified (`48111215184`, commit `4e62a4c536cb00359a40f85f9e02165796228842`):**
-  - GitHub Actions Run `#14` (Job `147636440546`, `completed / success`, Steps `1`–`14` & `26`–`29`) verified migrations & PostGIS triggers (`C-04`–`C-07`, `C-11`, `C-12`), `npm run typecheck`, `npm run lint`, `npm run build`, `npm test`, Step `13` (`FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre` on Ubuntu Chrome WebGL), and Step `14` (`npm run test:rls` across all 10 live DB integration tests on `postgis/postgis:16-3.4`). Prior runs `47760108660`, `47761210055`, `47834134287`, `47885274664`, `48096585128`, `48105265051` all concluded `success`.
-- **Documentation Reconciliation (`C-18`, `C-21`):** Status, roadmap, completion report, register (`C-01`–`C-21`), testing reports, and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md) reconciled on `2026-12-08`.
-- **Locally Unexecuted / Independently Unverified:**
-  - Local execution of PostgreSQL/PostGIS RLS integration specs (`tenant-rls.integration.spec.ts` `7` tests, `postgis-spatial.integration.spec.ts` `3` tests) is **NOT VERIFIED locally** (`SKIP` due to missing `docker`/`psql` on Windows host — verified only in CI `postgis/postgis:16-3.4`).
-  - Unauthenticated GitHub `/actions/runs/{id}/logs` returns `HTTP 403`; CI verification uses `/actions/runs/{id}/jobs` step outcomes + local test logs.
-  - Project Owner independent review of `C-19`/`C-20`/`C-21` and explicit approval remain pending before Phase D starts.
+**Project Status:** **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
+
+- **Implemented (`C-01` – `C-21`):** MapLibre GL JS map + `sync-maplibre-worker.mjs` + `@fleetos/map-core`, PostGIS `migration 20261207000001_postgis_spatial_infrastructure` (`5` GiST indexes + triggers), tenant-safe spatial endpoints + geofencing, Viewport-decoupled Socket.IO lifecycle (`C-14`–`C-16`), hard-bounded telemetry & timestamp retention (`C-19`), strict WS `organizationId` validation (`C-20`), 18-check browser WebGL verification (`C-17`), and reconciled Phase C documentation (`C-18`, `C-21`).
+- **Unit-Tested (`npm.cmd test`, post-final edit `9745f29`, `77 passed | 10 skipped` across `26` files, `0` failed):**
+  - `@fleetos/api` (`58 passed | 10 skipped` tests across `21` files), `@fleetos/web` (`16 passed` tests across `4` files), `@fleetos/map-core` (`3 passed` tests in `1` file), plus `typecheck` (`5/5`), `lint` (`0` errors/warnings), `prisma:validate` (with placeholder `DATABASE_URL`), and `build` (`22/22` Next routes).
+  - Includes exact `C-19`, `C-20`, and WS gateway tests (`telemetry-state.spec.ts` `8/8`, `LiveTrackingViewportLifecycle.spec.tsx` `5/5`, `telemetry-gateway.spec.ts` `2/2` — detailed test names in [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md) and [PHASE_C_TESTING_REPORT.md](./PHASE_C_TESTING_REPORT.md)).
+- **Integration-Tested (`10` DB specs):**
+  - **Local Host Status:** **10 skipped — NOT VERIFIED locally** (`postgis-spatial.integration.spec.ts` `3 skipped`, `tenant-rls.integration.spec.ts` `7 skipped`; `RUN_DB_INTEGRATION_TESTS` unset because local Windows host lacks Docker/PostgreSQL+PostGIS).
+  - **CI PostGIS Container Status (`postgis/postgis:16-3.4`):** **Executed & passed** in GitHub Actions Run `48120131310` (`9745f29`) Step `14` (`npm run test:rls`).
+- **Browser-Tested (`npm.cmd run smoke:maplibre`, outside Windows sandbox, Edge WebGL 2.0, worker HTTP `200` `524,030` bytes):**
+  - **External Tile Provider Mode (`tileMode: "external-osm"`):** **PASS** (`71/71` OSM tiles HTTP `200`, `tileFailedCount: 0`, `5` sources, `11` layers, popup, `2.85 km` playback, zoom `13.61 -> 15.61`, pan `centerMovedDelta: 0.001952`, resize `630 -> 755`, `/alerts` unmount cleanup, `0` uncaught/non-tile errors, `filteredSocketErrors: 4`).
+  - **Deterministic Local Fixture Mode (`tileMode: "fixture-local-png"`):** **PASS** (`76/76` PNG tiles HTTP `200`, `tileFailedCount: 0`, `centerMovedDelta: 0.001988`, `0` uncaught/non-tile errors, `filteredSocketErrors: 3`).
+- **CI-Verified (`48120131310`, commit `9745f29308ad2f2b880def53a301b68b91db8105`):**
+  - GitHub Actions `FleetOS CI` Run `#16` (Job `147668139985`, `2026-12-08T17:35:35Z`–`17:38:27Z`, **`completed / success`**) passed all Steps `1`–`14` & `26`–`29`, including Step `8` migrations/seed, Step `12` unit suite, Step `13` (`FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre` on Ubuntu Chrome WebGL), and Step `14` (`test:rls` on `postgis/postgis:16-3.4`). Prior runs `47760108660`, `47761210055`, `47834134287`, `47885274664`, `48096585128`, `48105265051`, `48111215184`, `48114259825` all concluded `success`.
+- **Not Verified / Pending:**
+  - Local PostgreSQL/PostGIS/RLS execution (`10` skipped specs locally).
+  - Unauthenticated GitHub `/actions/runs/{id}/logs` REST endpoint (`HTTP 403`; job step status verified via `/jobs`).
+  - Independent Project Owner review & explicit acceptance before Phase D (`Phases D–M` unstarted).
 
 ---
 

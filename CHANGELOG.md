@@ -2,6 +2,13 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.8.3-phaseC-final-verification] - 2026-12-08
+### Fixed / Verified
+- Completed final Phase C narrow verification pass (`C-19`–`C-21`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:
+  - `C-19`: Added `knownLatestTimestamps` check in `mergeSnapshotWithCachedRealtime` so slow HTTP snapshots never resurrect exited vehicles whose outside-viewport payloads were evicted under the `500`-entry hard limit while allowing newer valid re-entries.
+  - `C-20`: Verified null/object payload guards in `reconcileRealtimeTelemetryUpdate` and confirmed rejected invalid/cross-org frames leave playback, vehicle state, caches, and viewport fetches untouched (plus delayed old-socket rejection across org switches).
+  - `C-21`: Reconciled `PROJECT_STATUS.md`, `PHASE_C_COMPLETION_REPORT.md`, `DEVELOPMENT_ROADMAP.md`, `MASTER_ISSUE_REGISTER.md`, `PHASE_C_ACCEPTANCE_CRITERIA.md`, `PHASE_C_TESTING_REPORT.md`, and `PHASE_C_FINAL_REMEDIATION_REPORT.md` with exact `it(...)` test names, 6-category breakdown, `10` locally skipped DB specs explanation, local `77 passed | 10 skipped` Vitest, `71/71` OSM & `76/76` PNG `smoke:maplibre`, and CI Run `48120131310` (`9745f29`).
+
 ## [0.8.2-phaseC-narrow-correction] - 2026-12-08
 ### Fixed / Added
 - Completed Phase C narrow correction (`C-19`–`C-21`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:
