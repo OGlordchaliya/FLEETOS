@@ -75,6 +75,45 @@ const LAYER_ROUTE_LINE = 'fleetos-route-line';
 const LAYER_ROUTE_ENDPOINTS = 'fleetos-route-endpoints';
 const LAYER_PLAYBACK_CURSOR = 'fleetos-playback-cursor';
 
+function syncMapDomTelemetry(container: HTMLElement | null, map: MapLibreMap | null): void {
+  if (!container || !map) return;
+  const loadedSources = [
+    SOURCE_VEHICLES,
+    SOURCE_GEOFENCES,
+    SOURCE_ROUTE,
+    SOURCE_ROUTE_ENDPOINTS,
+    SOURCE_PLAYBACK_CURSOR,
+  ].filter((id) => Boolean(map.getSource(id)));
+  const loadedLayers = [
+    LAYER_GEOFENCES_FILL,
+    LAYER_GEOFENCES_LINE,
+    LAYER_GEOFENCES_LABELS,
+    LAYER_ROUTE_LINE,
+    LAYER_ROUTE_ENDPOINTS,
+    LAYER_PLAYBACK_CURSOR,
+    LAYER_CLUSTERS,
+    LAYER_CLUSTER_COUNT,
+    LAYER_VEHICLE_HALO,
+    LAYER_VEHICLES,
+    LAYER_VEHICLE_LABELS,
+  ].filter((id) => typeof map.getLayer === 'function' && Boolean(map.getLayer(id)));
+
+  container.dataset.sourcesLoaded = loadedSources.join(',');
+  container.dataset.layersLoaded = loadedLayers.join(',');
+  if (typeof map.getCenter === 'function') {
+    const center = map.getCenter();
+    if (center) {
+      container.dataset.mapCenter = `${center.lng.toFixed(5)},${center.lat.toFixed(5)}`;
+    }
+  }
+  if (typeof map.getZoom === 'function') {
+    const zoom = map.getZoom();
+    if (typeof zoom === 'number' && Number.isFinite(zoom)) {
+      container.dataset.mapZoom = zoom.toFixed(2);
+    }
+  }
+}
+
 function appendMetaRow(parent: HTMLElement, label: string, value: string): void {
   const row = document.createElement('div');
   row.className = 'flex justify-between gap-3 text-[11px] leading-tight text-slate-600';
@@ -265,6 +304,8 @@ export function FleetMapPanel({
     setMapError(null);
     setTileWarning(mapConfig.warning);
     mapReadyRef.current = false;
+    container.dataset.mapLoaded = 'false';
+    container.dataset.mapResizeCount = '0';
 
     let createdMap: MapLibreMap;
     try {
@@ -512,6 +553,8 @@ export function FleetMapPanel({
       map.on('mouseleave', LAYER_VEHICLES, resetCursor);
 
       mapReadyRef.current = true;
+      container.dataset.mapLoaded = 'true';
+      syncMapDomTelemetry(container, map);
       syncSelectedVehicleOverlay(map, locatedRef.current, selectedIdRef.current, popupRef);
 
       if (!initialFitDoneRef.current && locatedRef.current.length > 0) {
@@ -529,6 +572,7 @@ export function FleetMapPanel({
     };
 
     const handleMoveEnd = () => {
+      syncMapDomTelemetry(container, map);
       if (!map || !onBoundsChangeRef.current) return;
       const b = map.getBounds();
       onBoundsChangeRef.current({
@@ -552,6 +596,8 @@ export function FleetMapPanel({
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
         map.resize();
+        const prevCount = Number(container.dataset.mapResizeCount ?? '0');
+        container.dataset.mapResizeCount = String((Number.isFinite(prevCount) ? prevCount : 0) + 1);
       });
       resizeObserver.observe(container);
     }
@@ -561,6 +607,9 @@ export function FleetMapPanel({
       popupRef.current?.remove();
       popupRef.current = null;
       mapReadyRef.current = false;
+      container.dataset.mapLoaded = 'false';
+      container.dataset.sourcesLoaded = '';
+      container.dataset.layersLoaded = '';
       map.off('load', handleLoad);
       map.off('moveend', handleMoveEnd);
       map.off('error', handleError);
@@ -696,6 +745,9 @@ export function FleetMapPanel({
         <div
           ref={containerRef}
           data-testid="fleet-map-container"
+          data-vehicle-count={String(located.length)}
+          data-geofence-count={String(geofences.length)}
+          data-route-point-count={String(routeGeoJson.orderedPoints.length)}
           className="h-full w-full"
           aria-label="Interactive fleet telemetry map"
         />

@@ -82,15 +82,15 @@ export default function GeofencingPage() {
       setGeofences(g);
       setEvents(e);
       setLiveVehicles(v);
-      if (!assignVehicleId && v.length > 0) {
-        setAssignVehicleId(v[0]!.vehicleId);
+      if (v.length > 0) {
+        setAssignVehicleId((prev) => prev || v[0]!.vehicleId);
       }
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load geofences.');
     } finally {
       setLoading(false);
     }
-  }, [apiCall, assignVehicleId]);
+  }, [apiCall]);
 
   useEffect(() => {
     void load();

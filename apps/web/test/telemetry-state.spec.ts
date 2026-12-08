@@ -8,6 +8,7 @@ import {
 import type { ViewportBounds } from '@fleetos/map-core';
 import {
   applyRealtimeTelemetryUpdate,
+  createTelemetryRetentionStore,
   isCoordinateWithinViewport,
   mergeSnapshotWithCachedRealtime,
   reconcileRealtimeTelemetryUpdate,
@@ -257,5 +258,145 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
     );
     expect(step2.vehicles.find((v) => v.vehicleId === 'veh-1')?.telemetry?.speedKmh).toBe(61);
     expect(step2.vehicles.find((v) => v.vehicleId === 'veh-2')?.telemetry?.speedKmh).toBe(72);
+  });
+
+  it('C-19: drops unknown outside-viewport packets without memory growth, preserves exit ordering across bounded LRU eviction, and clears on tenant switch', () => {
+    const store = createTelemetryRetentionStore({
+      maxCachedEntries: 15,
+      maxTimestampEntries: 25,
+    });
+
+    // 1. Seed 1 active visible vehicle inside viewport via snapshot merge
+    let current = store.mergeSnapshot(baseSnapshot, {
+      viewportMode: true,
+      viewportBounds: bounds,
+    });
+    expect(store.getStats().activeCount).toBe(1);
+    expect(store.getStats().timestampCount).toBe(1);
+
+    // 2. Simulate 2,500 outside-viewport telemetry events from unknown vehicles -> ZERO retention growth!
+    for (let i = 0; i < 2500; i += 1) {
+      const res = store.reconcile(
+        current,
+        {
+          vehicleId: `unknown-out-${i}`,
+          deviceId: `dev-out-${i}`,
+          deviceIdentifier: `HW-OUT-${i}`,
+          latitude: 28.61,
+          longitude: 77.2,
+          speedKmh: 40,
+          heading: 0,
+          ignitionOn: true,
+          odometerKm: 100,
+          accuracyMeters: 5,
+          recordedAt: new Date(Date.parse('2026-12-07T10:01:00.000Z') + i * 1000).toISOString(),
+          dataSource: TelemetryDataSource.WEBHOOK,
+          isSimulated: false,
+          connectionStatus: DeviceConnectionStatus.ONLINE,
+        },
+        { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+      );
+      expect(res.action).toBe('ignored_outside_viewport');
+      current = res.vehicles;
+    }
+    expect(store.getStats().cachedCount).toBe(0);
+    expect(store.getStats().timestampCount).toBe(1);
+
+    // 3. Simulate 60 known vehicles that enter, become active, and exit viewport (past maxCached=15 & maxTimestamps=25)
+    for (let i = 0; i < 60; i += 1) {
+      const exitVehId = `known-exit-${i}`;
+      const seeded: LiveVehicleTrackingView[] = [
+        ...current,
+        {
+          ...baseSnapshot[0]!,
+          vehicleId: exitVehId,
+          registrationNumber: `MH14-EX-${i}`,
+          telemetry: {
+            ...baseSnapshot[0]!.telemetry!,
+            vehicleId: exitVehId,
+            latitude: 19.076,
+            longitude: 72.8777,
+            recordedAt: new Date(Date.parse('2026-12-07T10:10:00.000Z') + i * 2000).toISOString(),
+          },
+        },
+      ];
+      const exited = store.reconcile(
+        seeded,
+        {
+          ...seeded[1]!.telemetry!,
+          latitude: 18.4,
+          longitude: 73.9, // Exits bounds
+          recordedAt: new Date(Date.parse('2026-12-07T10:10:01.000Z') + i * 2000).toISOString(),
+        },
+        { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+      );
+      expect(exited.action).toBe('removed_left_viewport');
+      current = exited.vehicles;
+    }
+
+    // Active vehicle stays pinned, caches respect strict upper bounds, and evictions occurred cleanly
+    const stats = store.getStats();
+    expect(stats.cachedCount).toBeLessThanOrEqual(15);
+    expect(stats.timestampCount).toBeLessThanOrEqual(25);
+    expect(stats.evictionCount).toBeGreaterThan(0);
+    expect(store.hasTimestampFor('veh-1')).toBe(true);
+    expect(store.hasTimestampFor('known-exit-59')).toBe(true);
+
+    // 4. Delayed packet for EVEN an evicted exited vehicle (known-exit-0) MUST NOT reappear via retiredFloorMs guard
+    const staleEvicted = store.reconcile(
+      current,
+      {
+        vehicleId: 'known-exit-0',
+        deviceId: 'dev-ex-0',
+        deviceIdentifier: 'HW-EX-0',
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 35,
+        heading: 0,
+        ignitionOn: true,
+        odometerKm: 100,
+        accuracyMeters: 5,
+        recordedAt: '2026-12-07T10:10:00.000Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+        connectionStatus: DeviceConnectionStatus.ONLINE,
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(staleEvicted.action).toBe('ignored_stale');
+    expect(staleEvicted.needsRefresh).toBe(false);
+
+    // 5. Delayed packet for retained recent exit (known-exit-59) MUST also be rejected
+    const staleRecent = store.reconcile(
+      current,
+      {
+        vehicleId: 'known-exit-59',
+        deviceId: 'dev-ex-59',
+        deviceIdentifier: 'HW-EX-59',
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 35,
+        heading: 0,
+        ignitionOn: true,
+        odometerKm: 100,
+        accuracyMeters: 5,
+        recordedAt: '2026-12-07T10:11:00.000Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+        connectionStatus: DeviceConnectionStatus.ONLINE,
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(staleRecent.action).toBe('ignored_stale');
+
+    // 6. Org switch clear() resets all caches & ordering state completely
+    store.clear();
+    expect(store.getStats()).toEqual({
+      cachedCount: 0,
+      timestampCount: 0,
+      activeCount: 0,
+      retiredFloorMs: -Infinity,
+      evictionCount: 0,
+    });
   });
 });

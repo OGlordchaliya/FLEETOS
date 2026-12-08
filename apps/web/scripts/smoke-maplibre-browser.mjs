@@ -16,22 +16,79 @@ const TEST_ORG_ID = '11111111-1111-4111-8111-111111111111';
 const TEST_VEH_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
 const TEST_VEH_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
 
+const ALL_ORG_PERMISSIONS = [
+  'org:read',
+  'org:manage',
+  'users:read',
+  'users:manage',
+  'billing:read',
+  'billing:manage',
+  'vehicles:read',
+  'vehicles:write',
+  'drivers:read',
+  'drivers:pii:read',
+  'drivers:write',
+  'trips:read',
+  'trips:write',
+  'trips:self:update',
+  'telemetry:read',
+  'geofences:read',
+  'geofences:write',
+  'fuel:read',
+  'fuel:write',
+  'maintenance:read',
+  'maintenance:write',
+  'documents:read',
+  'documents:write',
+  'alerts:read',
+  'alerts:manage',
+  'reports:read',
+  'reports:export',
+  'integrations:read',
+  'integrations:manage',
+  'audit:read',
+  'ai:query',
+];
+
+const PRESENTATION_ROUTES = [
+  '/',
+  '/live-tracking',
+  '/geofencing',
+  '/vehicles',
+  '/drivers',
+  '/trips',
+  '/routes',
+  '/fuel',
+  '/maintenance',
+  '/alerts',
+  '/reports',
+  '/analytics',
+  '/documents',
+  '/users',
+  '/integrations',
+  '/ai-assistant',
+  '/settings',
+];
+
 function parseArgs(argv) {
   let screenshotPath = process.env.FLEETOS_SMOKE_SCREENSHOT
     ? path.resolve(process.env.FLEETOS_SMOKE_SCREENSHOT)
     : null;
   let localTiles = process.env.FLEETOS_SMOKE_LOCAL_TILES === 'true';
+  let presentationAudit = process.env.FLEETOS_PRESENTATION_AUDIT === 'true';
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--local-tiles') {
       localTiles = true;
+    } else if (arg === '--presentation-audit') {
+      presentationAudit = true;
     } else if (arg === '--screenshot' && argv[i + 1]) {
       screenshotPath = path.resolve(argv[i + 1]);
       i += 1;
     }
   }
-  return { screenshotPath, localTiles };
+  return { screenshotPath, localTiles, presentationAudit };
 }
 
 function createSolidPng(width, height, r, g, b) {
@@ -58,8 +115,8 @@ function createSolidPng(width, height, r, g, b) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB color type
+  ihdr[8] = 8;
+  ihdr[9] = 2;
 
   const rowSize = 1 + width * 3;
   const raw = Buffer.alloc(rowSize * height);
@@ -250,6 +307,15 @@ const PLAYBACK = {
   ],
 };
 
+const DASHBOARD_FIXTURE = {
+  vehicles: { total: 2, active: 1, moving: 1, stopped: 0, maintenance: 0, inactive: 1 },
+  trips: { inProgress: 1, plannedOrAssigned: 0, delayed: 0, completed: 4 },
+  alerts: { open: 0, critical: 0 },
+  drivers: { total: 2, available: 1 },
+  fuelLast30Days: { totalLiters: 420, totalCost: 42000, containsEstimatedData: false },
+  maintenanceLast30Days: { totalCost: 12000, upcomingSchedulesCount: 1 },
+};
+
 async function waitForHttpReady(url, timeoutMs = 20000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -324,8 +390,16 @@ function fulfillJson(client, requestId, status, origin, obj) {
   });
 }
 
+function parseCenter(centerText) {
+  const [lngStr, latStr] = String(centerText ?? '').split(',');
+  const lng = Number(lngStr);
+  const lat = Number(latStr);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+  return { lng, lat };
+}
+
 async function main() {
-  const { screenshotPath, localTiles } = parseArgs(process.argv.slice(2));
+  const { screenshotPath, localTiles, presentationAudit } = parseArgs(process.argv.slice(2));
 
   const nextBuildIdPath = path.join(WEB_DIR, '.next', 'BUILD_ID');
   if (!fs.existsSync(nextBuildIdPath)) {
@@ -389,7 +463,10 @@ async function main() {
 
     const uncaughtErrors = [];
     const tileResponses = [];
+    const tileLoadingFailures = [];
+    const tileRequestIds = new Set();
     const nonTileErrors = [];
+    let filteredSocketErrors = 0;
 
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
@@ -409,26 +486,40 @@ async function main() {
     await cdp.send('Fetch.enable', { patterns: fetchPatterns });
 
     cdp.on('Runtime.exceptionThrown', (params) => {
-      uncaughtErrors.push(params.exceptionDetails?.text ?? 'Unknown Runtime Exception');
+      uncaughtErrors.push(
+        params.exceptionDetails?.exception?.description ??
+          params.exceptionDetails?.text ??
+          'Unknown Runtime Exception',
+      );
     });
     cdp.on('Log.entryAdded', (params) => {
       const entry = params.entry;
-      if (
-        entry &&
-        entry.level === 'error' &&
-        !entry.text?.includes('socket.io') &&
-        !entry.text?.includes('4000') &&
-        !entry.url?.includes('favicon.ico')
-      ) {
-        nonTileErrors.push(`[Log:${entry.source}] ${entry.text} (${entry.url ?? ''})`);
+      if (!entry || entry.level !== 'error' || entry.url?.includes('favicon.ico')) return;
+      if (entry.text?.includes('socket.io') || entry.text?.includes('localhost:4000')) {
+        filteredSocketErrors += 1;
+        return;
       }
+      nonTileErrors.push(`[Log:${entry.source}] ${entry.text} (${entry.url ?? ''})`);
     });
     cdp.on('Runtime.consoleAPICalled', (params) => {
       if (params.type === 'error') {
         const msg = (params.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ');
-        if (!msg.includes('socket.io') && !msg.includes('WebSocket')) {
-          nonTileErrors.push(msg);
+        if (msg.includes('socket.io') || msg.includes('WebSocket connection to')) {
+          filteredSocketErrors += 1;
+          return;
         }
+        nonTileErrors.push(msg);
+      }
+    });
+    cdp.on('Network.requestWillBeSent', (params) => {
+      const url = params.request?.url ?? '';
+      if (url.includes('tile.openstreetmap.org')) {
+        tileRequestIds.add(params.requestId);
+      }
+    });
+    cdp.on('Network.loadingFailed', (params) => {
+      if (tileRequestIds.has(params.requestId) && params.errorText !== 'net::ERR_ABORTED') {
+        tileLoadingFailures.push({ requestId: params.requestId, errorText: params.errorText });
       }
     });
     cdp.on('Network.responseReceived', (params) => {
@@ -437,8 +528,10 @@ async function main() {
         tileResponses.push({ url, status: params.response.status });
       }
     });
+
     cdp.on('Fetch.requestPaused', async (params) => {
-      const url = params.request.url;
+      try {
+        const url = params.request.url;
       if (url.includes('tile.openstreetmap.org') && tilePngBase64) {
         await cdp.send('Fetch.fulfillRequest', {
           requestId: params.requestId,
@@ -477,47 +570,103 @@ async function main() {
           user: { id: 'u1', email: 'ops@fleetos.local', fullName: 'Smoke Admin', isPlatformSuperAdmin: false },
           activeOrganization: { id: TEST_ORG_ID, name: 'Smoke Org', slug: 'smoke', timezone: 'UTC', currency: 'INR', distanceUnit: 'KM' },
           role: 'ORG_OWNER',
-          permissions: ['telemetry:read', 'geofences:read'],
+          permissions: ALL_ORG_PERMISSIONS,
           memberships: [],
         });
+      } else if (url.includes('/dashboard/summary')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, DASHBOARD_FIXTURE);
       } else if (url.includes('/gps/live') || url.includes('/gps/spatial/viewport')) {
         await fulfillJson(cdp, params.requestId, 200, origin, LIVE_VEHICLES);
+      } else if (url.includes('/geofences/events')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, []);
       } else if (url.includes('/geofences')) {
         await fulfillJson(cdp, params.requestId, 200, origin, GEOFENCES);
       } else if (url.includes('/playback')) {
         await fulfillJson(cdp, params.requestId, 200, origin, PLAYBACK);
+      } else if (url.includes('/reports/')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, {
+          title: 'Fleet Utilization Report',
+          generatedAt: '2026-12-07T00:00:00.000Z',
+          columns: ['registrationNumber', 'vehicleName', 'distanceTravelledKm', 'tripCount'],
+          rows: [],
+          containsSimulatedData: false,
+          containsEstimatedData: false,
+        });
+      } else if (url.includes('/organizations/entitlements')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, {
+          planTier: 'PRO',
+          status: 'ACTIVE',
+          usage: { vehicles: 2, users: 1 },
+          limits: { maxVehicles: 50, maxUsers: 25, maxGpsDevices: 50, telemetryRetentionDays: 180 },
+        });
+      } else if (url.includes('/organizations/current') || url.includes('/settings')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, {
+          id: TEST_ORG_ID,
+          name: 'Smoke Org',
+          slug: 'smoke',
+          timezone: 'UTC',
+          currency: 'INR',
+          distanceUnit: 'KM',
+        });
       } else {
-        await fulfillJson(cdp, params.requestId, 200, origin, {});
+        await fulfillJson(cdp, params.requestId, 200, origin, []);
+      }
+      } catch (err) {
+        if (!String(err).includes('Invalid InterceptionId')) {
+          throw err;
+        }
       }
     });
 
     await cdp.send('Page.navigate', { url: `${origin}/live-tracking` });
 
-    let state = null;
-    for (let i = 0; i < 40; i += 1) {
+    // Wait for MapLibre initialization, style load, WebGL context, GeoJSON layers, and vehicles
+    let initialState = null;
+    for (let i = 0; i < 45; i += 1) {
       const evalRes = await cdp.send('Runtime.evaluate', {
         expression: `(() => {
+          const container = document.querySelector('[data-testid="fleet-map-container"]');
           const canvas = document.querySelector('canvas.maplibregl-canvas');
           const zoomIn = document.querySelector('button.maplibregl-ctrl-zoom-in');
           const vItem = Array.from(document.querySelectorAll('li')).find(el => el.textContent?.includes('MH12-REAL-1'));
+          const gl = canvas ? (canvas.getContext('webgl2') || canvas.getContext('webgl')) : null;
           return {
+            loaded: container?.dataset?.mapLoaded === 'true',
+            sourcesLoaded: (container?.dataset?.sourcesLoaded ?? '').split(',').filter(Boolean),
+            layersLoaded: (container?.dataset?.layersLoaded ?? '').split(',').filter(Boolean),
+            vehicleCount: container?.dataset?.vehicleCount ?? '0',
+            geofenceCount: container?.dataset?.geofenceCount ?? '0',
             hasCanvas: !!canvas,
             canvasRect: canvas ? canvas.getBoundingClientRect().toJSON() : null,
+            webgl: gl ? {
+              ok: !gl.isContextLost(),
+              version: String(gl.getParameter(gl.VERSION) ?? ''),
+              renderer: String(gl.getParameter(gl.RENDERER) ?? ''),
+            } : { ok: false, version: '', renderer: '' },
             hasZoomIn: !!zoomIn,
             hasVehicleListItem: !!vItem,
           };
         })()`,
         returnByValue: true,
       });
-      state = evalRes.result?.value;
-      if (state?.hasCanvas && state?.hasZoomIn && state?.hasVehicleListItem && state.canvasRect.width > 100) {
+      initialState = evalRes.result?.value;
+      if (
+        initialState?.loaded &&
+        initialState?.hasCanvas &&
+        initialState?.webgl?.ok &&
+        initialState?.hasZoomIn &&
+        initialState?.hasVehicleListItem &&
+        initialState.sourcesLoaded.includes('fleetos-vehicles') &&
+        initialState.sourcesLoaded.includes('fleetos-geofences') &&
+        initialState.sourcesLoaded.includes('fleetos-route')
+      ) {
         break;
       }
       await new Promise((r) => setTimeout(r, 400));
     }
 
-    if (!state?.hasCanvas || state.canvasRect.width <= 100 || state.canvasRect.height <= 100) {
-      throw new Error(`MapLibre canvas did not initialize properly: ${JSON.stringify(state)}`);
+    if (!initialState?.loaded || !initialState?.hasCanvas || !initialState?.webgl?.ok) {
+      throw new Error(`MapLibre initialization/WebGL/style check failed: ${JSON.stringify(initialState)}`);
     }
 
     const workerCheck = await cdp.send('Runtime.evaluate', {
@@ -530,10 +679,7 @@ async function main() {
       returnByValue: true,
     });
 
-    // Wait briefly for initial tiles + MapLibre 'load' event
-    await new Promise((r) => setTimeout(r, 3000));
-
-    // Select MH12-REAL-1 -> triggers GeoJSON popup & route playback
+    // Select MH12-REAL-1 -> triggers GeoJSON popup + route geometry visualization
     await cdp.send('Runtime.evaluate', {
       expression: `(() => {
         const li = Array.from(document.querySelectorAll('li')).find(el => el.textContent?.includes('MH12-REAL-1'));
@@ -544,16 +690,23 @@ async function main() {
     await new Promise((r) => setTimeout(r, 2000));
 
     const beforeNav = await cdp.send('Runtime.evaluate', {
-      expression: `(() => ({
-        scale: document.querySelector('.maplibregl-ctrl-scale')?.textContent ?? '',
-        popupText: document.querySelector('.maplibregl-popup-content')?.textContent ?? '',
-        hasPlaybackBanner: document.body.innerText.includes('2.85 km'),
-        tileWarning: document.body.innerText.includes('Map tile or style resource failed') || document.body.innerText.includes('Worker failed'),
-      }))()`,
+      expression: `(() => {
+        const c = document.querySelector('[data-testid="fleet-map-container"]');
+        return {
+          scale: document.querySelector('.maplibregl-ctrl-scale')?.textContent ?? '',
+          mapCenter: c?.dataset?.mapCenter ?? '',
+          mapZoom: Number(c?.dataset?.mapZoom ?? '0'),
+          mapResizeCount: Number(c?.dataset?.mapResizeCount ?? '0'),
+          routePointCount: c?.dataset?.routePointCount ?? '0',
+          popupText: document.querySelector('.maplibregl-popup-content')?.textContent ?? '',
+          hasPlaybackBanner: document.body.innerText.includes('2.85 km'),
+          tileWarning: document.body.innerText.includes('Map tile or style resource failed') || document.body.innerText.includes('Worker failed'),
+        };
+      })()`,
       returnByValue: true,
     });
 
-    // Click zoom-in twice + drag pan across top-left canvas
+    // Zoom in twice and wait for zoom settle
     await cdp.send('Runtime.evaluate', {
       expression: `document.querySelector('button.maplibregl-ctrl-zoom-in')?.click()`,
     });
@@ -561,21 +714,53 @@ async function main() {
     await cdp.send('Runtime.evaluate', {
       expression: `document.querySelector('button.maplibregl-ctrl-zoom-in')?.click()`,
     });
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 900));
 
-    const cx = Math.round(state.canvasRect.left + 80);
-    const cy = Math.round(state.canvasRect.top + 80);
+    const afterZoom = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const c = document.querySelector('[data-testid="fleet-map-container"]');
+        return {
+          scale: document.querySelector('.maplibregl-ctrl-scale')?.textContent ?? '',
+          mapZoom: Number(c?.dataset?.mapZoom ?? '0'),
+          mapCenter: c?.dataset?.mapCenter ?? '',
+        };
+      })()`,
+      returnByValue: true,
+    });
+
+    // Drag pan canvas smoothly on empty top-left corner and verify geographic center shifts
+    const cx = Math.round(initialState.canvasRect.left + 80);
+    const cy = Math.round(initialState.canvasRect.top + 80);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + 90, y: cy + 40, button: 'left' });
-    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx + 90, y: cy + 40, button: 'left', clickCount: 1 });
-    await new Promise((r) => setTimeout(r, 1500));
+    for (let s = 1; s <= 6; s += 1) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: cx + s * 20,
+        y: cy + s * 12,
+        button: 'left',
+      });
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: cx + 120,
+      y: cy + 72,
+      button: 'left',
+      clickCount: 1,
+    });
+    await new Promise((r) => setTimeout(r, 1400));
 
-    const afterNav = await cdp.send('Runtime.evaluate', {
-      expression: `(() => ({
-        scale: document.querySelector('.maplibregl-ctrl-scale')?.textContent ?? '',
-        tileWarning: document.body.innerText.includes('Map tile or style resource failed') || document.body.innerText.includes('Map initialization failed'),
-        attrib: document.querySelector('.maplibregl-ctrl-attrib')?.textContent ?? '',
-      }))()`,
+    const afterPan = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const c = document.querySelector('[data-testid="fleet-map-container"]');
+        return {
+          scale: document.querySelector('.maplibregl-ctrl-scale')?.textContent ?? '',
+          mapCenter: c?.dataset?.mapCenter ?? '',
+          mapZoom: Number(c?.dataset?.mapZoom ?? '0'),
+          attrib: document.querySelector('.maplibregl-ctrl-attrib')?.textContent ?? '',
+          tileWarning: document.body.innerText.includes('Map tile or style resource failed') || document.body.innerText.includes('Map initialization failed'),
+        };
+      })()`,
       returnByValue: true,
     });
 
@@ -585,19 +770,129 @@ async function main() {
       fs.writeFileSync(screenshotPath, Buffer.from(shot.data, 'base64'));
     }
 
-    const tileOkCount = tileResponses.filter((t) => t.status === 200).length;
+    // Resize viewport -> verify canvas dims + ResizeObserver map.resize() callback count increase
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 820,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    const afterResize = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const c = document.querySelector('[data-testid="fleet-map-container"]');
+        const canvas = document.querySelector('canvas.maplibregl-canvas');
+        return {
+          width: canvas ? Math.round(canvas.getBoundingClientRect().width) : 0,
+          mapResizeCount: Number(c?.dataset?.mapResizeCount ?? '0'),
+        };
+      })()`,
+      returnByValue: true,
+    });
+
+    // Navigate away via client link -> verify MapLibre resource unmount cleanup
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 1000,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await cdp.send('Runtime.evaluate', {
+      expression: `document.querySelector('a[href="/alerts"]')?.click()`,
+    });
+    let cleanupCheck = null;
+    for (let i = 0; i < 20; i += 1) {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `(() => ({
+          pathname: window.location.pathname,
+          hasMapCanvas: !!document.querySelector('canvas.maplibregl-canvas'),
+        }))()`,
+        returnByValue: true,
+      });
+      cleanupCheck = res.result?.value;
+      if (cleanupCheck?.pathname === '/alerts' && !cleanupCheck?.hasMapCanvas) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    // Optional presentation readiness audit across all 17 routes & desktop/mobile viewports
+    const presentationResults = [];
+    if (presentationAudit) {
+      for (const vp of [
+        { name: 'desktop', width: 1280, height: 900, mobile: false },
+        { name: 'mobile', width: 390, height: 844, mobile: true },
+      ]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 1,
+          mobile: vp.mobile,
+        });
+        const routesToVisit = vp.name === 'desktop' ? PRESENTATION_ROUTES : ['/', '/live-tracking', '/geofencing', '/vehicles'];
+        for (const route of routesToVisit) {
+          await cdp.send('Page.navigate', { url: `${origin}${route}` });
+          let routeVal = null;
+          for (let attempt = 0; attempt < 15; attempt += 1) {
+            await new Promise((r) => setTimeout(r, 250));
+            const routeRes = await cdp.send('Runtime.evaluate', {
+              expression: `(() => ({
+                path: window.location.pathname,
+                hasHeading: !!document.querySelector('h1'),
+                heading: document.querySelector('h1')?.textContent?.trim() ?? '',
+                overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+                hasMobileDrawerTrigger: !!document.querySelector('button[aria-label="Open navigation menu"]'),
+              }))()`,
+              returnByValue: true,
+            });
+            routeVal = routeRes.result?.value;
+            if (routeVal?.hasHeading && routeVal.path === route) {
+              break;
+            }
+          }
+          presentationResults.push({ viewport: vp.name, ...routeVal });
+        }
+      }
+    }
+
+    const tileOkCount = tileResponses.filter((t) => t.status >= 200 && t.status < 300).length;
+    const tileFailedCount =
+      tileResponses.filter((t) => t.status >= 400).length + tileLoadingFailures.length;
+    const beforeCenterObj = parseCenter(beforeNav.result?.value?.mapCenter);
+    const afterPanCenterObj = parseCenter(afterPan.result?.value?.mapCenter);
+    const centerMovedDelta =
+      beforeCenterObj && afterPanCenterObj
+        ? Math.hypot(afterPanCenterObj.lng - beforeCenterObj.lng, afterPanCenterObj.lat - beforeCenterObj.lat)
+        : 0;
+
     const summary = {
       browserPath,
       origin,
-      localTiles,
-      canvas: state.canvasRect,
+      tileMode: localTiles ? 'fixture-local-png' : 'external-osm',
+      webgl: initialState.webgl,
+      canvas: initialState.canvasRect,
+      sourcesLoaded: initialState.sourcesLoaded,
+      layersLoaded: initialState.layersLoaded,
+      vehicleCount: Number(initialState.vehicleCount),
+      geofenceCount: Number(initialState.geofenceCount),
+      routePointCount: Number(beforeNav.result?.value?.routePointCount ?? '0'),
       workerCheck: workerCheck.result?.value,
       beforeNav: beforeNav.result?.value,
-      afterNav: afterNav.result?.value,
+      afterZoom: afterZoom.result?.value,
+      afterPan: afterPan.result?.value,
+      centerMovedDelta,
+      afterResize: {
+        ...afterResize.result?.value,
+        initialWidth: Math.round(initialState.canvasRect.width),
+      },
+      cleanupCheck,
       tileResponsesCount: tileResponses.length,
       tileOkCount,
+      tileFailedCount,
+      filteredSocketErrors,
       uncaughtErrors,
       nonTileConsoleErrors: nonTileErrors,
+      ...(presentationAudit ? { presentationResults } : {}),
       ...(screenshotPath ? { screenshotPath } : {}),
     };
     console.log(JSON.stringify(summary, null, 2));
@@ -605,23 +900,47 @@ async function main() {
     if (nonTileErrors.length > 0 || uncaughtErrors.length > 0) {
       throw new Error(`Console/runtime errors detected: ${JSON.stringify({ uncaughtErrors, nonTileErrors })}`);
     }
-    if (workerCheck.result?.value?.status !== 200 || (workerCheck.result?.value?.bytes ?? 0) < 100000) {
-      throw new Error(`MapLibre worker check failed: ${JSON.stringify(workerCheck.result?.value)}`);
+    if (!localTiles && tileFailedCount > 0) {
+      throw new Error(`External tile request failures detected (${tileFailedCount}): ${JSON.stringify({ tileResponses: tileResponses.filter((t) => t.status >= 400), tileLoadingFailures })}`);
     }
     if (tileOkCount === 0) {
       throw new Error('Expected at least 1 HTTP 200 raster map tile response.');
     }
+    if (workerCheck.result?.value?.status !== 200 || (workerCheck.result?.value?.bytes ?? 0) < 100000) {
+      throw new Error(`MapLibre worker check failed: ${JSON.stringify(workerCheck.result?.value)}`);
+    }
+    if (!initialState.layersLoaded.includes('fleetos-vehicle-points') || !initialState.layersLoaded.includes('fleetos-geofences-fill') || !initialState.layersLoaded.includes('fleetos-route-line')) {
+      throw new Error(`Expected rendered GeoJSON layers missing: ${JSON.stringify(initialState.layersLoaded)}`);
+    }
     if (!beforeNav.result?.value?.popupText?.includes('MH12-REAL-1') || !beforeNav.result?.value?.popupText?.includes('Asha Patil')) {
       throw new Error(`Expected MapLibre popup with MH12-REAL-1 & Asha Patil, got: ${JSON.stringify(beforeNav.result?.value)}`);
     }
-    if (!beforeNav.result?.value?.hasPlaybackBanner) {
-      throw new Error(`Expected route playback summary (2.85 km), got: ${JSON.stringify(beforeNav.result?.value)}`);
+    if (!beforeNav.result?.value?.hasPlaybackBanner || Number(beforeNav.result?.value?.routePointCount) !== 3) {
+      throw new Error(`Expected route geometry and playback summary (2.85 km), got: ${JSON.stringify(beforeNav.result?.value)}`);
     }
-    if (afterNav.result?.value?.scale === beforeNav.result?.value?.scale) {
-      throw new Error(`Expected scale change after zoom controls, got: ${JSON.stringify({ before: beforeNav.result?.value?.scale, after: afterNav.result?.value?.scale })}`);
+    if (!(afterZoom.result?.value?.mapZoom > beforeNav.result?.value?.mapZoom) || afterZoom.result?.value?.scale === beforeNav.result?.value?.scale) {
+      throw new Error(`Expected zoom level & scale progression, got: ${JSON.stringify({ before: beforeNav.result?.value, afterZoom: afterZoom.result?.value })}`);
     }
-    if (afterNav.result?.value?.tileWarning) {
-      throw new Error(`MapLibre warning banner present: ${JSON.stringify(afterNav.result?.value)}`);
+    if (centerMovedDelta <= 0.0005) {
+      throw new Error(`Expected geographic map center change after drag pan, got delta=${centerMovedDelta}`);
+    }
+    if (
+      afterResize.result?.value?.width === Math.round(initialState.canvasRect.width) ||
+      !(afterResize.result?.value?.mapResizeCount > beforeNav.result?.value?.mapResizeCount)
+    ) {
+      throw new Error(`Expected map container resize & ResizeObserver callback, got: ${JSON.stringify(afterResize.result?.value)}`);
+    }
+    if (!cleanupCheck?.pathname?.includes('/alerts') || cleanupCheck?.hasMapCanvas) {
+      throw new Error(`Expected MapLibre canvas cleanup on navigation away, got: ${JSON.stringify(cleanupCheck)}`);
+    }
+    if (afterPan.result?.value?.tileWarning) {
+      throw new Error(`MapLibre warning banner present: ${JSON.stringify(afterPan.result?.value)}`);
+    }
+    if (presentationAudit) {
+      const broken = presentationResults.filter((r) => !r.hasHeading || r.overflowPx > 2);
+      if (broken.length > 0) {
+        throw new Error(`Presentation responsiveness/route audit found issues: ${JSON.stringify(broken)}`);
+      }
     }
   } finally {
     try { cdp?.close(); } catch {}

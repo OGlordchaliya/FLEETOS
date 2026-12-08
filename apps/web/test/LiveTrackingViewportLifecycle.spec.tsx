@@ -562,4 +562,77 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
       expect(screen.getByText(/Speed: 66 km\/h/i)).toBeTruthy();
     });
   });
+
+  it('C-19: handles 1,000 outside-viewport telemetry events without extra fetches, retains known exit ordering, and preserves active vehicles', async () => {
+    const v1 = makeVehicle('veh-1', 'MH12-0001', 19.076, 72.8777, '2026-12-07T10:00:00.000Z');
+    apiCallMock.mockImplementation(async (path: string) => {
+      if (path === '/gps/live' || path.startsWith('/gps/spatial/viewport')) return [v1];
+      return [];
+    });
+
+    render(<LiveTrackingPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1');
+    });
+
+    const sock = harness.sockets[0]!;
+    act(() => {
+      sock.trigger('connect');
+      harness.emitBounds({ west: 72.8, south: 19.0, east: 72.95, north: 19.15 });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Viewport Filter: OFF/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Viewport Filter: ON/i })).toBeTruthy();
+    });
+
+    apiCallMock.mockClear();
+
+    // Flood 1,000 unknown outside-viewport packets -> zero refreshes, veh-1 intact
+    act(() => {
+      for (let i = 0; i < 1000; i += 1) {
+        sock.trigger('telemetry:update', {
+          vehicleId: `outside-flood-${i}`,
+          organizationId: 'org-1',
+          deviceId: `dev-out-${i}`,
+          deviceIdentifier: `HW-OUT-${i}`,
+          latitude: 28.6,
+          longitude: 77.2,
+          speedKmh: 50,
+          heading: 0,
+          ignitionOn: true,
+          odometerKm: 100,
+          accuracyMeters: 5,
+          recordedAt: '2026-12-07T10:05:00.000Z',
+          dataSource: TelemetryDataSource.WEBHOOK,
+          isSimulated: false,
+          connectionStatus: DeviceConnectionStatus.ONLINE,
+        });
+      }
+    });
+
+    expect(apiCallMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-1');
+
+    // veh-1 exits at 10:06, delayed frame at 10:04 must NOT resurrect or fetch
+    act(() => {
+      sock.trigger('telemetry:update', {
+        ...v1.telemetry!,
+        organizationId: 'org-1',
+        latitude: 18.3,
+        longitude: 73.9,
+        recordedAt: '2026-12-07T10:06:00.000Z',
+      });
+      sock.trigger('telemetry:update', {
+        ...v1.telemetry!,
+        organizationId: 'org-1',
+        latitude: 19.076,
+        longitude: 72.8777,
+        recordedAt: '2026-12-07T10:04:00.000Z',
+      });
+    });
+
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('');
+    expect(apiCallMock).not.toHaveBeenCalled();
+  });
 });

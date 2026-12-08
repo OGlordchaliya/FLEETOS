@@ -21,9 +21,8 @@ import {
 import { ApiClientError, WS_BASE_URL } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import {
+  createTelemetryRetentionStore,
   isValidViewportBounds,
-  mergeSnapshotWithCachedRealtime,
-  reconcileRealtimeTelemetryUpdate,
   VIEWPORT_REFRESH_DEBOUNCE_MS,
 } from '@/lib/telemetry-state';
 
@@ -65,8 +64,7 @@ export default function LiveTrackingPage() {
   viewportModeRef.current = viewportMode;
   const viewportBoundsRef = useRef<ViewportBounds | null>(null);
 
-  const latestTimestampsRef = useRef<Map<string, number>>(new Map());
-  const cachedRealtimeRef = useRef<Map<string, NormalizedTelemetry>>(new Map());
+  const retentionStoreRef = useRef(createTelemetryRetentionStore());
 
   const requestEpochRef = useRef(0);
   const refreshInFlightRef = useRef(false);
@@ -131,10 +129,9 @@ export default function LiveTrackingPage() {
         if (epoch !== requestEpochRef.current) return;
 
         commitVehicles(
-          mergeSnapshotWithCachedRealtime(liveData, cachedRealtimeRef.current, {
+          retentionStoreRef.current.mergeSnapshot(liveData, {
             viewportMode: viewportModeRef.current,
             viewportBounds: viewportBoundsRef.current,
-            latestTimestamps: latestTimestampsRef.current,
           }),
         );
         setGeofences(gfData);
@@ -180,8 +177,7 @@ export default function LiveTrackingPage() {
       clearDebounceTimer();
       refreshInFlightRef.current = false;
       queuedSilentRefreshRef.current = false;
-      latestTimestampsRef.current.clear();
-      cachedRealtimeRef.current.clear();
+      retentionStoreRef.current.clear();
       viewportModeRef.current = false;
       viewportBoundsRef.current = null;
       setViewportMode(false);
@@ -197,6 +193,7 @@ export default function LiveTrackingPage() {
     if (!session?.accessToken) {
       requestEpochRef.current += 1;
       clearDebounceTimer();
+      retentionStoreRef.current.clear();
       commitVehicles([]);
       setGeofences([]);
       setLoading(false);
@@ -273,25 +270,15 @@ export default function LiveTrackingPage() {
       }
     };
 
-    // Pure event-layer reconciliation (C-16): compute next state outside React updaters before committing
+    // Pure event-layer reconciliation (C-16 + C-19): compute next state outside React updaters with bounded cache retention
     const handleTelemetryUpdate = (update: NormalizedTelemetry) => {
       if (disposed || activeOrgIdRef.current !== orgId) return;
 
-      const result = reconcileRealtimeTelemetryUpdate(vehiclesRef.current, update, {
+      const result = retentionStoreRef.current.reconcile(vehiclesRef.current, update, {
         viewportMode: viewportModeRef.current,
         viewportBounds: viewportBoundsRef.current,
-        latestTimestamps: latestTimestampsRef.current,
         expectedOrganizationId: orgId,
       });
-
-      if (
-        result.action !== 'ignored_stale' &&
-        result.action !== 'ignored_invalid' &&
-        result.action !== 'ignored_cross_tenant' &&
-        result.action !== 'ignored_duplicate'
-      ) {
-        cachedRealtimeRef.current.set(update.vehicleId, update);
-      }
 
       if (result.vehicles !== vehiclesRef.current) {
         commitVehicles(result.vehicles);
