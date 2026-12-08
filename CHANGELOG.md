@@ -2,6 +2,14 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.8.1-phaseC-settlement] - 2026-12-08
+### Fixed / Added
+- Completed consolidated Phase C final settlement (`C-14`–`C-19`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:
+  - `C-19`: Added bounded `TelemetryRetentionStore` (`MAX_CACHED_TELEMETRY_ENTRIES = 500`, `MAX_HIGH_WATER_TIMESTAMP_ENTRIES = 2000`, monotonic `retiredFloorMs` watermark floor) in `apps/web/src/lib/telemetry-state.ts`, integrated into `apps/web/src/app/live-tracking/page.tsx` and verified with 2,500-event & 1,000-event flood/eviction/ordering tests.
+  - `C-17`: Upgraded `apps/web/scripts/smoke-maplibre-browser.mjs` to an 18-check headless WebGL smoke + `--presentation-audit` across all 17 desktop & 4 mobile routes with separate external OSM (`57/57` HTTP `200`) and fixture PNG (`65/65` HTTP `200`) reporting, documented in `docs/MAPLIBRE_BROWSER_TESTING.md`.
+  - `C-18`: Reconciled project markdown docs and added `PHASE_C_FINAL_REMEDIATION_REPORT.md`.
+- Verified locally (`73 passed | 10 skipped` Vitest + external OSM & fixture presentation browser runs) and in GitHub Actions Run `48096585128` (`5448c6a`, Steps `1`–`14` & `26`–`29`, `postgis/postgis:16-3.4`).
+
 ## [0.8.0-phaseC] - 2026-12-07
 ### Added / Fixed
 - Completed Phase C (`C-01`–`C-18`) MapLibre GL JS replacement, PostGIS spatial schema (`migration 20261207000001_postgis_spatial_infrastructure`), 5 `GiST` indexes, tenant-safe spatial viewport/nearby/geofence queries, and PostGIS geofencing (`PATCH /geofences/:id`, `ST_Covers` / `ST_DWithin` + `FOR UPDATE`).

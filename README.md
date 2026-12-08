@@ -4,8 +4,8 @@ FleetOS is a multi-tenant, security-first fleet management platform spanning Web
 
 ## Status
 
-- **Completed & Verified Phases:** **Phase A** (Foundation & Auth/RBAC Baseline), **Phase B** (Fail-Closed 25-Table PostgreSQL RLS, Dual-Role `fleetos_app` / `fleetos_auth`, Raw-Body HMAC Webhooks — CI Run `47751458291`), and **Phase C** (MapLibre GL JS, PostGIS `SRID 4326` + `GiST` Spatial Queries & Geofencing, Live Tracking WS Lifecycle & Viewport Reconciliation, Reproducible Headless Browser Smoke `C-01`–`C-18` — CI Run `47885274664`).
-- **Next Gate:** **Phase D** (Redis/BullMQ Queue Workers & Commercial OEM GPS Hardware Adapters) remains unstarted pending explicit user approval. See [PROJECT_STATUS.md](./PROJECT_STATUS.md), [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), and [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md).
+- **Completed & Verified Phases:** **Phase A** (Foundation & Auth/RBAC Baseline), **Phase B** (Fail-Closed 25-Table PostgreSQL RLS, Dual-Role `fleetos_app` / `fleetos_auth`, Raw-Body HMAC Webhooks — CI Run `47751458291`), and **Phase C** (MapLibre GL JS, PostGIS `SRID 4326` + `GiST` Spatial Queries & Geofencing, Live Tracking WS Lifecycle, Bounded Cache Retention, 18-Check Browser Smoke `C-01`–`C-19` — CI Run `48096585128`; **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**).
+- **Next Gate:** **Phase D** (Redis/BullMQ Queue Workers & Commercial OEM GPS Hardware Adapters) remains unstarted pending explicit Project Owner approval. See [PROJECT_STATUS.md](./PROJECT_STATUS.md), [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md), and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md).
 
 ## Verification Commands
 

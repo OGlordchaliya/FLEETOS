@@ -1,6 +1,6 @@
-# FleetOS — Real-Time Tracking & Historical Playback Design (`C-08`, `C-09`, `C-10`, `C-14`, `C-15`, `C-16`)
+# FleetOS — Real-Time Tracking & Historical Playback Design (`C-08`, `C-09`, `C-10`, `C-14`, `C-15`, `C-16`, `C-19`)
 
-**Date:** 2026-12-07
+**Date:** 2026-12-08
 
 ## 1. WebSocket Authorization & Room Isolation (`TelemetryGateway` — `/telemetry`)
 `apps/api/src/gps/telemetry.gateway.ts` enforces zero-trust WebSocket handshakes:
@@ -17,7 +17,7 @@
 
 ## 2. Frontend Connection Lifecycle, Viewport Sync & Pure State Reconciliation (`live-tracking/page.tsx`)
 - **Viewport-Decoupled Socket Lifecycle (`C-14`):** Socket.IO connection `useEffect` depends strictly on `[commitVehicles, session?.accessToken, session?.activeOrganization.id]` while ref-backed state (`viewportBoundsRef`, `viewportModeRef`, `loadSnapshotRef`, `scheduleDebouncedRefreshRef`, `apiCallRef`) keeps pan/zoom/filter interactions from tearing down or recreating sockets. Cleanup unregisters every listener (`socket.off`, `socket.io.off`) and calls `socket.disconnect()`, `connect_error` auth failures disconnect unauthorized sockets & refresh session once, and org switches clear all caches and drop prior-epoch HTTP responses.
-- **Deterministic Viewport Membership & Metadata Refresh (`C-15`):** `reconcileRealtimeTelemetryUpdate()` & `mergeSnapshotWithCachedRealtime()` reject cross-tenant (`organizationId` mismatch), stale (`incomingTs < maxKnownTs`), and duplicate payloads, update existing visible vehicles incrementally, immediately remove exited vehicles while retaining high-water timestamps, trigger `350ms` debounced + coalesced `/gps/spatial/viewport` enrichment fetches for entering unknown vehicles without fabricating metadata, and preserve existing vehicles if API refreshes fail.
+- **Deterministic Viewport Membership, Bounded Cache Retention & Metadata Refresh (`C-15`, `C-19`):** `TelemetryRetentionStore` (`createTelemetryRetentionStore`, `MAX_CACHED_TELEMETRY_ENTRIES = 500`, `MAX_HIGH_WATER_TIMESTAMP_ENTRIES = 2000`) bounds client-side vehicle/timestamp retention in `apps/web/src/lib/telemetry-state.ts`. Unknown outside-viewport vehicles are neither cached nor added to `latestTimestamps`, active visible vehicles remain pinned, inactive exited vehicles undergo LRU eviction with monotonic `retiredFloorMs` watermark tracking so delayed pre-exit events never resurrect stale vehicles, settled exited payloads prune cleanly on `mergeSnapshot`, and `clear()` resets all state on org switch or expired token. Active `reconcileRealtimeTelemetryUpdate()` / `mergeSnapshotWithCachedRealtime()` enforce tenant (`organizationId`), stale, and duplicate rejection, trigger `350ms` debounced/coalesced `/gps/spatial/viewport` enrichment fetches without fabricating metadata, and preserve existing vehicles if API refreshes fail.
 - **Pure React State Transitions (`C-16`):** Telemetry reconciliation, cache/ref synchronization (`vehiclesRef`, `playbackRef`, `playbackIndexRef`), debounced refresh scheduling, and playback interval completion run cleanly outside React setters via `commitVehicles()`, `commitPlayback()`, and `commitPlaybackIndex()` (verified under `<React.StrictMode>`).
 - **Map Canvas Incremental Updates:** Vehicle markers update via MapLibre `GeoJSONSource.setData()` without re-initializing WebGL map instances.
 

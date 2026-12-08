@@ -44,4 +44,10 @@
    - `@fleetos/api` unit/security specs (`telemetry-gateway.spec.ts`, `spatial-query.spec.ts`, updated geofence & playback specs).
    - `@fleetos/api` real PostGIS integration tests (`apps/api/test/integration/postgis-spatial.integration.spec.ts` run under `test:rls` in GitHub Actions `postgis/postgis:16-3.4`).
 10. **Documentation & Status Gate Update**:
-   - Create/update all 11 required markdown reports + `TESTING_AND_VERIFICATION_REPORT.md` strictly matching executed CI/local results, commit, push, verify live CI green, and deliver Part 8 final report.
+   - Create/update all required markdown reports + `TESTING_AND_VERIFICATION_REPORT.md` + `PHASE_C_FINAL_REMEDIATION_REPORT.md` strictly matching executed CI/local results, commit, push, verify live CI green, and keep formal acceptance (`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`) gated on explicit Project Owner approval before starting Phase D.
+
+---
+
+## 2. Consolidated Phase C Final Settlement Addendum (`C-14` – `C-19`)
+
+- Subsequent to initial `C-01`–`C-13` delivery, Phase C settlement resolved `C-14` (viewport-decoupled WS lifecycle + auth/org handling), `C-15` (deterministic viewport membership + debounced metadata fetch), `C-16` (pure React state reconciliation outside setters), `C-17` (18-check headless Chromium/Edge MapLibre WebGL smoke & 17-route responsive presentation audit + `docs/MAPLIBRE_BROWSER_TESTING.md`), `C-18` (cross-doc reconciliation & `PHASE_C_FINAL_REMEDIATION_REPORT.md`), and `C-19` (`TelemetryRetentionStore` bounded `500`/`2000` retention with monotonic `retiredFloorMs` watermark), verified on commit `5448c6a` in CI Run `48096585128`.

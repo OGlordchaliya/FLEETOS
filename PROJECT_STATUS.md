@@ -1,7 +1,7 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-07  
-**Current Phase:** Phase C Verified Complete (`C-01` – `C-18`, CI Run `47885274664`) — Awaiting User Approval Before Phase D
+**Current Phase:** Phase C Technical Remediation Complete (`C-01` – `C-19`, CI Run `48096585128`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
 
 ---
 
@@ -19,12 +19,12 @@
 
 ---
 
-## 2. Phase C Acceptance Criteria Status (`C-01` – `C-18`) — **VERIFIED (`47885274664`)**
+## 2. Phase C Acceptance Criteria Status (`C-01` – `C-19`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`** (`48096585128`)
 
-- **MapLibre GL JS, Worker Fix, Clustering, Popups, Playback & Browser Smoke (`C-01..C-03`, `C-08`, `C-10`, `C-17`):** **VERIFIED** (`@fleetos/map-core` `3/3`, `@fleetos/web` `4/4` files / `10/10` tests, `next build` `22/22` routes with `sync:maplibre-worker`, `npm run smoke:maplibre` passing against live OSM `54/54` + `--local-tiles` `57/57`, and CI Run `47885274664` Steps `11`–`13`).
-- **WebSocket Gateway Auth, Viewport Stability, Membership Sync & Pure Updaters (`C-09`, `C-14`, `C-15`, `C-16`):** **VERIFIED** (`telemetry-gateway.spec.ts` `2/2`, `telemetry-state.spec.ts` `4/4`, `LiveTrackingViewportLifecycle.spec.tsx` `3/3` including `<React.StrictMode>`, and CI Run `47885274664` Step `12`).
-- **PostGIS Migration `0007`, 5 `GiST` Indexes, Spatial Queries & PostGIS Geofencing (`C-04..C-07`, `C-11`, `C-12`, `C-13`):** **VERIFIED IN CI POSTGIS (`47885274664`, `4d74f36` Steps `8` & `14` `success`, extending `47760108660`, `47761210055`, `47834134287`)** against live `postgis/postgis:16-3.4` (`10` live DB specs across `tenant-rls` and `postgis-spatial` on restricted `fleetos_app` & `fleetos_auth`). Local Windows host lacks PostgreSQL/Docker.
-- **Documentation Reconciliation (`C-18`):** **VERIFIED** across register, status, acceptance, testing, design, and roadmap files.
+- **MapLibre GL JS, Worker Fix, Clustering, Popups, Playback & 18-Check Browser Smoke (`C-01..C-03`, `C-08`, `C-10`, `C-17`):** **VERIFIED** (`@fleetos/map-core` `3/3`, `@fleetos/web` `4/4` files / `12/12` tests, `next build` `22/22` routes with `sync:maplibre-worker`, `npm run smoke:maplibre` passing external OSM `57/57` + pan/zoom/resize/`/alerts` cleanup and fixture PNG `65/65` + 17 desktop / 4 mobile route presentation audit, plus CI Run `48096585128` Steps `11`–`13`). See [docs/MAPLIBRE_BROWSER_TESTING.md](./docs/MAPLIBRE_BROWSER_TESTING.md).
+- **WebSocket Gateway Auth, Viewport Stability, Membership Sync, Pure Updaters & Bounded Cache (`C-09`, `C-14`, `C-15`, `C-16`, `C-19`):** **VERIFIED** (`telemetry-gateway.spec.ts` `2/2`, `telemetry-state.spec.ts` `5/5`, `LiveTrackingViewportLifecycle.spec.tsx` `4/4` including `<React.StrictMode>` & 1,000-event flood, bounded `TelemetryRetentionStore` `500`/`2000` limits with `retiredFloorMs` watermark, and CI Run `48096585128` Step `12`).
+- **PostGIS Migration `0007`, 5 `GiST` Indexes, Spatial Queries & PostGIS Geofencing (`C-04..C-07`, `C-11`, `C-12`, `C-13`):** **VERIFIED IN CI POSTGIS (`48096585128`, `5448c6a` Steps `8` & `14` `success`, extending `47760108660`, `47761210055`, `47834134287`, `47885274664`)** against live `postgis/postgis:16-3.4` (`10` live DB specs across `tenant-rls` and `postgis-spatial` on restricted `fleetos_app` & `fleetos_auth`). Local Windows host lacks PostgreSQL/Docker.
+- **Documentation Reconciliation (`C-18`):** **DOCUMENTATION RECONCILED** across register, status, acceptance, testing, design, roadmap files, and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md) (**`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**).
 
 ---
 
