@@ -102,6 +102,7 @@ export default function LiveTrackingPage() {
       boundsOverride?: ViewportBounds | null;
     }) => {
       const epoch = requestEpochRef.current;
+      const snapshotToken = retentionStoreRef.current.beginSnapshotRequest();
       const effectiveViewportMode = options?.viewportModeOverride ?? viewportModeRef.current;
       const effectiveBounds =
         options?.boundsOverride !== undefined ? options.boundsOverride : viewportBoundsRef.current;
@@ -129,13 +130,18 @@ export default function LiveTrackingPage() {
         // Ignore stale HTTP responses if tenant/organization switched or component unmounted while in-flight
         if (epoch !== requestEpochRef.current) return;
 
-        commitVehicles(
-          retentionStoreRef.current.mergeSnapshot(liveData, {
-            viewportMode: viewportModeRef.current,
-            viewportBounds: viewportBoundsRef.current,
-            currentVehicles: vehiclesRef.current,
-          }),
-        );
+        const mergeOutcome = retentionStoreRef.current.mergeSnapshotWithMeta(liveData, {
+          viewportMode: viewportModeRef.current,
+          viewportBounds: viewportBoundsRef.current,
+          currentVehicles: vehiclesRef.current,
+          snapshotToken,
+        });
+        if (mergeOutcome.staleOrganizationEpoch) return;
+
+        commitVehicles(mergeOutcome.vehicles);
+        if (mergeOutcome.supersededByExit) {
+          queuedSilentRefreshRef.current = true;
+        }
         setGeofences(gfData);
       } catch (err) {
         if (epoch !== requestEpochRef.current) return;

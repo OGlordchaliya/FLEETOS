@@ -341,16 +341,16 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
       current = exited.vehicles;
     }
 
-    // Active vehicle stays pinned, caches respect strict upper bounds, and evictions occurred cleanly
+    // Caches respect strict upper bounds, evictions occurred cleanly, and recent exit (known-exit-59) stays protected per-vehicle
     const stats = store.getStats();
     expect(stats.cachedCount).toBeLessThanOrEqual(15);
     expect(stats.timestampCount).toBeLessThanOrEqual(25);
     expect(stats.evictionCount).toBeGreaterThan(0);
-    expect(store.hasTimestampFor('veh-1')).toBe(true);
     expect(store.hasTimestampFor('known-exit-59')).toBe(true);
 
-    // 4. Delayed packet for EVEN an evicted exited vehicle (known-exit-0) MUST NOT reappear via retiredFloorMs guard
-    const staleEvicted = store.reconcile(
+    // 4. Once known-exit-0 was evicted from BOTH caches (>25 capacity), delayed WS cannot fabricate state
+    //    (requires authoritative server refresh) and pre-exit HTTP snapshot CANNOT resurrect it!
+    const delayedAfterFullEviction = store.reconcile(
       current,
       {
         vehicleId: 'known-exit-0',
@@ -371,10 +371,11 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
       },
       { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
     );
-    expect(staleEvicted.action).toBe('ignored_stale');
-    expect(staleEvicted.needsRefresh).toBe(false);
+    expect(delayedAfterFullEviction.vehicles).toBe(current);
+    expect(delayedAfterFullEviction.action).toBe('entered_viewport_needs_fetch');
+    expect(delayedAfterFullEviction.needsRefresh).toBe(true);
 
-    // 5. Delayed packet for retained recent exit (known-exit-59) MUST also be rejected
+    // 5. Delayed packet for retained recent exit (known-exit-59) MUST be rejected strictly per-vehicle
     const staleRecent = store.reconcile(
       current,
       {
@@ -398,14 +399,15 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
     );
     expect(staleRecent.action).toBe('ignored_stale');
 
-    // 6. Org switch clear() resets all caches & ordering state completely
+    // 6. Org switch clear() resets all caches & ordering state completely while advancing organizationEpoch
     store.clear();
     expect(store.getStats()).toEqual({
       cachedCount: 0,
       timestampCount: 0,
       activeCount: 0,
-      retiredFloorMs: -Infinity,
       evictionCount: 0,
+      exitRevision: 0,
+      organizationEpoch: 1,
     });
   });
 
@@ -738,5 +740,143 @@ describe('Real-Time WebSocket Client Telemetry State & Viewport Reconciliation (
     store.clear();
     expect(store.getStats().cachedCount).toBe(0);
     expect(store.getStats().timestampCount).toBe(0);
+  });
+
+  it('C-19 full eviction & isolation: exited vehicle evicted from both caches cannot be resurrected by older snapshot token, while unrelated earlier-timestamp vehicles remain accepted', () => {
+    const store = createTelemetryRetentionStore({
+      maxCachedEntries: 2,
+      maxTimestampEntries: 3,
+    });
+
+    const vehA = {
+      ...baseSnapshot[0]!,
+      vehicleId: 'veh-A',
+      registrationNumber: 'MH12-A',
+      telemetry: {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-A',
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T10:00:00.000Z',
+      },
+    };
+    const vehAnchor = {
+      ...baseSnapshot[0]!,
+      vehicleId: 'veh-Anchor',
+      registrationNumber: 'MH12-ANC',
+      telemetry: {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-Anchor',
+        organizationId: 'org-1',
+        recordedAt: '2026-12-08T10:00:00.000Z',
+      },
+    };
+
+    // 1. Vehicle A and Anchor are visible; an HTTP snapshot request begins before Vehicle A exits
+    let current = store.mergeSnapshot([vehA, vehAnchor], {
+      viewportMode: true,
+      viewportBounds: bounds,
+    });
+    const stalePreExitSnapshotToken = store.beginSnapshotRequest();
+    expect(current.map((v) => v.vehicleId)).toEqual(['veh-A', 'veh-Anchor']);
+
+    // 2. Vehicle A exits the viewport at 12:00:00 (later timestamp)
+    const exitA = store.reconcile(
+      current,
+      {
+        ...vehA.telemetry!,
+        latitude: 18.4,
+        longitude: 73.9,
+        recordedAt: '2026-12-08T12:00:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(exitA.action).toBe('removed_left_viewport');
+    current = exitA.vehicles;
+    expect(current.some((v) => v.vehicleId === 'veh-A')).toBe(false);
+
+    // 3. & 4. Simultaneous updates for 4 other vehicles (maxCached=2, maxTimestamp=3) evict BOTH
+    //    Vehicle A's cached telemetry AND Vehicle A's high-water timestamp entry!
+    for (const id of ['veh-P1', 'veh-P2', 'veh-P3', 'veh-P4']) {
+      const peerSeed = {
+        ...baseSnapshot[0]!,
+        vehicleId: id,
+        registrationNumber: `MH12-${id}`,
+        telemetry: {
+          ...baseSnapshot[0]!.telemetry!,
+          vehicleId: id,
+          organizationId: 'org-1',
+          recordedAt: '2026-12-08T10:01:00.000Z',
+        },
+      };
+      const upd = store.reconcile(
+        [...current, peerSeed],
+        {
+          ...peerSeed.telemetry!,
+          speedKmh: 58,
+          recordedAt: '2026-12-08T12:05:00.000Z',
+        },
+        { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+      );
+      current = upd.vehicles;
+    }
+
+    expect(store.hasCachedVehicle('veh-A')).toBe(false);
+    expect(store.hasTimestampFor('veh-A')).toBe(false);
+    expect(store.getStats().cachedCount).toBe(2);
+    expect(store.getStats().timestampCount).toBe(3);
+
+    // 5. Older HTTP snapshot (captured before Vehicle A exited) arrives containing Vehicle A -> MUST NOT reappear!
+    const preExitMerge = store.mergeSnapshotWithMeta([vehA, vehAnchor], {
+      viewportMode: true,
+      viewportBounds: bounds,
+      currentVehicles: current,
+      snapshotToken: stalePreExitSnapshotToken,
+    });
+    expect(preExitMerge.supersededByExit).toBe(true);
+    expect(preExitMerge.vehicles.some((v) => v.vehicleId === 'veh-A')).toBe(false);
+    current = preExitMerge.vehicles;
+
+    // 6. Unrelated valid new Vehicle B with an EARLIER timestamp (11:00:00 < Vehicle A's 12:00:00!)
+    //    MUST NOT be rejected by any global timestamp watermark!
+    const vehB = store.reconcile(
+      current,
+      {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-B',
+        organizationId: 'org-1',
+        latitude: 19.085,
+        longitude: 72.885,
+        speedKmh: 47,
+        recordedAt: '2026-12-08T11:00:00.000Z',
+      },
+      { viewportMode: true, viewportBounds: bounds, expectedOrganizationId: 'org-1' },
+    );
+    expect(vehB.action).toBe('entered_viewport_needs_fetch');
+    expect(vehB.needsRefresh).toBe(true);
+
+    // 7. New post-exit server snapshot confirms Vehicle B (without Vehicle A) -> reconciles cleanly
+    const postExitToken = store.beginSnapshotRequest();
+    const vehBView = {
+      ...baseSnapshot[0]!,
+      vehicleId: 'veh-B',
+      registrationNumber: 'MH12-B',
+      telemetry: {
+        ...baseSnapshot[0]!.telemetry!,
+        vehicleId: 'veh-B',
+        organizationId: 'org-1',
+        latitude: 19.085,
+        longitude: 72.885,
+        speedKmh: 47,
+        recordedAt: '2026-12-08T11:00:00.000Z',
+      },
+    };
+    const postExitMerge = store.mergeSnapshotWithMeta([vehAnchor, vehBView], {
+      viewportMode: true,
+      viewportBounds: bounds,
+      currentVehicles: current,
+      snapshotToken: postExitToken,
+    });
+    expect(postExitMerge.supersededByExit).toBe(false);
+    expect(postExitMerge.vehicles.map((v) => v.vehicleId)).toEqual(['veh-Anchor', 'veh-B']);
   });
 });

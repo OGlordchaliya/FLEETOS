@@ -34,7 +34,17 @@ export interface TelemetryReconcileOptions {
   latestTimestamps?: Map<string, number>;
   recordTimestamp?: (vehicleId: string, timestampMs: number) => void;
   expectedOrganizationId?: string | null;
-  retiredTimestampFloorMs?: number;
+}
+
+export interface SnapshotRequestToken {
+  organizationEpoch: number;
+  exitRevision: number;
+}
+
+export interface SnapshotMergeOutcome {
+  vehicles: LiveVehicleTrackingView[];
+  supersededByExit: boolean;
+  staleOrganizationEpoch: boolean;
 }
 
 export interface TelemetryReconcileResult {
@@ -49,8 +59,9 @@ export interface TelemetryRetentionStats {
   cachedCount: number;
   timestampCount: number;
   activeCount: number;
-  retiredFloorMs: number;
   evictionCount: number;
+  exitRevision: number;
+  organizationEpoch: number;
 }
 
 export function isValidViewportBounds(
@@ -191,14 +202,12 @@ export function reconcileRealtimeTelemetryUpdate(
   const existing = prev.find((item) => item.vehicleId === update.vehicleId) ?? null;
   const existingItemTs = existing?.telemetry ? Date.parse(existing.telemetry.recordedAt) : NaN;
   const recordedHighWater = options.latestTimestamps?.get(update.vehicleId) ?? -Infinity;
-  const retiredFloorMs = !existing ? (options.retiredTimestampFloorMs ?? -Infinity) : -Infinity;
   const maxKnownTs = Math.max(
     recordedHighWater,
-    retiredFloorMs,
     Number.isNaN(existingItemTs) ? -Infinity : existingItemTs,
   );
 
-  if (incomingTs < maxKnownTs || (!existing && incomingTs === retiredFloorMs && retiredFloorMs > -Infinity)) {
+  if (incomingTs < maxKnownTs) {
     return {
       vehicles: prev,
       action: 'ignored_stale',
@@ -302,20 +311,22 @@ export function reconcileRealtimeTelemetryUpdate(
  * Bounded, tenant-resettable cache & ordering tracker (C-19 / C-20):
  * - Validates organization ID strictly before mutating telemetry caches or state.
  * - Drops unknown outside-viewport packets without allocating cache or timestamp entries.
- * - Enforces hard LRU upper bounds on both cached telemetry (`<= 500`) and high-water
- *   timestamps (`<= 2,000`) with zero active-vehicle capacity bypasses: inactive entries evict
- *   first, followed deterministic LRU eviction of oldest remaining entries to cap capacity.
- * - Advances a monotonic retired watermark floor on timestamp eviction so stale packets
- *   older than evicted entries never resurrect or overwrite newer telemetry.
+ * - Enforces unconditional hard LRU upper bounds on cached telemetry (`<= 500`) and
+ *   per-vehicle high-water timestamps (`<= 2,000`) with zero auxiliary Set/Map retention.
+ * - Eliminates global timestamp floors (so Vehicle A's timestamp never rejects unrelated
+ *   Vehicle B), instead tracking O(1) scalar `exitRevision` + `organizationEpoch` tokens
+ *   so stale in-flight HTTP snapshots started before an exit never resurrect exited vehicles
+ *   even after both caches have evicted that vehicle.
  */
 export class TelemetryRetentionStore {
   private readonly maxCachedEntries: number;
   private readonly maxTimestampEntries: number;
   private readonly latestTimestamps = new Map<string, number>();
   private readonly cachedRealtime = new Map<string, NormalizedTelemetry>();
-  private activeVehicleIds = new Set<string>();
-  private retiredFloorMs = -Infinity;
+  private activeCount = 0;
   private evictionCount = 0;
+  private exitRevision = 0;
+  private organizationEpoch = 0;
 
   constructor(options?: { maxCachedEntries?: number; maxTimestampEntries?: number }) {
     this.maxCachedEntries = Math.max(
@@ -326,6 +337,13 @@ export class TelemetryRetentionStore {
       1,
       Math.floor(options?.maxTimestampEntries ?? MAX_HIGH_WATER_TIMESTAMP_ENTRIES),
     );
+  }
+
+  beginSnapshotRequest(): SnapshotRequestToken {
+    return {
+      organizationEpoch: this.organizationEpoch,
+      exitRevision: this.exitRevision,
+    };
   }
 
   reconcile(
@@ -343,7 +361,6 @@ export class TelemetryRetentionStore {
       latestTimestamps: this.latestTimestamps,
       recordTimestamp: (vehicleId, ts) => this.recordTimestamp(vehicleId, ts),
       expectedOrganizationId: options.expectedOrganizationId,
-      retiredTimestampFloorMs: this.retiredFloorMs,
     });
 
     if (
@@ -354,7 +371,11 @@ export class TelemetryRetentionStore {
       return result;
     }
 
-    this.activeVehicleIds = new Set(result.vehicles.map((v) => v.vehicleId));
+    this.activeCount = result.vehicles.length;
+
+    if (result.action === 'removed_left_viewport') {
+      this.exitRevision += 1;
+    }
 
     const shouldCachePayload =
       result.action === 'updated_existing' ||
@@ -371,22 +392,43 @@ export class TelemetryRetentionStore {
     return result;
   }
 
-  mergeSnapshot(
+  mergeSnapshotWithMeta(
     fetched: LiveVehicleTrackingView[],
     options: {
       viewportMode?: boolean;
       viewportBounds?: ViewportBounds | null;
       currentVehicles?: readonly LiveVehicleTrackingView[];
+      snapshotToken?: SnapshotRequestToken;
     } = {},
-  ): LiveVehicleTrackingView[] {
+  ): SnapshotMergeOutcome {
+    if (
+      options.snapshotToken &&
+      options.snapshotToken.organizationEpoch !== this.organizationEpoch
+    ) {
+      return {
+        vehicles: [...(options.currentVehicles ?? [])],
+        supersededByExit: false,
+        staleOrganizationEpoch: true,
+      };
+    }
+
+    const supersededByExit =
+      options.snapshotToken !== undefined &&
+      options.snapshotToken.exitRevision < this.exitRevision;
+
     const merged = mergeSnapshotWithCachedRealtime(fetched, this.cachedRealtime, {
       viewportMode: options.viewportMode,
       viewportBounds: options.viewportBounds,
       currentVehicles: options.currentVehicles,
       knownLatestTimestamps: this.latestTimestamps,
+      excludeUnconfirmedAdditions: supersededByExit,
     });
 
-    this.activeVehicleIds = new Set(merged.map((v) => v.vehicleId));
+    const mergedIds = new Set<string>();
+    for (const v of merged) {
+      mergedIds.add(v.vehicleId);
+    }
+    this.activeCount = merged.length;
 
     const fetchedTsByVehicle = new Map<string, number>();
     for (const item of fetched) {
@@ -395,11 +437,11 @@ export class TelemetryRetentionStore {
     }
 
     // Prune settled WS deltas where Postgres snapshot already matches/supersedes cached telemetry,
-    // plus exited vehicles omitted from merged view.
+    // plus exited/absent vehicles cleared by authoritative post-exit snapshots.
     for (const [vehicleId, cached] of [...this.cachedRealtime.entries()]) {
       const fetchedTs = fetchedTsByVehicle.get(vehicleId);
       const cachedTs = Date.parse(cached.recordedAt);
-      if (!this.activeVehicleIds.has(vehicleId) && fetchedTs !== undefined) {
+      if (!mergedIds.has(vehicleId) && (fetchedTs !== undefined || !supersededByExit)) {
         this.cachedRealtime.delete(vehicleId);
       } else if (
         fetchedTs !== undefined &&
@@ -407,13 +449,13 @@ export class TelemetryRetentionStore {
         fetchedTs >= cachedTs
       ) {
         this.cachedRealtime.delete(vehicleId);
-      } else if (this.activeVehicleIds.has(vehicleId)) {
+      } else if (mergedIds.has(vehicleId)) {
         touchMapLru(this.cachedRealtime, vehicleId, cached);
       }
     }
 
     // Ingest snapshot timestamps in chronological ascending order so any overflow evicts
-    // the oldest entries cleanly instead of displacing newer vehicles in display sort order.
+    // the oldest entries deterministically under the configured LRU bound.
     const timestampUpdates: Array<{ vehicleId: string; ts: number }> = [];
     for (const v of merged) {
       const ts = v.telemetry ? Date.parse(v.telemetry.recordedAt) : NaN;
@@ -428,15 +470,32 @@ export class TelemetryRetentionStore {
     }
 
     this.enforceLimits();
-    return merged;
+    return {
+      vehicles: merged,
+      supersededByExit,
+      staleOrganizationEpoch: false,
+    };
+  }
+
+  mergeSnapshot(
+    fetched: LiveVehicleTrackingView[],
+    options: {
+      viewportMode?: boolean;
+      viewportBounds?: ViewportBounds | null;
+      currentVehicles?: readonly LiveVehicleTrackingView[];
+      snapshotToken?: SnapshotRequestToken;
+    } = {},
+  ): LiveVehicleTrackingView[] {
+    return this.mergeSnapshotWithMeta(fetched, options).vehicles;
   }
 
   clear(): void {
     this.latestTimestamps.clear();
     this.cachedRealtime.clear();
-    this.activeVehicleIds.clear();
-    this.retiredFloorMs = -Infinity;
+    this.activeCount = 0;
     this.evictionCount = 0;
+    this.exitRevision = 0;
+    this.organizationEpoch += 1;
   }
 
   getLimits(): { maxCachedEntries: number; maxTimestampEntries: number } {
@@ -450,9 +509,10 @@ export class TelemetryRetentionStore {
     return {
       cachedCount: this.cachedRealtime.size,
       timestampCount: this.latestTimestamps.size,
-      activeCount: this.activeVehicleIds.size,
-      retiredFloorMs: this.retiredFloorMs,
+      activeCount: this.activeCount,
       evictionCount: this.evictionCount,
+      exitRevision: this.exitRevision,
+      organizationEpoch: this.organizationEpoch,
     };
   }
 
@@ -482,14 +542,6 @@ export class TelemetryRetentionStore {
   }
 
   private evictOneCacheEntry(): boolean {
-    if (this.cachedRealtime.size === 0) return false;
-    for (const key of this.cachedRealtime.keys()) {
-      if (!this.activeVehicleIds.has(key)) {
-        this.cachedRealtime.delete(key);
-        this.evictionCount += 1;
-        return true;
-      }
-    }
     const oldestKey = this.cachedRealtime.keys().next().value;
     if (oldestKey !== undefined) {
       this.cachedRealtime.delete(oldestKey);
@@ -500,24 +552,9 @@ export class TelemetryRetentionStore {
   }
 
   private evictOneTimestampEntry(): boolean {
-    if (this.latestTimestamps.size === 0) return false;
-    for (const [key, ts] of this.latestTimestamps.entries()) {
-      if (!this.activeVehicleIds.has(key)) {
-        this.latestTimestamps.delete(key);
-        if (ts > this.retiredFloorMs) {
-          this.retiredFloorMs = ts;
-        }
-        this.evictionCount += 1;
-        return true;
-      }
-    }
-    const oldest = this.latestTimestamps.entries().next().value;
-    if (oldest !== undefined) {
-      const [oldestKey, ts] = oldest;
+    const oldestKey = this.latestTimestamps.keys().next().value;
+    if (oldestKey !== undefined) {
       this.latestTimestamps.delete(oldestKey);
-      if (ts > this.retiredFloorMs) {
-        this.retiredFloorMs = ts;
-      }
       this.evictionCount += 1;
       return true;
     }
@@ -572,6 +609,7 @@ export function mergeSnapshotWithCachedRealtime(
     latestTimestamps?: Map<string, number>;
     knownLatestTimestamps?: ReadonlyMap<string, number>;
     currentVehicles?: readonly LiveVehicleTrackingView[];
+    excludeUnconfirmedAdditions?: boolean;
   } = {},
 ): LiveVehicleTrackingView[] {
   const activeViewport =
@@ -623,9 +661,21 @@ export function mergeSnapshotWithCachedRealtime(
     }
 
     // If an exited vehicle had its outside-viewport cached payload evicted (>500 cap) while
-    // latestTimestamps still records a newer timestamp (> fetchedTs) and the vehicle is absent
-    // from currentVehicles, do not re-introduce it from a slower in-flight snapshot.
+    // latestTimestamps still records a newer per-vehicle timestamp (> fetchedTs) and the vehicle
+    // is absent from currentVehicles, do not re-introduce it from a slower in-flight snapshot.
     if (activeViewport && !cachedWs && !currentTelemetry && knownHighWater > fetchedTs) {
+      continue;
+    }
+
+    // If this HTTP snapshot was started before a viewport exit occurred (request-generation check)
+    // and the vehicle is neither currently tracked nor confirmed re-entering via cached WS data,
+    // do not resurrect it from the pre-exit snapshot even if both caches evicted its entry.
+    if (
+      activeViewport &&
+      options.excludeUnconfirmedAdditions === true &&
+      !cachedWs &&
+      !currentById.has(item.vehicleId)
+    ) {
       continue;
     }
 

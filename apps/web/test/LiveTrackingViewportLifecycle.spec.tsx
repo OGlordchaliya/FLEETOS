@@ -34,6 +34,8 @@ const harness = vi.hoisted(() => {
     activeOrganization: { id: 'org-1', name: 'Org One' },
   };
   let boundsCallback: ((b: ViewportBounds) => void) | null = null;
+  let storeOptionsOverride: { maxCachedEntries?: number; maxTimestampEntries?: number } | undefined;
+  let lastStoreInstance: unknown = null;
   const refreshSessionMock = vi.fn().mockResolvedValue(undefined);
 
   return {
@@ -43,6 +45,14 @@ const harness = vi.hoisted(() => {
     setSession: (next: typeof sessionState) => {
       sessionState = next;
     },
+    setStoreOptionsOverride: (opts?: { maxCachedEntries?: number; maxTimestampEntries?: number }) => {
+      storeOptionsOverride = opts;
+    },
+    getStoreOptionsOverride: () => storeOptionsOverride,
+    setLastStore: (store: unknown) => {
+      lastStoreInstance = store;
+    },
+    getLastStore: <T,>() => lastStoreInstance as T,
     setBoundsCallback: (cb: ((b: ViewportBounds) => void) | null) => {
       boundsCallback = cb;
     },
@@ -108,10 +118,12 @@ vi.mock('@/components/map/FleetMapPanel', () => ({
   FleetMapPanel: ({
     vehicles,
     routePoints = [],
+    onSelectVehicle,
     onBoundsChange,
   }: {
     vehicles: LiveVehicleTrackingView[];
     routePoints?: unknown[];
+    onSelectVehicle?: (vehicleId: string) => void;
     onBoundsChange?: (bounds: ViewportBounds) => void;
   }) => {
     harness.setBoundsCallback(onBoundsChange ?? null);
@@ -121,6 +133,18 @@ vi.mock('@/components/map/FleetMapPanel', () => ({
           {vehicles.map((v) => v.vehicleId).join(',')}
         </span>
         <span data-testid="map-route-count">{routePoints.length}</span>
+        <div data-testid="mock-map-select-buttons">
+          {vehicles.map((v) => (
+            <button
+              key={v.vehicleId}
+              type="button"
+              data-testid={`select-vehicle-${v.vehicleId}`}
+              onClick={() => onSelectVehicle?.(v.vehicleId)}
+            >
+              {`Select ${v.vehicleId}`}
+            </button>
+          ))}
+        </div>
       </div>
     );
   },
@@ -172,12 +196,26 @@ vi.mock('@/lib/auth-context', () => ({
   }),
 }));
 
+vi.mock('@/lib/telemetry-state', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/telemetry-state')>();
+  return {
+    ...actual,
+    createTelemetryRetentionStore: (opts?: { maxCachedEntries?: number; maxTimestampEntries?: number }) => {
+      const store = actual.createTelemetryRetentionStore(harness.getStoreOptionsOverride() ?? opts);
+      harness.setLastStore(store);
+      return store;
+    },
+  };
+});
+
+import type { TelemetryRetentionStore } from '../src/lib/telemetry-state';
 import LiveTrackingPage from '../src/app/live-tracking/page';
 
 describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconciliation & C-16 Pure State Updaters', () => {
   beforeEach(() => {
     harness.sockets.length = 0;
     harness.refreshSessionMock.mockClear();
+    harness.setStoreOptionsOverride(undefined);
     harness.setSession({
       accessToken: 'jwt-org-1',
       activeOrganization: { id: 'org-1', name: 'Org One' },
@@ -787,5 +825,145 @@ describe('LiveTrackingPage — C-14 WebSocket Stability, C-15 Viewport Reconcili
     expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-org2');
     expect(screen.getByTestId('map-route-count').textContent).toBe('0');
     expect(apiCallMock).not.toHaveBeenCalled();
+  });
+
+  it('C-19 real UI state transitions: exited vehicle evicted from both caches never resurrects from stale HTTP snapshot, unrelated earlier vehicle accepted, delayed exit handled, and limits enforced', async () => {
+    harness.setStoreOptionsOverride({ maxCachedEntries: 2, maxTimestampEntries: 3 });
+
+    const vehA = makeVehicle('veh-A', 'MH12-A', 19.076, 72.8777, '2026-12-08T10:00:00.000Z', 'Driver A');
+    const vehP1 = makeVehicle('veh-P1', 'MH12-P1', 19.08, 72.88, '2026-12-08T10:00:00.000Z', 'Driver P1');
+    const vehP2 = makeVehicle('veh-P2', 'MH12-P2', 19.081, 72.881, '2026-12-08T10:00:00.000Z', 'Driver P2');
+    const vehP3 = makeVehicle('veh-P3', 'MH12-P3', 19.082, 72.882, '2026-12-08T10:00:00.000Z', 'Driver P3');
+    const vehP4 = makeVehicle('veh-P4', 'MH12-P4', 19.083, 72.883, '2026-12-08T10:00:00.000Z', 'Driver P4');
+    const vehB = makeVehicle('veh-B', 'MH12-B', 19.088, 72.888, '2026-12-08T11:00:00.000Z', 'Driver B');
+
+    let resolveInFlightViewport!: (data: LiveVehicleTrackingView[]) => void;
+    let viewportFetchCount = 0;
+
+    apiCallMock.mockImplementation((path: string) => {
+      if (path === '/gps/live') {
+        return Promise.resolve([vehA, vehP1, vehP2, vehP3, vehP4]);
+      }
+      if (path.startsWith('/gps/spatial/viewport')) {
+        viewportFetchCount += 1;
+        if (viewportFetchCount === 1) {
+          // Hold request #1 in flight while WS exits + cache eviction occur
+          return new Promise<LiveVehicleTrackingView[]>((resolve) => {
+            resolveInFlightViewport = resolve;
+          });
+        }
+        // Request #2 (triggered automatically after superseded exit) returns post-exit server truth
+        return Promise.resolve([vehP1, vehP2, vehP3, vehP4, vehB]);
+      }
+      return Promise.resolve([]);
+    });
+
+    render(<LiveTrackingPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-A,veh-P1,veh-P2,veh-P3,veh-P4');
+    });
+
+    const store = harness.getLastStore<TelemetryRetentionStore>();
+    expect(store.getLimits()).toEqual({ maxCachedEntries: 2, maxTimestampEntries: 3 });
+    expect(store.getStats().timestampCount).toBeLessThanOrEqual(3);
+
+    const sock = harness.sockets[0]!;
+    act(() => {
+      sock.trigger('connect');
+      harness.emitBounds({ west: 72.8, south: 19.0, east: 72.95, north: 19.15 });
+    });
+
+    // Enable viewport mode -> starts HTTP request #1 (holds in flight with exitRevision=0)
+    fireEvent.click(screen.getByRole('button', { name: /Viewport Filter: OFF/i }));
+    await waitFor(() => {
+      expect(viewportFetchCount).toBe(1);
+    });
+
+    // 1. Vehicle A exits viewport via WS (at 12:00:00)
+    act(() => {
+      sock.trigger('telemetry:update', {
+        ...vehA.telemetry!,
+        organizationId: 'org-1',
+        latitude: 18.4,
+        longitude: 73.9,
+        recordedAt: '2026-12-08T12:00:00.000Z',
+      });
+    });
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-P1,veh-P2,veh-P3,veh-P4');
+
+    // 2. Simultaneous updates across P1..P4 evict veh-A from BOTH cachedRealtime (cap 2) and latestTimestamps (cap 3)
+    act(() => {
+      for (const peer of [vehP1, vehP2, vehP3, vehP4]) {
+        sock.trigger('telemetry:update', {
+          ...peer.telemetry!,
+          organizationId: 'org-1',
+          speedKmh: 72,
+          recordedAt: '2026-12-08T12:05:00.000Z',
+        });
+      }
+    });
+
+    expect(store.hasCachedVehicle('veh-A')).toBe(false);
+    expect(store.hasTimestampFor('veh-A')).toBe(false);
+    expect(store.getStats().cachedCount).toBeLessThanOrEqual(2);
+    expect(store.getStats().timestampCount).toBeLessThanOrEqual(3);
+
+    // 3. Stale in-flight HTTP request #1 resolves containing veh-A -> MUST NOT resurrect veh-A in React DOM!
+    //    AND auto-queued request #2 runs immediately to converge on post-exit server snapshot!
+    await act(async () => {
+      resolveInFlightViewport([vehA, vehP1, vehP2, vehP3, vehP4]);
+    });
+
+    await waitFor(() => {
+      expect(viewportFetchCount).toBe(2);
+      expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-P1,veh-P2,veh-P3,veh-P4,veh-B');
+    });
+    expect(screen.queryByText('MH12-A')).toBeNull();
+    // P1..P4 must retain their fresher 12:05 / 72 km/h WS telemetry rather than regressing to 10:00 snapshot
+    fireEvent.click(screen.getByTestId('select-vehicle-veh-P1'));
+    await waitFor(() => {
+      expect(screen.getByText(/Speed:\s*72 km\/h/i)).toBeTruthy();
+    });
+
+    // 4. Unrelated Vehicle B update with EARLIER timestamp (11:30:00 < veh-A's 12:00:00 & P1..P4's 12:05:00!) MUST succeed cleanly!
+    act(() => {
+      sock.trigger('telemetry:update', {
+        ...vehB.telemetry!,
+        organizationId: 'org-1',
+        speedKmh: 91,
+        recordedAt: '2026-12-08T11:30:00.000Z',
+      });
+    });
+    fireEvent.click(screen.getByTestId('select-vehicle-veh-B'));
+    await waitFor(() => {
+      expect(screen.getByText('MH12-B')).toBeTruthy();
+      expect(screen.getByText(/Speed:\s*91 km\/h/i)).toBeTruthy();
+    });
+
+    // 5. Delayed out-of-order outside-viewport frame for veh-P2 (12:04:00 < 12:05:00) MUST NOT remove veh-P2;
+    //    only a newer outside-viewport frame (12:10:00) removes veh-P2 cleanly.
+    act(() => {
+      sock.trigger('telemetry:update', {
+        ...vehP2.telemetry!,
+        organizationId: 'org-1',
+        latitude: 18.2,
+        longitude: 73.9,
+        recordedAt: '2026-12-08T12:04:00.000Z',
+      });
+    });
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-P1,veh-P2,veh-P3,veh-P4,veh-B');
+
+    act(() => {
+      sock.trigger('telemetry:update', {
+        ...vehP2.telemetry!,
+        organizationId: 'org-1',
+        latitude: 18.2,
+        longitude: 73.9,
+        recordedAt: '2026-12-08T12:10:00.000Z',
+      });
+    });
+    expect(screen.getByTestId('map-vehicle-ids').textContent).toBe('veh-P1,veh-P3,veh-P4,veh-B');
+    expect(store.getStats().cachedCount).toBeLessThanOrEqual(2);
+    expect(store.getStats().timestampCount).toBeLessThanOrEqual(3);
   });
 });
