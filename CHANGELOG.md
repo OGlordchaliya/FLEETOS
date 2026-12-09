@@ -4,10 +4,11 @@ All notable changes to FleetOS will be documented in this file.
 
 ## [0.8.4-phaseC-final-c19] - 2026-12-09
 ### Fixed / Verified
-- Completed final `C-19` narrow correction eliminating global cross-vehicle timestamp interference and stale pre-exit snapshot resurrection after dual-cache eviction (`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`):
+- Completed final `C-19` narrow correction and Phase C acceptance audit (`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`):
   - Removed global `retiredFloorMs` / `retiredTimestampFloorMs` watermarks and the auxiliary `activeVehicleIds` `Set` in `apps/web/src/lib/telemetry-state.ts`, ensuring per-vehicle timestamp ordering never suppresses earlier valid telemetry for unrelated or newly arriving vehicles while preserving pure-LRU `500`/`2,000` hard bounds.
   - Added O(1) scalar request-generation tracking (`SnapshotRequestToken` with `organizationEpoch` and `exitRevision` via `beginSnapshotRequest()` / `mergeSnapshotWithMeta()`) integrated with `LiveTrackingPage.loadSnapshot` in `apps/web/src/app/live-tracking/page.tsx`, so pre-exit HTTP snapshots never resurrect exited vehicles whose cache entries evicted and automatically queue a single convergence refresh.
-  - Added deterministic small-limit double-cache-eviction unit & real React UI tests (`telemetry-state.spec.ts` `9/9`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`), verified full local suite (`79 passed | 10 skipped` Vitest, `typecheck`, `lint`, `prisma:validate`, `build`), external OSM (`71/71`) & fixture PNG (`55/55`) `smoke:maplibre`, and CI Run `48230297702` (`69bc647`, all 18 steps `success` on `postgis/postgis:16-3.4`).
+  - Added deterministic small-limit double-cache-eviction unit & real React UI tests (`telemetry-state.spec.ts` `9/9`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`), verified full local suite (`79 passed | 10 skipped` Vitest, `typecheck`, `lint`, `prisma:validate`, `build`), external OSM (`68/68`) & fixture PNG (`67/67`) `smoke:maplibre`, and CI Runs `48230297702` (`69bc647`) & `48231635852` (`75ba447`) (all 18 steps `success` on `postgis/postgis:16-3.4`).
+  - Normalized `MASTER_ISSUE_REGISTER.md` (`C-01`–`C-21` strictly `VERIFIED`, repaired malformed `C-21` row) and created `PHASE_C_FINAL_AUDIT.md`, `PHASE_C_FINAL_ISSUE_REGISTER.md`, and `PHASE_C_OWNER_ACCEPTANCE_REPORT.md`.
 
 ## [0.8.3-phaseC-final-verification] - 2026-12-08
 ### Fixed / Verified

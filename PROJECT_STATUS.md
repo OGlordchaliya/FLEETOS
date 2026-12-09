@@ -1,7 +1,7 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-09  
-**Current Phase:** Phase C Technical Remediation Complete (`C-01` – `C-21`, CI Run `48230297702` / `69bc647`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
+**Current Phase:** Phase C Technical Remediation Complete (`C-01` – `C-21`, Code Commit `69bc647` / CI Run `48230297702`, Docs Commit `75ba447` / CI Run `48231635852`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
 
 ---
 
@@ -31,10 +31,10 @@
   - **Local Host Status:** **10 skipped — NOT VERIFIED locally** (`postgis-spatial.integration.spec.ts` `3 skipped`, `tenant-rls.integration.spec.ts` `7 skipped`; `RUN_DB_INTEGRATION_TESTS` unset because local Windows host lacks Docker/PostgreSQL+PostGIS).
   - **CI PostGIS Container Status (`postgis/postgis:16-3.4`):** **Executed & passed** in GitHub Actions Run `48230297702` (`69bc647`) Step `14` (`npm run test:rls`).
 - **Browser-Tested (`npm.cmd run smoke:maplibre`, outside Windows sandbox, Edge WebGL 2.0, worker HTTP `200` `524,030` bytes):**
-  - **External Tile Provider Mode (`tileMode: "external-osm"`):** **PASS** (`71/71` OSM tiles HTTP `200`, `tileFailedCount: 0`, `5` sources, `11` layers, popup, `2.85 km` playback, zoom `13.61 -> 15.61`, pan `centerMovedDelta: 0.00193`, resize `630 -> 755`, `/alerts` unmount cleanup, `0` uncaught/non-tile errors, `filteredSocketErrors: 5`).
-  - **Deterministic Local Fixture Mode (`tileMode: "fixture-local-png"`):** **PASS** (`55/55` PNG tiles HTTP `200`, `tileFailedCount: 0`, `centerMovedDelta: 0.00193`, resize `630 -> 755`, `0` uncaught/non-tile errors, `filteredSocketErrors: 4`).
-- **CI-Verified (`48230297702`, commit `69bc6477494c83840732917c2dbc6a44d795cdad`):**
-  - GitHub Actions `FleetOS CI` Run `#18` (Job `148052152986`, `2026-12-09T04:40:54Z`–`04:43:31Z`, **`completed / success`**) passed all Steps `1`–`14` & `26`–`29`, including Step `8` migrations/seed, Step `12` unit suite, Step `13` (`FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre` on Ubuntu Chrome WebGL), and Step `14` (`test:rls` on `postgis/postgis:16-3.4`). Prior runs `47760108660`, `47761210055`, `47834134287`, `47885274664`, `48096585128`, `48105265051`, `48111215184`, `48114259825`, `48120131310`, `48122182743` all concluded `success`.
+  - **External Tile Provider Mode (`tileMode: "external-osm"`):** **PASS** (`68/68` OSM tiles HTTP `200`, `tileFailedCount: 0`, `5` sources, `11` layers, popup, `2.85 km` playback, zoom `13.61 -> 15.6`, pan `centerMovedDelta: 0.001952`, resize `630 -> 755`, `/alerts` unmount cleanup, `0` uncaught/non-tile errors, `filteredSocketErrors: 3`).
+  - **Deterministic Local Fixture Mode (`tileMode: "fixture-local-png"`):** **PASS** (`67/67` PNG tiles HTTP `200`, `tileFailedCount: 0`, zoom `13.61 -> 15.61`, pan `centerMovedDelta: 0.00193`, resize `630 -> 755`, `/alerts` unmount cleanup, `0` uncaught/non-tile errors, `filteredSocketErrors: 4`).
+- **CI-Verified (`48230297702` on `69bc647` & `48231635852` on `75ba447`):**
+  - GitHub Actions `FleetOS CI` Run `#18` (`48230297702`, Job `148052152986`, `2026-12-09T04:40:54Z`–`04:43:31Z`, **`completed / success`**) and Run `#19` (`48231635852`, Job `148056654965`, `2026-12-09T04:51:41Z`–`04:54:16Z`, **`completed / success`**) both passed all 18 Steps (`1`–`14` & `26`–`29`), including Step `8` migrations/seed, Step `12` unit suite, Step `13` (`FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre` on Ubuntu Chrome WebGL), and Step `14` (`test:rls` on `postgis/postgis:16-3.4`). Prior Phase C runs `47760108660`–`48122182743` all concluded `success`. See [PHASE_C_FINAL_AUDIT.md](./PHASE_C_FINAL_AUDIT.md), [PHASE_C_FINAL_ISSUE_REGISTER.md](./PHASE_C_FINAL_ISSUE_REGISTER.md), and [PHASE_C_OWNER_ACCEPTANCE_REPORT.md](./PHASE_C_OWNER_ACCEPTANCE_REPORT.md).
 - **Not Verified / Pending:**
   - Local PostgreSQL/PostGIS/RLS execution (`10` skipped specs locally).
   - Unauthenticated GitHub `/actions/runs/{id}/logs` REST endpoint (`HTTP 403`; job step status verified via `/jobs`).

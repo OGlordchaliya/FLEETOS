@@ -69,19 +69,20 @@ Reconciled `PROJECT_STATUS.md`, `PHASE_C_COMPLETION_REPORT.md`, `DEVELOPMENT_ROA
   - `@fleetos/map-core`: `1 passed (1)` file, **`3 passed (3)` tests**.
   - **Skipped Locally (`10 skipped` — `NOT VERIFIED locally`):** `apps/api/test/integration/postgis-spatial.integration.spec.ts` (`3 skipped`) and `apps/api/test/integration/tenant-rls.integration.spec.ts` (`7 skipped`), skipped because `RUN_DB_INTEGRATION_TESTS` is unset (`docker` / `psql` / PostgreSQL+PostGIS absent on Windows workstation).
 - **Real-Browser MapLibre Smoke (`npm.cmd run smoke:maplibre`, outside Windows sandbox, Edge WebGL 2.0, worker HTTP `200` `524,030` bytes):**
-  - **External Tile Provider (`localTiles: false`):** **PASS (`0`)** — `71/71` external OpenStreetMap tiles HTTP `200`, `tileFailedCount: 0`, `5` GeoJSON sources, `11` layers, popup (`MH12-REAL-1`, `Asha Patil`, `JNPT Port → Bhiwandi Hub`), route playback banner, zoom `13.61 -> 15.61` (`500 m -> 100 m`), pan `centerMovedDelta: 0.00193`, resize `630 -> 755` (`mapResizeCount: 2 -> 3`), `/alerts` cleanup `hasMapCanvas: false`, `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 5`.
-  - **Deterministic Local Fixture (`FLEETOS_SMOKE_LOCAL_TILES=true`):** **PASS (`0`)** — `55/55` PNG tiles HTTP `200`, `tileFailedCount: 0`, pan `centerMovedDelta: 0.00193`, resize `630 -> 755`, `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 4`.
+  - **External Tile Provider (`localTiles: false`):** **PASS (`0`)** — `68/68` external OpenStreetMap tiles HTTP `200`, `tileFailedCount: 0`, `5` GeoJSON sources, `11` layers, popup (`MH12-REAL-1`, `Asha Patil`, `JNPT Port → Bhiwandi Hub`), route playback banner, zoom `13.61 -> 15.6` (`500 m -> 100 m`), pan `centerMovedDelta: 0.001952`, resize `630 -> 755` (`mapResizeCount: 2 -> 3`), `/alerts` cleanup `hasMapCanvas: false`, `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 3`.
+  - **Deterministic Local Fixture (`FLEETOS_SMOKE_LOCAL_TILES=true`):** **PASS (`0`)** — `67/67` PNG tiles HTTP `200`, `tileFailedCount: 0`, pan `centerMovedDelta: 0.00193`, resize `630 -> 755`, `/alerts` cleanup `hasMapCanvas: false`, `uncaughtErrors: []`, `nonTileConsoleErrors: []`, `filteredSocketErrors: 4`.
 
-### GitHub Actions Live CI (`48230297702`)
-- **Commit SHA:** `69bc6477494c83840732917c2dbc6a44d795cdad` (`Run #18`, Job `148052152986`, `2026-12-09T04:40:54Z`–`04:43:31Z`)
-- **Overall Result:** **`completed / success`** across all Steps `1`–`14` & `26`–`29` (`ubuntu-latest` + `postgis/postgis:16-3.4`), executing `build`, unit tests, Step `13` (`smoke:maplibre` Ubuntu Chrome WebGL), and Step `14` (`test:rls` across all 10 live DB integration specs). *(Unauthenticated REST `/actions/runs/{id}/logs` returns `HTTP 403`; job step conclusions confirmed via `/actions/runs/{id}/jobs`. Earlier CI runs `47760108660`–`48122182743` also concluded `success`.)*
+### GitHub Actions Live CI (`48230297702` & `48231635852`)
+- **Code Commit (`48230297702`):** `69bc6477494c83840732917c2dbc6a44d795cdad` (`Run #18`, Job `148052152986`, `2026-12-09T04:40:54Z`–`04:43:31Z`)
+- **Docs Reconciliation Commit (`48231635852`):** `75ba447afc3e5ebb31ec91612aac4d108e29149d` (`Run #19`, Job `148056654965`, `2026-12-09T04:51:41Z`–`04:54:16Z`)
+- **Overall Result:** **`completed / success`** across all 18 Steps (`1`–`14` & `26`–`29`) on `ubuntu-latest` + `postgis/postgis:16-3.4`, executing `build`, unit tests, Step `13` (`smoke:maplibre` Ubuntu Chrome WebGL), and Step `14` (`test:rls` across all 10 live DB integration specs). *(Unauthenticated REST `/actions/runs/{id}/logs` returns `HTTP 403`; job step conclusions confirmed via `/actions/runs/{id}/jobs`. Earlier CI runs `47760108660`–`48122182743` also concluded `success`.)*
 
 ---
 
 ## 5. Remaining Limitations & Confirmation
 
 1. Local Windows host lacks PostgreSQL/PostGIS/Docker/Redis; live DB RLS & PostGIS spatial integration tests rely on GitHub Actions CI (`postgis/postgis:16-3.4`).
-2. `smoke:maplibre` uses mocked CDP `Fetch` auth/REST endpoints (`filteredSocketErrors: 3–4`); full multi-flow unmocked browser E2E belongs to Phase L.
+2. `smoke:maplibre` uses mocked CDP `Fetch` auth/REST endpoints (`filteredSocketErrors: 3–5`); full multi-flow unmocked browser E2E belongs to Phase L.
 3. **Phase D has not been started.** All Redis/BullMQ, OEM GPS adapters, S3/MinIO, SMTP, E2E, and scaling deliverables (`D-01`–`M-06`) remain unstarted awaiting explicit Project Owner acceptance of Phase C.
 
 **Final Recommendation:** **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
