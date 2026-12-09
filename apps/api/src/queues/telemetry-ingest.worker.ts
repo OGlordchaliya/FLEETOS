@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
 import { TelemetryProcessorService, type IngestOutcome } from '../gps/telemetry-processor.service';
+import { sanitizeConnectionErrorMessage } from './queue.config';
 import {
   DEFAULT_JOB_ATTEMPTS,
   JOB_INGEST_BATCH,
@@ -29,6 +30,7 @@ export interface TelemetryWorkerJobLike {
 export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelemetryIngestWorker.name);
   private worker: Worker<TelemetryIngestJobPayload, IngestOutcome> | null = null;
+  private readonly pendingTerminalFailures = new Set<Promise<void>>();
 
   constructor(
     private readonly redisService: RedisService,
@@ -51,21 +53,43 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
       {
         connection: base as ConnectionOptions,
         concurrency: config.concurrency,
+        ...(config.queuePrefix ? { prefix: config.queuePrefix } : {}),
       },
     );
 
     this.worker.on('error', (error) => {
-      this.logger.warn(`TelemetryIngestWorker Redis error: ${error.message}`);
+      this.logger.warn(`TelemetryIngestWorker Redis error: ${sanitizeConnectionErrorMessage(error)}`);
     });
 
     this.worker.on('failed', (job, error) => {
-      if (!job) return;
-      const maxAttempts = job.opts.attempts ?? DEFAULT_JOB_ATTEMPTS;
-      const isUnrecoverable = error instanceof UnrecoverableError;
-      if (isUnrecoverable || job.attemptsMade >= maxAttempts) {
-        void this.handleTerminalFailure(job, error);
-      }
+      this.onWorkerFailed(job, error);
     });
+  }
+
+  /**
+   * Tracks terminal DLQ recording promises so graceful worker shutdown never exits
+   * before dead-letter rows finish committing.
+   */
+  onWorkerFailed(job: TelemetryWorkerJobLike | undefined, error: Error): void {
+    if (!job) return;
+    const maxAttempts = job.opts?.attempts ?? DEFAULT_JOB_ATTEMPTS;
+    const isUnrecoverable = error instanceof UnrecoverableError;
+    if (isUnrecoverable || job.attemptsMade >= maxAttempts) {
+      const tracked = this.handleTerminalFailure(job, error).finally(() => {
+        this.pendingTerminalFailures.delete(tracked);
+      });
+      this.pendingTerminalFailures.add(tracked);
+    }
+  }
+
+  getPendingTerminalFailureCount(): number {
+    return this.pendingTerminalFailures.size;
+  }
+
+  async drainPendingTerminalFailures(): Promise<void> {
+    while (this.pendingTerminalFailures.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingTerminalFailures));
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -73,6 +97,7 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
       await this.worker.close();
       this.worker = null;
     }
+    await this.drainPendingTerminalFailures();
   }
 
   async handleJob(job: TelemetryWorkerJobLike): Promise<IngestOutcome> {
@@ -121,13 +146,12 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
         queueName: TELEMETRY_INGEST_QUEUE,
         ingestProtocol: job.data?.ingestProtocol ?? 'WEBHOOK',
         payload: job.data,
-        errorMessage: error.message || 'Terminal worker failure',
+        errorMessage: sanitizeConnectionErrorMessage(error) || 'Terminal worker failure',
         attemptsMade: job.attemptsMade,
       });
     } catch (dlqError) {
-      const msg = dlqError instanceof Error ? dlqError.message : 'Unknown error';
       this.logger.error(
-        `Failed to record dead letter for job=${job.id ?? 'unknown'} org=${orgId}: ${msg}`,
+        `Failed to record dead letter for job=${job.id ?? 'unknown'} org=${orgId}: ${sanitizeConnectionErrorMessage(dlqError)}`,
       );
     }
   }

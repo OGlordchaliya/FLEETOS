@@ -142,9 +142,9 @@ export class TelemetryProcessorService {
           : undefined;
       const receivedAt = new Date();
 
-      try {
-        await tx.telemetryEvent.create({
-          data: {
+      const inserted = await tx.telemetryEvent.createMany({
+        data: [
+          {
             organizationId,
             vehicleId: device.vehicleId,
             deviceId: device.id,
@@ -164,15 +164,14 @@ export class TelemetryProcessorService {
             recordedAt,
             receivedAt,
           },
-        });
-      } catch (error) {
-        // Concurrent BullMQ worker deliveries for identical (deviceId, recordedAt) collide cleanly on P2002.
-        const prismaCode = (error as { code?: string } | null)?.code;
-        if (prismaCode === 'P2002') {
-          duplicates++;
-          continue;
-        }
-        throw error;
+        ],
+        skipDuplicates: true,
+      });
+
+      if (inserted.count === 0) {
+        // Concurrent workers colliding on (deviceId, recordedAt) skip cleanly without PostgreSQL 23505 -> 25P02 TX abort.
+        duplicates++;
+        continue;
       }
 
       // Out-of-order guard: only overwrite latest VehicleLocation if this reading is newer or equal.

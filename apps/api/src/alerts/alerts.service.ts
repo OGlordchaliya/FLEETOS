@@ -3,6 +3,7 @@ import {
   AlertPriority as PrismaAlertPriority,
   AlertStatus as PrismaAlertStatus,
   AlertType as PrismaAlertType,
+  Prisma,
 } from '@prisma/client';
 import {
   AlertPriority,
@@ -61,11 +62,15 @@ export class AlertsService {
 
   /**
    * Creates an alert only if no open/acknowledged alert with the same dedupKey exists for this tenant.
+   * Accepts an optional caller tenant transaction so multi-table state changes (e.g. offline sweepers) commit atomically.
    */
-  async createOrDeduplicate(input: RaiseAlertInput): Promise<{ id: string; deduplicated: boolean }> {
-    return this.prisma.runInTenantTransaction(input.organizationId, async (tx) => {
+  async createOrDeduplicate(
+    input: RaiseAlertInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{ id: string; deduplicated: boolean }> {
+    const run = async (client: Prisma.TransactionClient) => {
       if (input.dedupKey) {
-        const activeDuplicate = await tx.alert.findFirst({
+        const activeDuplicate = await client.alert.findFirst({
           where: {
             organizationId: input.organizationId,
             dedupKey: input.dedupKey,
@@ -78,7 +83,7 @@ export class AlertsService {
         }
       }
 
-      const created = await tx.alert.create({
+      const created = await client.alert.create({
         data: {
           organizationId: input.organizationId,
           vehicleId: input.vehicleId ?? null,
@@ -93,7 +98,12 @@ export class AlertsService {
       });
 
       return { id: created.id, deduplicated: false };
-    });
+    };
+
+    if (tx) {
+      return run(tx);
+    }
+    return this.prisma.runInTenantTransaction(input.organizationId, run);
   }
 
   async resolveAlert(auth: AuthContext, alertId: string): Promise<AlertView> {

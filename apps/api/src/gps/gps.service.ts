@@ -34,6 +34,7 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  computeTenantDeadLetterSummary,
   TelemetryQueueService,
   type QueueStatusSnapshot,
 } from '../queues/telemetry-queue.service';
@@ -746,14 +747,37 @@ export class GpsService {
     let inlineOutcome: IngestOutcome | undefined;
 
     const result = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      // Atomically claim PENDING -> REQUEUED under PostgreSQL row lock before external BullMQ enqueue
+      // so concurrent requests block and fail cleanly; any subsequent failure rolls claim back to PENDING.
+      const claim = await tx.telemetryDeadLetter.updateMany({
+        where: {
+          id: deadLetterId,
+          organizationId: auth.organizationId,
+          status: PrismaDeadLetterStatus.PENDING,
+        },
+        data: {
+          status: PrismaDeadLetterStatus.REQUEUED,
+          requeuedAt: new Date(),
+          resolvedById: auth.userId,
+        },
+      });
+
+      if (claim.count === 0) {
+        const existing = await tx.telemetryDeadLetter.findFirst({
+          where: { id: deadLetterId, organizationId: auth.organizationId },
+          select: { id: true, status: true },
+        });
+        if (!existing) {
+          throw new NotFoundException('Telemetry dead-letter entry not found.');
+        }
+        throw new BadRequestException(`Dead-letter entry is already ${existing.status}.`);
+      }
+
       const deadLetter = await tx.telemetryDeadLetter.findFirst({
         where: { id: deadLetterId, organizationId: auth.organizationId },
       });
       if (!deadLetter) {
         throw new NotFoundException('Telemetry dead-letter entry not found.');
-      }
-      if (deadLetter.status !== PrismaDeadLetterStatus.PENDING) {
-        throw new BadRequestException(`Dead-letter entry is already ${deadLetter.status}.`);
       }
 
       const payload = deadLetter.payloadJson as {
@@ -787,15 +811,6 @@ export class GpsService {
         );
       }
 
-      await tx.telemetryDeadLetter.update({
-        where: { id: deadLetter.id },
-        data: {
-          status: PrismaDeadLetterStatus.REQUEUED,
-          requeuedAt: new Date(),
-          resolvedById: auth.userId,
-        },
-      });
-
       await this.auditService.record(
         {
           organizationId: auth.organizationId,
@@ -823,15 +838,19 @@ export class GpsService {
     return result;
   }
 
-  async getQueueStatus(): Promise<QueueStatusSnapshot> {
+  async getQueueStatus(auth: AuthContext): Promise<QueueStatusSnapshot> {
     if (!this.telemetryQueueService) {
+      const tenantDeadLetters = await computeTenantDeadLetterSummary(this.prisma, auth.organizationId);
       return {
+        scope: auth.isPlatformSuperAdmin === true ? 'platform' : 'tenant',
+        organizationId: auth.organizationId,
         driver: 'inline',
         workersEnabled: false,
         redisConfigured: false,
         redisHealthy: false,
+        tenantDeadLetters,
       };
     }
-    return this.telemetryQueueService.getQueueStatus();
+    return this.telemetryQueueService.getQueueStatus(auth);
   }
 }

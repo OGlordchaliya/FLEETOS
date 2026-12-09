@@ -1,11 +1,23 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { DeadLetterStatus as PrismaDeadLetterStatus, DeviceConnectionStatus as PrismaDeviceConnectionStatus } from '@prisma/client';
+import {
+  BadRequestException,
+  type ExecutionContext,
+  ForbiddenException,
+  NotFoundException,
+  ParseEnumPipe,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import {
+  DeadLetterStatus as PrismaDeadLetterStatus,
+  DeviceConnectionStatus as PrismaDeviceConnectionStatus,
+} from '@prisma/client';
 import {
   AlertPriority,
   AlertType,
   AuthContext,
   DeadLetterStatus,
   DeviceConnectionStatus,
+  getPermissionsForRole,
   IngestProtocol,
   PermissionCode,
   Role,
@@ -18,7 +30,9 @@ import { getSecurityConfig } from '../../src/common/config/security.config';
 import { EncryptionService } from '../../src/common/crypto/encryption.service';
 import { EntitlementService } from '../../src/entitlements/entitlement.service';
 import { GpsAdapterRegistry } from '../../src/gps/adapters/gps-provider-adapter.interface';
+import { GpsController } from '../../src/gps/gps.controller';
 import { GpsService } from '../../src/gps/gps.service';
+import type { SpatialQueryService } from '../../src/gps/spatial-query.service';
 import type { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import { HealthService } from '../../src/health/health.service';
 import type { PrismaService } from '../../src/prisma/prisma.service';
@@ -26,15 +40,19 @@ import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.w
 import {
   redactConnectionUrl,
   resolveQueueRuntimeConfig,
+  sanitizeConnectionErrorMessage,
 } from '../../src/queues/queue.config';
 import {
   JOB_INGEST_BATCH,
   JOB_PURGE_EXPIRED_RECEIPTS,
   JOB_SWEEP_OFFLINE_DEVICES,
 } from '../../src/queues/queue.constants';
+import { RedisIoAdapter } from '../../src/queues/redis-io.adapter';
 import { RedisService } from '../../src/queues/redis.service';
 import { TelemetryIngestWorker } from '../../src/queues/telemetry-ingest.worker';
 import { TelemetryQueueService } from '../../src/queues/telemetry-queue.service';
+import { REQUIRED_PERMISSIONS_KEY } from '../../src/security/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../src/security/guards/permissions.guard';
 
 describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweepers', () => {
   const orgId = '11111111-1111-4111-8111-111111111111';
@@ -245,7 +263,7 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
     expect(recordDeadLetter).not.toHaveBeenCalled();
   });
 
-  it('persists and replays dead-letters strictly within tenant transactions', async () => {
+  it('persists and atomically replays dead-letters while blocking concurrent duplicates and rolling back failed queue enqueues', async () => {
     const auth: AuthContext = {
       userId: '33333333-3333-4333-8333-333333333333',
       sessionId: '44444444-4444-4444-8444-444444444444',
@@ -256,45 +274,90 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
       isPlatformSuperAdmin: false,
     };
 
-    const updateDlq = vi.fn().mockResolvedValue({});
-    const tx = {
-      telemetryDeadLetter: {
-        findFirst: vi
-          .fn()
-          .mockResolvedValueOnce({
-            id: '55555555-5555-4555-8555-555555555555',
-            organizationId: orgId,
-            integrationConfigId: cfgId,
-            ingestProtocol: 'WEBHOOK',
-            status: PrismaDeadLetterStatus.PENDING,
-            payloadJson: {
-              integrationConfigId: cfgId,
-              ingestProtocol: 'WEBHOOK',
-              readings: [
-                {
-                  deviceIdentifier: 'HW-1',
-                  latitude: 19.076,
-                  longitude: 72.8777,
-                  recordedAt: '2026-12-09T04:00:00Z',
-                  dataSource: TelemetryDataSource.WEBHOOK,
-                  isSimulated: false,
-                },
-              ],
-            },
-          })
-          .mockResolvedValueOnce({
-            id: '55555555-5555-4555-8555-555555555555',
-            status: PrismaDeadLetterStatus.REQUEUED,
-          })
-          .mockResolvedValueOnce(null),
-        update: updateDlq,
+    const dlqId = '55555555-5555-4555-8555-555555555555';
+    const unknownDlqId = '99999999-9999-4999-8999-999999999999';
+    const baseRecord = {
+      id: dlqId,
+      organizationId: orgId,
+      integrationConfigId: cfgId,
+      ingestProtocol: 'WEBHOOK',
+      status: PrismaDeadLetterStatus.PENDING as PrismaDeadLetterStatus,
+      requeuedAt: null as Date | null,
+      resolvedById: null as string | null,
+      payloadJson: {
+        integrationConfigId: cfgId,
+        ingestProtocol: 'WEBHOOK',
+        readings: [
+          {
+            deviceIdentifier: 'HW-1',
+            latitude: 19.076,
+            longitude: 72.8777,
+            recordedAt: '2026-12-09T04:00:00Z',
+            dataSource: TelemetryDataSource.WEBHOOK,
+            isSimulated: false,
+          },
+        ],
       },
     };
+
+    let persistedRecord = { ...baseRecord };
+    let queueShouldFail = false;
+
+    const enqueueTelemetryBatch = vi.fn(async () => {
+      if (queueShouldFail) {
+        throw new ServiceUnavailableException('Queue down');
+      }
+      return { jobId: 'replayed-job-1' };
+    });
+
+    let rowLockTail: Promise<unknown> = Promise.resolve();
     const prisma = {
-      runInTenantTransaction: vi.fn((_org: string, fn: (t: typeof tx) => Promise<unknown>) =>
-        fn(tx),
-      ),
+      runInTenantTransaction: vi.fn((_org: string, fn: (t: unknown) => Promise<unknown>) => {
+        // Model PostgreSQL row-lock serialization on concurrent UPDATE ... WHERE status = 'PENDING'
+        const runTx = async () => {
+          let staged = { ...persistedRecord };
+          const tx = {
+            telemetryDeadLetter: {
+              updateMany: vi.fn(
+                async ({
+                  where,
+                  data,
+                }: {
+                  where: { id: string; organizationId: string; status: PrismaDeadLetterStatus };
+                  data: { status: PrismaDeadLetterStatus; requeuedAt: Date; resolvedById: string };
+                }) => {
+                  if (
+                    staged.id === where.id &&
+                    staged.organizationId === where.organizationId &&
+                    staged.status === where.status
+                  ) {
+                    staged = { ...staged, ...data };
+                    return { count: 1 };
+                  }
+                  return { count: 0 };
+                },
+              ),
+              findFirst: vi.fn(
+                async ({ where }: { where: { id: string; organizationId: string } }) => {
+                  if (staged.id === where.id && staged.organizationId === where.organizationId) {
+                    return staged;
+                  }
+                  return null;
+                },
+              ),
+            },
+          };
+          const out = await fn(tx);
+          persistedRecord = staged;
+          return out;
+        };
+
+        const resultPromise = rowLockTail.then(runTx, runTx);
+        rowLockTail = resultPromise.catch(() => undefined);
+        return resultPromise;
+      }),
     } as unknown as PrismaService;
+
     const processor = {
       processReadingsInTransaction: vi.fn().mockResolvedValue({
         accepted: 1,
@@ -305,45 +368,46 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
       emitPostCommitEffects: vi.fn().mockResolvedValue(undefined),
     } as unknown as TelemetryProcessorService;
 
+    const asyncQueueService = {
+      isAsyncIngestionEnabled: vi.fn().mockReturnValue(true),
+      enqueueTelemetryBatch,
+    } as unknown as TelemetryQueueService;
+
     const gpsService = new GpsService(
       prisma,
       encryptionService,
       {} as EntitlementService,
       { record: vi.fn() } as unknown as AuditService,
       processor,
-      new TelemetryQueueService(
-        prisma,
-        { record: vi.fn() } as unknown as AuditService,
-        new RedisService({
-          driver: 'inline',
-          redisUrl: null,
-          concurrency: 2,
-          offlineSweeperCron: '*/2 * * * *',
-          webhookReceiptReaperCron: '*/15 * * * *',
-          workersEnabled: false,
-        }),
-      ),
+      asyncQueueService,
     );
 
-    const replay = await gpsService.replayDeadLetter(
-      auth,
-      '55555555-5555-4555-8555-555555555555',
+    // 1. If BullMQ enqueue fails inside TX, status MUST roll back to PENDING (preserving replay eligibility)
+    queueShouldFail = true;
+    await expect(gpsService.replayDeadLetter(auth, dlqId)).rejects.toThrow(
+      ServiceUnavailableException,
     );
-    expect(replay.status).toBe(DeadLetterStatus.REQUEUED);
-    expect(replay.outcome?.accepted).toBe(1);
-    expect(updateDlq).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ status: PrismaDeadLetterStatus.REQUEUED }),
-      }),
-    );
+    expect(persistedRecord.status).toBe(PrismaDeadLetterStatus.PENDING);
+    expect(persistedRecord.requeuedAt).toBeNull();
 
-    await expect(
-      gpsService.replayDeadLetter(auth, '55555555-5555-4555-8555-555555555555'),
-    ).rejects.toThrow(BadRequestException);
+    // 2. Concurrent replay calls: first succeeds once, second sees REQUEUED and rejects
+    queueShouldFail = false;
+    enqueueTelemetryBatch.mockClear();
+    const [r1, r2] = await Promise.allSettled([
+      gpsService.replayDeadLetter(auth, dlqId),
+      gpsService.replayDeadLetter(auth, dlqId),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(enqueueTelemetryBatch).toHaveBeenCalledTimes(1);
+    if (rejected[0]?.status === 'rejected') {
+      expect(rejected[0].reason).toBeInstanceOf(BadRequestException);
+    }
 
-    await expect(
-      gpsService.replayDeadLetter(auth, '99999999-9999-4999-8999-999999999999'),
-    ).rejects.toThrow(NotFoundException);
+    // 3. Unknown ID throws NotFoundException
+    await expect(gpsService.replayDeadLetter(auth, unknownDlqId)).rejects.toThrow(NotFoundException);
   });
 
   it('transitions STALE/OFFLINE devices with deduplicated post-commit alerts and purges expired webhook receipts per tenant', async () => {
@@ -429,6 +493,7 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
         priority: AlertPriority.MEDIUM,
         dedupKey: 'device-offline:dev-offline',
       }),
+      tx,
     );
 
     const purgeRes = await sweeper.purgeExpiredWebhookReceipts(now, 500);
@@ -449,5 +514,460 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
     // Verify getSecurityConfig exports resolved queue metadata safely.
     const sec = getSecurityConfig();
     expect(['inline', 'bullmq']).toContain(sec.queue.driver);
+  });
+
+  it('ST1-02: enforces queue status RBAC across all roles and hides global counts from tenant callers', async () => {
+    const handler = GpsController.prototype.getQueueStatus;
+    const requiredPermissions = Reflect.getMetadata(
+      REQUIRED_PERMISSIONS_KEY,
+      handler,
+    ) as PermissionCode[];
+    const reflector = {
+      getAllAndOverride: vi
+        .fn()
+        .mockImplementation((key: string) =>
+          key === REQUIRED_PERMISSIONS_KEY ? requiredPermissions : false,
+        ),
+    } as unknown as Reflector;
+    const permissionsGuard = new PermissionsGuard(reflector);
+
+    const deniedRoles: Role[] = [
+      Role.OPERATIONS_MANAGER,
+      Role.DISPATCHER,
+      Role.MAINTENANCE_MANAGER,
+      Role.DRIVER,
+      Role.ACCOUNTANT,
+      Role.VIEWER,
+    ];
+    for (const role of deniedRoles) {
+      const ctx = {
+        getHandler: () => handler,
+        getClass: () => GpsController,
+        switchToHttp: () => ({
+          getRequest: () => ({
+            auth: {
+              userId: 'u-1',
+              sessionId: 's-1',
+              organizationId: orgId,
+              email: 'user@acme.com',
+              role,
+              permissions: getPermissionsForRole(role),
+              isPlatformSuperAdmin: false,
+            },
+          }),
+        }),
+      } as unknown as ExecutionContext;
+      expect(() => permissionsGuard.canActivate(ctx)).toThrow(ForbiddenException);
+    }
+
+    const prisma = {
+      runInTenantTransaction: vi.fn(async (_o: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          telemetryDeadLetter: {
+            count: vi
+              .fn()
+              .mockResolvedValueOnce(3)
+              .mockResolvedValueOnce(1)
+              .mockResolvedValueOnce(0)
+              .mockResolvedValueOnce(3)
+              .mockResolvedValueOnce(1)
+              .mockResolvedValueOnce(0),
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const redisService = {
+      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq', workersEnabled: true }),
+      ping: vi.fn().mockResolvedValue({ configured: true, driver: 'bullmq', healthy: true }),
+      isConfigured: vi.fn().mockReturnValue(true),
+      buildRedisOptions: vi.fn(),
+    } as unknown as RedisService;
+
+    const queueService = new TelemetryQueueService(
+      prisma,
+      { record: vi.fn() } as unknown as AuditService,
+      redisService,
+    );
+    (queueService as unknown as { ensureQueuesInitialized: unknown }).ensureQueuesInitialized =
+      vi.fn().mockReturnValue({
+        ingestQueue: { getJobCounts: vi.fn().mockResolvedValue({ active: 5, waiting: 12 }) },
+        dlqQueue: { getJobCounts: vi.fn().mockResolvedValue({ waiting: 2 }) },
+        sweeperQueue: { getJobCounts: vi.fn().mockResolvedValue({ delayed: 1 }) },
+      });
+
+    const gpsService = new GpsService(
+      prisma,
+      encryptionService,
+      {} as EntitlementService,
+      { record: vi.fn() } as unknown as AuditService,
+      {} as TelemetryProcessorService,
+      queueService,
+    );
+    const liveController = new GpsController(gpsService, {} as SpatialQueryService);
+
+    for (const tenantRole of [Role.FLEET_MANAGER, Role.ORG_ADMIN, Role.ORG_OWNER]) {
+      const tenantAuth: AuthContext = {
+        userId: 'u-tenant',
+        sessionId: 's-tenant',
+        organizationId: orgId,
+        email: 'tenant@acme.com',
+        role: tenantRole,
+        permissions: getPermissionsForRole(tenantRole),
+        isPlatformSuperAdmin: false,
+      };
+      const ctx = {
+        getHandler: () => handler,
+        getClass: () => GpsController,
+        switchToHttp: () => ({ getRequest: () => ({ auth: tenantAuth }) }),
+      } as unknown as ExecutionContext;
+      expect(permissionsGuard.canActivate(ctx)).toBe(true);
+
+      const snapshot = await liveController.getQueueStatus(tenantAuth);
+      expect(snapshot.scope).toBe('tenant');
+      expect(snapshot.organizationId).toBe(orgId);
+      expect(snapshot.ingestCounts).toBeUndefined();
+      expect(snapshot.dlqCounts).toBeUndefined();
+      expect(snapshot.sweeperCounts).toBeUndefined();
+    }
+
+    const superAuth: AuthContext = {
+      userId: 'u-super',
+      sessionId: 's-super',
+      organizationId: orgId,
+      email: 'root@fleetos.local',
+      role: Role.PLATFORM_SUPER_ADMIN,
+      permissions: getPermissionsForRole(Role.PLATFORM_SUPER_ADMIN),
+      isPlatformSuperAdmin: true,
+    };
+    const superSnapshot = await liveController.getQueueStatus(superAuth);
+    expect(superSnapshot.scope).toBe('platform');
+    expect(superSnapshot.ingestCounts).toEqual({ active: 5, waiting: 12 });
+    expect(superSnapshot.dlqCounts).toEqual({ waiting: 2 });
+    expect(superSnapshot.sweeperCounts).toEqual({ delayed: 1 });
+  });
+
+  it('ST1-03: validates dead-letter status enum via ParseEnumPipe and TelemetryQueueService.listDeadLetters', async () => {
+    const rawPipe = new ParseEnumPipe(DeadLetterStatus, { optional: true });
+    const pipe = rawPipe as unknown as {
+      transform: (value: unknown, metadata: { type: 'query'; data: string }) => Promise<unknown>;
+    };
+    const meta = { type: 'query' as const, data: 'status' };
+    expect(await pipe.transform(undefined, meta)).toBeUndefined();
+    expect(await pipe.transform('PENDING', meta)).toBe(DeadLetterStatus.PENDING);
+    await expect(pipe.transform('BOGUS_STATUS', meta)).rejects.toThrow(BadRequestException);
+    await expect(pipe.transform('', meta)).rejects.toThrow(BadRequestException);
+
+    const queueService = new TelemetryQueueService(
+      { runInTenantTransaction: vi.fn() } as unknown as PrismaService,
+      { record: vi.fn() } as unknown as AuditService,
+      new RedisService({
+        driver: 'inline',
+        redisUrl: null,
+        concurrency: 2,
+        offlineSweeperCron: '*/2 * * * *',
+        webhookReceiptReaperCron: '*/15 * * * *',
+        workersEnabled: false,
+      }),
+    );
+    const auth: AuthContext = {
+      userId: 'u-1',
+      sessionId: 's-1',
+      organizationId: orgId,
+      email: 'fm@acme.com',
+      role: Role.FLEET_MANAGER,
+      permissions: [PermissionCode.INTEGRATIONS_READ],
+      isPlatformSuperAdmin: false,
+    };
+    await expect(
+      queueService.listDeadLetters(auth, 'INVALID' as unknown as DeadLetterStatus),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('ST1-04: drains async terminal failures on worker shutdown, sanitizes Redis errors, and falls back reliably on WS adapter failure', async () => {
+    // 1. Credential sanitization
+    const sanitized = sanitizeConnectionErrorMessage(
+      new Error(
+        'connect ECONNREFUSED redis://default:topSecretPass@10.0.0.5:6379/0 AUTH myOtherSecret password=leakme',
+      ),
+    );
+    expect(sanitized).not.toContain('topSecretPass');
+    expect(sanitized).not.toContain('myOtherSecret');
+    expect(sanitized).not.toContain('leakme');
+    expect(sanitized).toContain('redis://default:***@10.0.0.5:6379/0');
+    expect(sanitized).toContain('ECONNREFUSED');
+
+    // 2. Worker graceful shutdown drains in-flight async DLQ promises (including rejected ones)
+    let resolveDlq!: () => void;
+    let dlqCompleted = false;
+    const recordDeadLetter = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDlq = () => {
+            dlqCompleted = true;
+            resolve();
+          };
+        }),
+    );
+    const worker = new TelemetryIngestWorker(
+      new RedisService({
+        driver: 'inline',
+        redisUrl: null,
+        concurrency: 2,
+        offlineSweeperCron: '*/2 * * * *',
+        webhookReceiptReaperCron: '*/15 * * * *',
+        workersEnabled: false,
+      }),
+      { processReadings: vi.fn() } as unknown as TelemetryProcessorService,
+      { recordDeadLetter } as unknown as TelemetryQueueService,
+    );
+
+    worker.onWorkerFailed(
+      {
+        id: 'job-drain-1',
+        name: JOB_INGEST_BATCH,
+        data: {
+          organizationId: orgId,
+          integrationConfigId: cfgId,
+          ingestProtocol: IngestProtocol.WEBHOOK,
+          queuedAt: new Date().toISOString(),
+          readings: [],
+        },
+        attemptsMade: 5,
+        opts: { attempts: 5 },
+      },
+      new Error('Fatal redis://admin:s3cr3t@redis.internal:6379/0'),
+    );
+
+    expect(worker.getPendingTerminalFailureCount()).toBe(1);
+    const shutdownPromise = worker.onModuleDestroy();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dlqCompleted).toBe(false);
+    resolveDlq();
+    await shutdownPromise;
+    expect(dlqCompleted).toBe(true);
+    expect(worker.getPendingTerminalFailureCount()).toBe(0);
+    expect(recordDeadLetter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorMessage: expect.stringContaining('redis://admin:***@redis.internal:6379/0'),
+      }),
+    );
+
+    // Rejected recordDeadLetter must still settle and drain safely on shutdown
+    const rejectingWorker = new TelemetryIngestWorker(
+      new RedisService({
+        driver: 'inline',
+        redisUrl: null,
+        concurrency: 1,
+        offlineSweeperCron: '*/2 * * * *',
+        webhookReceiptReaperCron: '*/15 * * * *',
+        workersEnabled: false,
+      }),
+      { processReadings: vi.fn() } as unknown as TelemetryProcessorService,
+      {
+        recordDeadLetter: vi.fn().mockRejectedValue(new Error('DB down during shutdown')),
+      } as unknown as TelemetryQueueService,
+    );
+    rejectingWorker.onWorkerFailed(
+      {
+        id: 'job-drain-err',
+        name: JOB_INGEST_BATCH,
+        data: {
+          organizationId: orgId,
+          integrationConfigId: cfgId,
+          ingestProtocol: IngestProtocol.WEBHOOK,
+          queuedAt: new Date().toISOString(),
+          readings: [],
+        },
+        attemptsMade: 5,
+        opts: { attempts: 5 },
+      },
+      new Error('Worker crash'),
+    );
+    await expect(rejectingWorker.onModuleDestroy()).resolves.toBeUndefined();
+    expect(rejectingWorker.getPendingTerminalFailureCount()).toBe(0);
+
+    // 3. Socket.IO RedisIoAdapter falls back cleanly when Redis refuses connection and retries cleanly
+    const failingRedisService = new RedisService({
+      driver: 'bullmq',
+      redisUrl: 'redis://default:hiddenSecret@127.0.0.1:1/0',
+      concurrency: 2,
+      offlineSweeperCron: '*/2 * * * *',
+      webhookReceiptReaperCron: '*/15 * * * *',
+      workersEnabled: false,
+    });
+    const fakePub = {
+      status: 'wait',
+      connect: vi.fn().mockRejectedValue(new Error('ECONNREFUSED redis://default:hiddenSecret@127.0.0.1:1/0')),
+      disconnect: vi.fn(),
+      quit: vi.fn(),
+    };
+    const fakeSub = {
+      status: 'wait',
+      connect: vi.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+      disconnect: vi.fn(),
+      quit: vi.fn(),
+    };
+    vi.spyOn(failingRedisService, 'createClient')
+      .mockReturnValueOnce(fakePub as never)
+      .mockReturnValueOnce(fakeSub as never);
+
+    const adapter = new RedisIoAdapter({} as never, failingRedisService);
+    const connected = await adapter.connectToRedis({
+      maxAttempts: 1,
+      connectTimeoutMs: 500,
+      scheduleBackgroundRecovery: false,
+    });
+    expect(connected).toBe(false);
+    expect(adapter.getStatus()).toMatchObject({
+      configured: true,
+      connected: false,
+      mode: 'memory-fallback',
+    });
+    expect(adapter.getStatus().lastError).not.toContain('hiddenSecret');
+    expect(fakePub.disconnect).toHaveBeenCalledWith(false);
+    expect(fakeSub.disconnect).toHaveBeenCalledWith(false);
+
+    // Retrying connectToRedis recovers cleanly to 'redis' mode and upgrades tracked Socket.IO servers
+    const okClient = {
+      status: 'ready',
+      connect: vi.fn().mockResolvedValue(undefined),
+      disconnect: vi.fn(),
+      quit: vi.fn().mockResolvedValue('OK'),
+      duplicate: vi.fn(),
+    };
+    const retryPub = { ...okClient };
+    const retrySub = { ...okClient };
+    const addAllSpy = vi.fn();
+    const adapterSpy = vi.fn();
+    const trackedServer = {
+      adapter: adapterSpy,
+      _nsps: new Map([
+        [
+          '/telemetry',
+          {
+            sockets: new Map([['sock-1', { id: 'sock-1', rooms: new Set(['sock-1', `org:${orgId}`]) }]]),
+            adapter: { addAll: addAllSpy },
+          },
+        ],
+      ]),
+    };
+    (adapter as unknown as { createdServers: Set<unknown> }).createdServers.add(trackedServer);
+
+    vi.spyOn(failingRedisService, 'createClient')
+      .mockReturnValueOnce({
+        status: 'wait',
+        connect: vi.fn().mockRejectedValueOnce(new Error('Transient boot dial failure')),
+        disconnect: vi.fn(),
+        quit: vi.fn(),
+      } as never)
+      .mockReturnValueOnce({
+        status: 'wait',
+        connect: vi.fn().mockRejectedValueOnce(new Error('Transient boot dial failure')),
+        disconnect: vi.fn(),
+        quit: vi.fn(),
+      } as never)
+      .mockReturnValueOnce(retryPub as never)
+      .mockReturnValueOnce(retrySub as never);
+
+    const recovered = await adapter.connectToRedis({
+      maxAttempts: 2,
+      retryDelayMs: 5,
+      connectTimeoutMs: 500,
+      scheduleBackgroundRecovery: false,
+    });
+    expect(recovered).toBe(true);
+    expect(adapter.getStatus()).toMatchObject({
+      configured: true,
+      connected: true,
+      mode: 'redis',
+      lastError: null,
+    });
+    expect(adapterSpy).toHaveBeenCalledTimes(1);
+    expect(addAllSpy).toHaveBeenCalledWith('sock-1', new Set(['sock-1', `org:${orgId}`]));
+
+    await adapter.closeRedisClients();
+    await failingRedisService.onModuleDestroy();
+  });
+
+  it('ST1-05: passes caller tenant tx into AlertsService and prevents orphaned OFFLINE state when alert creation fails', async () => {
+    const now = new Date('2026-12-09T06:00:00Z');
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    let persistedStatus: PrismaDeviceConnectionStatus = PrismaDeviceConnectionStatus.STALE;
+
+    const prisma = {
+      listActiveOrganizationIdsBatch: vi.fn().mockResolvedValueOnce([orgA]),
+      runInTenantTransaction: vi.fn(async (_o: string, fn: (tx: unknown) => Promise<unknown>) => {
+        let stagedStatus = persistedStatus;
+        const tx = {
+          gpsDevice: {
+            findMany: vi.fn().mockResolvedValue(
+              stagedStatus === PrismaDeviceConnectionStatus.STALE
+                ? [
+                    {
+                      id: 'dev-retry-1',
+                      vehicleId: 'veh-retry-1',
+                      deviceIdentifier: 'DEV-RETRY-1',
+                      connectionStatus: stagedStatus,
+                      lastTelemetryAt: new Date(now.getTime() - 45 * 60_000),
+                      vehicle: { registrationNumber: 'MH12-RETRY' },
+                    },
+                  ]
+                : [],
+            ),
+            update: vi.fn(async ({ data }: { data: { connectionStatus: PrismaDeviceConnectionStatus } }) => {
+              stagedStatus = data.connectionStatus;
+              return {};
+            }),
+          },
+          vehicleLocation: {
+            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          },
+          alert: {
+            findFirst: vi.fn().mockResolvedValue(null),
+            create: vi.fn().mockResolvedValue({ id: 'alert-atomic-1' }),
+          },
+        };
+        const out = await fn(tx);
+        persistedStatus = stagedStatus;
+        return out;
+      }),
+    } as unknown as PrismaService;
+
+    const alertsService = new AlertsService(prisma, { record: vi.fn() } as unknown as AuditService);
+    const spyCreate = vi
+      .spyOn(alertsService, 'createOrDeduplicate')
+      .mockRejectedValueOnce(new Error('Simulated transient alert failure'));
+
+    const sweeper = new MaintenanceSweeperWorker(
+      new RedisService({
+        driver: 'inline',
+        redisUrl: null,
+        concurrency: 2,
+        offlineSweeperCron: '*/2 * * * *',
+        webhookReceiptReaperCron: '*/15 * * * *',
+        workersEnabled: false,
+      }),
+      prisma,
+      alertsService,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+
+    // First sweep fails in createOrDeduplicate -> device MUST roll back and remain STALE
+    await expect(sweeper.sweepOfflineDevices(now, [orgA])).rejects.toThrow(
+      'Simulated transient alert failure',
+    );
+    expect(persistedStatus).toBe(PrismaDeviceConnectionStatus.STALE);
+
+    // Next sweep retries with real AlertsService -> succeeds atomically (OFFLINE + alert raised)
+    spyCreate.mockRestore();
+    const retryRes = await sweeper.sweepOfflineDevices(now, [orgA]);
+    expect(retryRes).toEqual({
+      organizationsScanned: 1,
+      markedStale: 0,
+      markedOffline: 1,
+      alertsRaised: 1,
+      alertsDeduplicated: 0,
+    });
+    expect(persistedStatus).toBe(PrismaDeviceConnectionStatus.OFFLINE);
   });
 });

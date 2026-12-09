@@ -1,5 +1,11 @@
 import { VehicleStatus } from '@prisma/client';
-import { IngestProtocol, TelemetryDataSource } from '@fleetos/shared-types';
+import {
+  type AuthContext,
+  getPermissionsForRole,
+  IngestProtocol,
+  Role,
+  TelemetryDataSource,
+} from '@fleetos/shared-types';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AlertsService } from '../../src/alerts/alerts.service';
 import type { AuditService } from '../../src/audit/audit.service';
@@ -34,13 +40,18 @@ describeRedis('Redis & BullMQ Live Integration Suite', () => {
       offlineSweeperCron: '*/2 * * * *',
       webhookReceiptReaperCron: '*/15 * * * *',
       workersEnabled: true,
+      queuePrefix: `fleetos-it-redis-${Date.now()}`,
     });
 
     const mockPrisma = {
       runInTenantTransaction: vi.fn(async (_org: string, fn: (tx: unknown) => Promise<unknown>) =>
         fn({
           telemetryDeadLetter: {
-            create: vi.fn().mockResolvedValue({ id: '99999999-9999-4999-8999-999999999991', createdAt: new Date() }),
+            count: vi.fn().mockResolvedValue(0),
+            create: vi.fn().mockResolvedValue({
+              id: '99999999-9999-4999-8999-999999999991',
+              createdAt: new Date(),
+            }),
           },
         }),
       ),
@@ -60,20 +71,64 @@ describeRedis('Redis & BullMQ Live Integration Suite', () => {
     }
   });
 
-  it('pings Redis, connects Socket.IO Redis adapter pub/sub clients, and registers repeatable sweepers', async () => {
+  it('enforces queue status tenant-scoping, connects Socket.IO Redis adapter, and falls back reliably on unreachable Redis', async () => {
     const ping = await redisService.ping();
     expect(ping.configured).toBe(true);
     expect(ping.healthy).toBe(true);
 
-    const status = await telemetryQueueService.getQueueStatus();
-    expect(status.redisHealthy).toBe(true);
-    expect(status.driver).toBe('bullmq');
-    expect(status.sweeperCounts).toBeDefined();
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    const tenantAuth: AuthContext = {
+      userId: '11111111-1111-4111-8111-111111111111',
+      sessionId: '22222222-2222-4222-8222-222222222222',
+      organizationId: orgId,
+      email: 'admin@acme.com',
+      role: Role.ORG_ADMIN,
+      permissions: getPermissionsForRole(Role.ORG_ADMIN),
+      isPlatformSuperAdmin: false,
+    };
+    const superAdminAuth: AuthContext = {
+      ...tenantAuth,
+      role: Role.PLATFORM_SUPER_ADMIN,
+      permissions: getPermissionsForRole(Role.PLATFORM_SUPER_ADMIN),
+      isPlatformSuperAdmin: true,
+    };
+
+    const tenantStatus = await telemetryQueueService.getQueueStatus(tenantAuth);
+    expect(tenantStatus.scope).toBe('tenant');
+    expect(tenantStatus.redisHealthy).toBe(true);
+    expect(tenantStatus.ingestCounts).toBeUndefined();
+    expect(tenantStatus.sweeperCounts).toBeUndefined();
+
+    const platformStatus = await telemetryQueueService.getQueueStatus(superAdminAuth);
+    expect(platformStatus.scope).toBe('platform');
+    expect(platformStatus.redisHealthy).toBe(true);
+    expect(platformStatus.sweeperCounts).toBeDefined();
 
     const redisAdapter = new RedisIoAdapter({} as never, redisService);
-    const connected = await redisAdapter.connectToRedis();
+    const connected = await redisAdapter.connectToRedis({ scheduleBackgroundRecovery: false });
     expect(connected).toBe(true);
+    expect(redisAdapter.getStatus().mode).toBe('redis');
     await redisAdapter.closeRedisClients();
+
+    const unreachableRedis = new RedisService({
+      driver: 'bullmq',
+      redisUrl: 'redis://default:ci-secret-pw@127.0.0.1:6399/0',
+      concurrency: 1,
+      offlineSweeperCron: '*/2 * * * *',
+      webhookReceiptReaperCron: '*/15 * * * *',
+      workersEnabled: false,
+    });
+    const fallbackAdapter = new RedisIoAdapter({} as never, unreachableRedis);
+    const fallbackConnected = await fallbackAdapter.connectToRedis({
+      maxAttempts: 1,
+      connectTimeoutMs: 400,
+      scheduleBackgroundRecovery: false,
+    });
+    expect(fallbackConnected).toBe(false);
+    expect(fallbackAdapter.getStatus().mode).toBe('memory-fallback');
+    expect(fallbackAdapter.getStatus().lastError).not.toContain('ci-secret-pw');
+    await fallbackAdapter.closeRedisClients();
+    await unreachableRedis.onModuleDestroy();
   });
 
   it('enqueues a tenant-scoped telemetry batch to BullMQ and processes it end-to-end via Worker', async () => {
@@ -100,9 +155,9 @@ describeRedis('Redis & BullMQ Live Integration Suite', () => {
       },
       telemetryEvent: {
         findUnique: vi.fn().mockResolvedValue(null),
-        create: vi.fn().mockImplementation(async (arg: unknown) => {
+        createMany: vi.fn().mockImplementation(async (arg: unknown) => {
           processedEvents.push(arg);
-          return {};
+          return { count: 1 };
         }),
       },
       vehicleLocation: {

@@ -9,6 +9,7 @@ import { AlertsService } from '../alerts/alerts.service';
 import { AuditService } from '../audit/audit.service';
 import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
 import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from './queue.config';
 import {
   JOB_PURGE_EXPIRED_RECEIPTS,
   JOB_SWEEP_OFFLINE_DEVICES,
@@ -55,11 +56,14 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
       {
         connection: base as ConnectionOptions,
         concurrency: 1,
+        ...(config.queuePrefix ? { prefix: config.queuePrefix } : {}),
       },
     );
 
     this.worker.on('error', (error) => {
-      this.logger.warn(`MaintenanceSweeperWorker Redis error: ${error.message}`);
+      this.logger.warn(
+        `MaintenanceSweeperWorker Redis error: ${sanitizeConnectionErrorMessage(error)}`,
+      );
     });
   }
 
@@ -129,7 +133,7 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     const organizationsScanned = await this.forEachActiveOrganization(
       targetOrganizationIds,
       async (organizationId) => {
-        const newlyOffline = await this.prisma.runInTenantTransaction(
+        const orgOutcome = await this.prisma.runInTenantTransaction(
           organizationId,
           async (tx) => {
             const candidates = await tx.gpsDevice.findMany({
@@ -157,13 +161,11 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
               },
             });
 
-            const transitionedOffline: Array<{
-              deviceId: string;
-              vehicleId: string;
-              deviceIdentifier: string;
-              registrationNumber: string;
-              lastTelemetryAt: Date;
-            }> = [];
+            let orgStale = 0;
+            let orgOffline = 0;
+            let orgAlertsRaised = 0;
+            let orgAlertsDeduplicated = 0;
+            const offlineDeviceIds: string[] = [];
 
             for (const device of candidates) {
               if (!device.vehicleId || !device.lastTelemetryAt) continue;
@@ -181,7 +183,7 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
                   where: { organizationId, vehicleId: device.vehicleId },
                   data: { connectionStatus: PrismaDeviceConnectionStatus.STALE },
                 });
-                markedStale++;
+                orgStale++;
               } else if (nextStatus === DeviceConnectionStatus.OFFLINE) {
                 await tx.gpsDevice.update({
                   where: { id: device.id },
@@ -191,18 +193,34 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
                   where: { organizationId, vehicleId: device.vehicleId },
                   data: { connectionStatus: PrismaDeviceConnectionStatus.OFFLINE },
                 });
-                markedOffline++;
-                transitionedOffline.push({
-                  deviceId: device.id,
-                  vehicleId: device.vehicleId,
-                  deviceIdentifier: device.deviceIdentifier,
-                  registrationNumber: device.vehicle?.registrationNumber ?? device.deviceIdentifier,
-                  lastTelemetryAt: device.lastTelemetryAt,
-                });
+
+                const registrationNumber =
+                  device.vehicle?.registrationNumber ?? device.deviceIdentifier;
+                // Commit alert atomically inside the same tenant transaction so transient alert errors
+                // roll back device OFFLINE transition cleanly rather than suppressing future sweeps.
+                const alertResult = await this.alertsService.createOrDeduplicate(
+                  {
+                    organizationId,
+                    vehicleId: device.vehicleId,
+                    type: AlertType.DEVICE_OFFLINE,
+                    priority: AlertPriority.MEDIUM,
+                    dedupKey: `device-offline:${device.id}`,
+                    description: `GPS device ${device.deviceIdentifier} (${registrationNumber}) has been offline since ${device.lastTelemetryAt.toISOString()}.`,
+                  },
+                  tx,
+                );
+                if (alertResult.deduplicated) {
+                  orgAlertsDeduplicated++;
+                } else {
+                  orgAlertsRaised++;
+                }
+
+                orgOffline++;
+                offlineDeviceIds.push(device.id);
               }
             }
 
-            if (transitionedOffline.length > 0) {
+            if (offlineDeviceIds.length > 0) {
               await this.auditService.record(
                 {
                   organizationId,
@@ -211,34 +229,22 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
                   resourceType: 'GpsDevice',
                   resourceId: null,
                   metadata: {
-                    count: transitionedOffline.length,
-                    deviceIds: transitionedOffline.map((d) => d.deviceId),
+                    count: offlineDeviceIds.length,
+                    deviceIds: offlineDeviceIds,
                   },
                 },
                 tx,
               );
             }
 
-            return transitionedOffline;
+            return { orgStale, orgOffline, orgAlertsRaised, orgAlertsDeduplicated };
           },
         );
 
-        // Emit deduplicated alerts after the device status transaction commits (AlertsService manages its own tenant tx).
-        for (const item of newlyOffline) {
-          const alertResult = await this.alertsService.createOrDeduplicate({
-            organizationId,
-            vehicleId: item.vehicleId,
-            type: AlertType.DEVICE_OFFLINE,
-            priority: AlertPriority.MEDIUM,
-            dedupKey: `device-offline:${item.deviceId}`,
-            description: `GPS device ${item.deviceIdentifier} (${item.registrationNumber}) has been offline since ${item.lastTelemetryAt.toISOString()}.`,
-          });
-          if (alertResult.deduplicated) {
-            alertsDeduplicated++;
-          } else {
-            alertsRaised++;
-          }
-        }
+        markedStale += orgOutcome.orgStale;
+        markedOffline += orgOutcome.orgOffline;
+        alertsRaised += orgOutcome.orgAlertsRaised;
+        alertsDeduplicated += orgOutcome.orgAlertsDeduplicated;
       },
     );
 

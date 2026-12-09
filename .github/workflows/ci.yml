@@ -111,4 +111,32 @@ jobs:
           export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
           export AUTH_DATABASE_URL="postgresql://fleetos_auth:${AUTH_PW}@localhost:5432/fleetos_test?schema=public"
           export DATABASE_URL="${APP_DATABASE_URL}"
-          npm run test:rls --workspace @fleetos/api
+          npm run test:rls --workspace @fleetos/api -- --reporter=default --reporter=json --outputFile=/tmp/integration-results.json
+          node -e '
+            const fs = require("node:fs");
+            const report = JSON.parse(fs.readFileSync("/tmp/integration-results.json", "utf8"));
+            const total = report.numTotalTests ?? 0;
+            const passed = report.numPassedTests ?? 0;
+            const failed = report.numFailedTests ?? 0;
+            const pending = report.numPendingTests ?? 0;
+            const todo = report.numTodoTests ?? 0;
+            console.log(`Live integration summary: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              const rows = (report.testResults || []).map((suite) => {
+                const rel = (suite.name || "").split("/apps/api/")[1] || suite.name;
+                return `- \`${rel}\`: ${suite.status} (${(suite.assertionResults || []).length} specs)`;
+              });
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                [
+                  "### Live PostgreSQL + PostGIS + Redis Integration Results",
+                  `- Total: ${total} | Passed: ${passed} | Failed: ${failed} | Skipped: ${pending} | Todo: ${todo}`,
+                  ...rows,
+                ].join("\n") + "\n",
+              );
+            }
+            if (!report.success || failed > 0 || pending > 0 || todo > 0 || passed < 17) {
+              console.error("Integration gate failed: expected >=17 passed specs and 0 skipped/pending/failed.");
+              process.exit(1);
+            }
+          '

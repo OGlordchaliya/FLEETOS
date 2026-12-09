@@ -29,7 +29,7 @@ describe('TelemetryProcessor & GPS Security', () => {
 
   it('deduplicates duplicate timestamps, rejects archived vehicles, and prevents out-of-order overwrites on VehicleLocation', async () => {
     const upsertLocation = vi.fn().mockResolvedValue({});
-    const createEvent = vi.fn().mockResolvedValue({});
+    const createEventsMany = vi.fn().mockResolvedValue({ count: 1 });
     const broadcastMock = vi.fn();
 
     const txDuplicate = {
@@ -95,7 +95,7 @@ describe('TelemetryProcessor & GPS Security', () => {
           },
         }),
       },
-      telemetryEvent: { create: vi.fn() },
+      telemetryEvent: { createMany: vi.fn() },
     };
     const prismaArch = {
       runInTenantTransaction: vi.fn((_o: string, fn: (t: typeof txArchived) => Promise<unknown>) =>
@@ -120,7 +120,7 @@ describe('TelemetryProcessor & GPS Security', () => {
     ]);
     expect(archOutcome.rejected).toBe(1);
     expect(archOutcome.accepted).toBe(0);
-    expect(txArchived.telemetryEvent.create).not.toHaveBeenCalled();
+    expect(txArchived.telemetryEvent.createMany).not.toHaveBeenCalled();
 
     // Out-of-order reading (older than existing VehicleLocation.recordedAt)
     const txOutOfOrder = {
@@ -141,7 +141,7 @@ describe('TelemetryProcessor & GPS Security', () => {
       },
       telemetryEvent: {
         findUnique: vi.fn().mockResolvedValue(null),
-        create: createEvent,
+        createMany: createEventsMany,
       },
       vehicleLocation: {
         findUnique: vi.fn().mockResolvedValue({ recordedAt: new Date('2026-12-05T09:30:00Z') }),
@@ -177,7 +177,7 @@ describe('TelemetryProcessor & GPS Security', () => {
     ]);
 
     expect(oooOutcome.accepted).toBe(1);
-    expect(createEvent).toHaveBeenCalledTimes(1);
+    expect(createEventsMany).toHaveBeenCalledTimes(1);
     expect(upsertLocation).not.toHaveBeenCalled();
   });
 
@@ -257,11 +257,12 @@ describe('TelemetryProcessor & GPS Security', () => {
     }
   });
 
-  it('persists canonical fuelLevelPct/sensors/ingestProtocol and handles concurrent P2002 duplicates idempotently', async () => {
-    const createEvent = vi
+  it('persists canonical fuelLevelPct/sensors/ingestProtocol and skips concurrent duplicates with skipDuplicates without aborting TX', async () => {
+    const createEventsMany = vi
       .fn()
-      .mockResolvedValueOnce({})
-      .mockRejectedValueOnce({ code: 'P2002' });
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
     const upsertLocation = vi.fn().mockResolvedValue({});
     const broadcastMock = vi.fn();
 
@@ -284,7 +285,7 @@ describe('TelemetryProcessor & GPS Security', () => {
       },
       telemetryEvent: {
         findUnique: vi.fn().mockResolvedValue(null),
-        create: createEvent,
+        createMany: createEventsMany,
       },
       vehicleLocation: {
         findUnique: vi.fn().mockResolvedValue(null),
@@ -324,6 +325,13 @@ describe('TelemetryProcessor & GPS Security', () => {
         speedKmh: 54,
         recordedAt: '2026-12-09T05:01:00Z',
       },
+      {
+        deviceIdentifier: 'HW-CANON-1',
+        lat: 19.0785,
+        lng: 72.8795,
+        speedKmh: 56,
+        recordedAt: '2026-12-09T05:01:30Z',
+      },
     ]);
 
     const outcome = await processor.processReadings(orgId, cfgId, [
@@ -339,20 +347,23 @@ describe('TelemetryProcessor & GPS Security', () => {
       },
     ]);
 
-    expect(outcome.accepted).toBe(1);
+    expect(outcome.accepted).toBe(2);
     expect(outcome.duplicates).toBe(1);
     expect(outcome.rejected).toBe(1);
     expect(outcome.telemetry[0]?.fuelLevelPct).toBe(74.5);
     expect(outcome.telemetry[0]?.sensors).toEqual({ coolantTempC: 88, doorOpen: false });
     expect(outcome.telemetry[0]?.ingestProtocol).toBe(IngestProtocol.WEBHOOK);
-    expect(createEvent).toHaveBeenNthCalledWith(
+    expect(createEventsMany).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        data: expect.objectContaining({
-          fuelLevelPct: 74.5,
-          sensorsJson: { coolantTempC: 88, doorOpen: false },
-          ingestProtocol: IngestProtocol.WEBHOOK,
-        }),
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            fuelLevelPct: 74.5,
+            sensorsJson: { coolantTempC: 88, doorOpen: false },
+            ingestProtocol: IngestProtocol.WEBHOOK,
+          }),
+        ],
       }),
     );
     expect(upsertLocation).toHaveBeenCalledWith(
@@ -368,7 +379,7 @@ describe('TelemetryProcessor & GPS Security', () => {
       }),
     );
     expect(upsertLocation.mock.calls[0]?.[0]?.update?.sensorsJson).not.toBe(Prisma.DbNull);
-    expect(broadcastMock).toHaveBeenCalledTimes(1);
+    expect(broadcastMock).toHaveBeenCalledTimes(2);
   });
 
   it('enqueues webhooks asynchronously when BullMQ mode is active and aborts receipt tx if enqueue fails', async () => {

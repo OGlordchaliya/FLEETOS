@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { DeadLetterStatus as PrismaDeadLetterStatus, Prisma } from '@prisma/client';
 import { AuthContext, DeadLetterStatus, TelemetryDeadLetterView } from '@fleetos/shared-types';
-import { Queue, type ConnectionOptions } from 'bullmq';
+import { Queue, type ConnectionOptions, type JobsOptions } from 'bullmq';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -25,9 +25,53 @@ import {
   type TelemetryDeadLetterJobPayload,
   type TelemetryIngestJobPayload,
 } from './queue.constants';
+import { sanitizeConnectionErrorMessage } from './queue.config';
 import { RedisService } from './redis.service';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_DEAD_LETTER_STATUSES = new Set<string>(Object.values(DeadLetterStatus));
+
+export interface TenantDeadLetterSummary {
+  pending: number;
+  requeued: number;
+  discarded: number;
+}
+
+export interface QueueStatusSnapshot {
+  scope: 'tenant' | 'platform';
+  organizationId: string;
+  driver: string;
+  workersEnabled: boolean;
+  redisConfigured: boolean;
+  redisHealthy: boolean;
+  tenantDeadLetters: TenantDeadLetterSummary;
+  ingestCounts?: Record<string, number>;
+  dlqCounts?: Record<string, number>;
+  sweeperCounts?: Record<string, number>;
+}
+
+/**
+ * Computes dead-letter counts strictly inside a single tenant's PostgreSQL RLS transaction.
+ */
+export async function computeTenantDeadLetterSummary(
+  prisma: PrismaService,
+  organizationId: string,
+): Promise<TenantDeadLetterSummary> {
+  return prisma.runInTenantTransaction(organizationId, async (tx) => {
+    const [pending, requeued, discarded] = await Promise.all([
+      tx.telemetryDeadLetter.count({
+        where: { organizationId, status: PrismaDeadLetterStatus.PENDING },
+      }),
+      tx.telemetryDeadLetter.count({
+        where: { organizationId, status: PrismaDeadLetterStatus.REQUEUED },
+      }),
+      tx.telemetryDeadLetter.count({
+        where: { organizationId, status: PrismaDeadLetterStatus.DISCARDED },
+      }),
+    ]);
+    return { pending, requeued, discarded };
+  });
+}
 
 export interface RecordDeadLetterInput {
   organizationId: string;
@@ -38,16 +82,6 @@ export interface RecordDeadLetterInput {
   payload: unknown;
   errorMessage: string;
   attemptsMade: number;
-}
-
-export interface QueueStatusSnapshot {
-  driver: string;
-  workersEnabled: boolean;
-  redisConfigured: boolean;
-  redisHealthy: boolean;
-  ingestCounts?: Record<string, number>;
-  dlqCounts?: Record<string, number>;
-  sweeperCounts?: Record<string, number>;
 }
 
 @Injectable()
@@ -75,8 +109,9 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.registerRepeatableSweepers();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown Redis error';
-      this.logger.warn(`Unable to register repeatable BullMQ sweepers during init: ${msg}`);
+      this.logger.warn(
+        `Unable to register repeatable BullMQ sweepers during init: ${sanitizeConnectionErrorMessage(error)}`,
+      );
     }
   }
 
@@ -105,9 +140,13 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     dlqQueue: Queue<TelemetryDeadLetterJobPayload>;
     sweeperQueue: Queue<MaintenanceSweeperJobPayload>;
   } {
+    const prefix = this.redisService.getConfig().queuePrefix;
+    const prefixOpt = prefix ? { prefix } : {};
+
     if (!this.ingestQueue) {
       this.ingestQueue = new Queue<TelemetryIngestJobPayload>(TELEMETRY_INGEST_QUEUE, {
         connection: this.getConnectionOptions('queue-ingest'),
+        ...prefixOpt,
         defaultJobOptions: {
           attempts: DEFAULT_JOB_ATTEMPTS,
           backoff: { type: 'exponential', delay: DEFAULT_BACKOFF_DELAY_MS },
@@ -116,26 +155,28 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
         },
       });
       this.ingestQueue.on('error', (err) => {
-        this.logger.warn(`BullMQ ingest queue error: ${err.message}`);
+        this.logger.warn(`BullMQ ingest queue error: ${sanitizeConnectionErrorMessage(err)}`);
       });
     }
 
     if (!this.dlqQueue) {
       this.dlqQueue = new Queue<TelemetryDeadLetterJobPayload>(TELEMETRY_DLQ_QUEUE, {
         connection: this.getConnectionOptions('queue-dlq'),
+        ...prefixOpt,
         defaultJobOptions: {
           removeOnComplete: false,
           removeOnFail: false,
         },
       });
       this.dlqQueue.on('error', (err) => {
-        this.logger.warn(`BullMQ DLQ error: ${err.message}`);
+        this.logger.warn(`BullMQ DLQ error: ${sanitizeConnectionErrorMessage(err)}`);
       });
     }
 
     if (!this.sweeperQueue) {
       this.sweeperQueue = new Queue<MaintenanceSweeperJobPayload>(MAINTENANCE_SWEEPER_QUEUE, {
         connection: this.getConnectionOptions('queue-sweeper'),
+        ...prefixOpt,
         defaultJobOptions: {
           attempts: 2,
           backoff: { type: 'fixed', delay: 5_000 },
@@ -144,7 +185,7 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
         },
       });
       this.sweeperQueue.on('error', (err) => {
-        this.logger.warn(`BullMQ sweeper queue error: ${err.message}`);
+        this.logger.warn(`BullMQ sweeper queue error: ${sanitizeConnectionErrorMessage(err)}`);
       });
     }
 
@@ -172,7 +213,10 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  async enqueueTelemetryBatch(payload: TelemetryIngestJobPayload): Promise<{ jobId: string }> {
+  async enqueueTelemetryBatch(
+    payload: TelemetryIngestJobPayload,
+    jobOptions?: JobsOptions,
+  ): Promise<{ jobId: string }> {
     if (!UUID_REGEX.test(payload.organizationId) || !UUID_REGEX.test(payload.integrationConfigId)) {
       throw new BadRequestException('Telemetry job requires valid UUID tenant and integration IDs.');
     }
@@ -182,11 +226,32 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const { ingestQueue } = this.ensureQueuesInitialized();
-      const job = await ingestQueue.add(JOB_INGEST_BATCH, payload);
+      const enqueueTimeoutMs = process.env.NODE_ENV === 'test' ? 1_000 : 3_000;
+      if (typeof ingestQueue.waitUntilReady === 'function') {
+        let timeoutHandle: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            ingestQueue.waitUntilReady(),
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(
+                () => reject(new Error(`Redis queue readiness timed out after ${enqueueTimeoutMs}ms`)),
+                enqueueTimeoutMs,
+              );
+              timeoutHandle.unref?.();
+            }),
+          ]);
+        } finally {
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+          }
+        }
+      }
+      const job = await ingestQueue.add(JOB_INGEST_BATCH, payload, jobOptions);
       return { jobId: job.id ?? 'queued' };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Queue unavailable';
-      this.logger.error(`Failed to enqueue telemetry batch for org=${payload.organizationId}: ${message}`);
+      this.logger.error(
+        `Failed to enqueue telemetry batch for org=${payload.organizationId}: ${sanitizeConnectionErrorMessage(error)}`,
+      );
       throw new ServiceUnavailableException(
         'Telemetry ingestion queue is temporarily unavailable; retry webhook delivery.',
       );
@@ -251,8 +316,9 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
           failedAt: row.createdAt.toISOString(),
         });
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Unknown error';
-        this.logger.warn(`Unable to mirror dead-letter ${row.id} into Redis DLQ: ${msg}`);
+        this.logger.warn(
+          `Unable to mirror dead-letter ${row.id} into Redis DLQ: ${sanitizeConnectionErrorMessage(error)}`,
+        );
       }
     }
 
@@ -263,6 +329,10 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     auth: AuthContext,
     statusFilter?: DeadLetterStatus,
   ): Promise<TelemetryDeadLetterView[]> {
+    if (statusFilter !== undefined && !VALID_DEAD_LETTER_STATUSES.has(statusFilter)) {
+      throw new BadRequestException('Invalid dead-letter status filter.');
+    }
+
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       const rows = await tx.telemetryDeadLetter.findMany({
         where: {
@@ -289,16 +359,22 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async getQueueStatus(): Promise<QueueStatusSnapshot> {
+  async getQueueStatus(auth: AuthContext): Promise<QueueStatusSnapshot> {
     const config = this.redisService.getConfig();
+    const tenantDeadLetters = await computeTenantDeadLetterSummary(this.prisma, auth.organizationId);
     const health = await this.redisService.ping();
+    const isPlatformSuperAdmin = auth.isPlatformSuperAdmin === true;
 
-    if (!health.healthy) {
+    // Global BullMQ queue counts are platform-wide metadata; ordinary tenant users receive only tenant-scoped stats.
+    if (!isPlatformSuperAdmin || !health.healthy) {
       return {
+        scope: isPlatformSuperAdmin ? 'platform' : 'tenant',
+        organizationId: auth.organizationId,
         driver: config.driver,
         workersEnabled: config.workersEnabled,
         redisConfigured: health.configured,
-        redisHealthy: false,
+        redisHealthy: health.healthy,
+        tenantDeadLetters,
       };
     }
 
@@ -311,20 +387,26 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
       ]);
 
       return {
+        scope: 'platform',
+        organizationId: auth.organizationId,
         driver: config.driver,
         workersEnabled: config.workersEnabled,
         redisConfigured: true,
         redisHealthy: true,
+        tenantDeadLetters,
         ingestCounts,
         dlqCounts,
         sweeperCounts,
       };
     } catch {
       return {
+        scope: 'platform',
+        organizationId: auth.organizationId,
         driver: config.driver,
         workersEnabled: config.workersEnabled,
         redisConfigured: health.configured,
         redisHealthy: false,
+        tenantDeadLetters,
       };
     }
   }

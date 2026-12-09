@@ -3,6 +3,7 @@ import Redis, { type RedisOptions } from 'ioredis';
 import {
   redactConnectionUrl,
   resolveQueueRuntimeConfig,
+  sanitizeConnectionErrorMessage,
   type QueueRuntimeConfig,
 } from './queue.config';
 import type { QueueDriver } from './queue.constants';
@@ -51,20 +52,23 @@ export class RedisService implements OnModuleDestroy {
       ...(parsed.protocol === 'rediss:' ? { tls: {} } : {}),
       connectionName: `fleetos-${role}`,
       maxRetriesPerRequest: null,
+      connectTimeout: 3_000,
       enableReadyCheck: true,
       lazyConnect,
     };
   }
 
-  createClient(role: string): Redis | null {
-    const options = this.buildRedisOptions(role);
-    if (!options) return null;
+  createClient(role: string, optionsOverride?: Partial<RedisOptions>): Redis | null {
+    const baseOptions = this.buildRedisOptions(role);
+    if (!baseOptions) return null;
 
-    const client = new Redis(options);
+    const client = new Redis({ ...baseOptions, ...optionsOverride });
     client.on('error', (error) => {
       if (this.destroying) return;
       const target = this.config.redisUrl ? redactConnectionUrl(this.config.redisUrl) : 'redis';
-      this.logger.warn(`Redis client (${role} @ ${target}) error: ${error.message}`);
+      this.logger.warn(
+        `Redis client (${role} @ ${target}) error: ${sanitizeConnectionErrorMessage(error)}`,
+      );
     });
     this.managedClients.add(client);
     return client;
@@ -72,7 +76,10 @@ export class RedisService implements OnModuleDestroy {
 
   getOrCreateSharedClient(): Redis | null {
     if (!this.sharedClient) {
-      this.sharedClient = this.createClient('shared');
+      this.sharedClient = this.createClient('shared', {
+        commandTimeout: 2_500,
+        retryStrategy: (times) => (times <= 1 ? 100 : null),
+      });
     }
     return this.sharedClient;
   }
@@ -98,11 +105,20 @@ export class RedisService implements OnModuleDestroy {
     }
 
     const started = Date.now();
+    let timeoutHandle: NodeJS.Timeout | undefined;
     try {
-      if (client.status === 'wait') {
-        await client.connect();
-      }
-      const response = await client.ping();
+      const response = await Promise.race([
+        (async () => {
+          if (client.status === 'wait') {
+            await client.connect();
+          }
+          return client.ping();
+        })(),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(new Error('Redis ping timed out')), 2_500);
+          timeoutHandle.unref?.();
+        }),
+      ]);
       return {
         configured: true,
         driver: this.config.driver,
@@ -117,8 +133,12 @@ export class RedisService implements OnModuleDestroy {
         healthy: false,
         target,
         latencyMs: Date.now() - started,
-        error: error instanceof Error ? error.message : 'Redis ping failed',
+        error: sanitizeConnectionErrorMessage(error),
       };
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
     }
   }
 

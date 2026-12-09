@@ -8,6 +8,7 @@ import {
   HttpStatus,
   Inject,
   Param,
+  ParseEnumPipe,
   ParseUUIDPipe,
   Post,
   Query,
@@ -67,9 +68,9 @@ export class GpsController {
   @Get('queues/status')
   @ApiBearerAuth()
   @RequirePermissions(PermissionCode.INTEGRATIONS_READ)
-  @ApiOperation({ summary: 'Inspect telemetry queue driver and Redis health' })
-  async getQueueStatus(): Promise<QueueStatusSnapshot> {
-    return this.gpsService.getQueueStatus();
+  @ApiOperation({ summary: 'Inspect telemetry queue status (global job counts restricted to platform super admins)' })
+  async getQueueStatus(@CurrentAuth() auth: AuthContext): Promise<QueueStatusSnapshot> {
+    return this.gpsService.getQueueStatus(auth);
   }
 
   @Get('dead-letters')
@@ -78,7 +79,7 @@ export class GpsController {
   @ApiOperation({ summary: 'List tenant-scoped failed telemetry dead-letter events' })
   async listDeadLetters(
     @CurrentAuth() auth: AuthContext,
-    @Query('status') status?: DeadLetterStatus,
+    @Query('status', new ParseEnumPipe(DeadLetterStatus, { optional: true })) status?: DeadLetterStatus,
   ): Promise<TelemetryDeadLetterView[]> {
     return this.gpsService.listDeadLetters(auth, status);
   }

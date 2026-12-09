@@ -7,6 +7,7 @@ export interface QueueRuntimeConfig {
   offlineSweeperCron: string;
   webhookReceiptReaperCron: string;
   workersEnabled: boolean;
+  queuePrefix?: string;
 }
 
 const VALID_REDIS_PROTOCOLS = new Set(['redis:', 'rediss:']);
@@ -27,6 +28,28 @@ export function redactConnectionUrl(rawUrl: string): string {
   } catch {
     return '[invalid-connection-url]';
   }
+}
+
+/**
+ * Redacts embedded URI credentials or inline password/AUTH tokens from driver errors before logging.
+ */
+export function sanitizeConnectionErrorMessage(error: unknown): string {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : 'Unknown connection error';
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 'Unknown connection error';
+  }
+  return trimmed
+    .replace(/\b(?:rediss?|postgres(?:ql)?|amqps?|https?):\/\/[^\s'"<>]+/gi, (match) =>
+      redactConnectionUrl(match),
+    )
+    .replace(/\b(AUTH\s+)(\S+)/gi, '$1***')
+    .replace(/\b(password[=:]\s*)(\S+)/gi, '$1***');
 }
 
 export function assertValidRedisUrl(rawUrl: string): string {
@@ -87,6 +110,9 @@ export function resolveQueueRuntimeConfig(): QueueRuntimeConfig {
     !workersDisabledInTest &&
     process.env.ENABLE_QUEUE_WORKERS !== 'false';
 
+  const rawPrefix = process.env.BULLMQ_PREFIX?.trim();
+  const queuePrefix = rawPrefix && rawPrefix.length > 0 ? rawPrefix : undefined;
+
   return {
     driver,
     redisUrl,
@@ -94,5 +120,6 @@ export function resolveQueueRuntimeConfig(): QueueRuntimeConfig {
     offlineSweeperCron,
     webhookReceiptReaperCron,
     workersEnabled,
+    ...(queuePrefix ? { queuePrefix } : {}),
   };
 }

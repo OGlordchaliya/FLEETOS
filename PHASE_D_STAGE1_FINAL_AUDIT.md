@@ -1,0 +1,84 @@
+# FleetOS — Phase D Stage 1 Independent Final Audit Report
+
+**Audit Date:** 2026-12-09  
+**Inspected Repository HEAD:** `36a21ba7aeb8088c2586805d4bc00c5df70ee018`  
+**Audit Scope:** Independent verification of Phase D Stage 1 implementation (`544c264` / `36a21ba`), security review across Parts A–B, executed test verification (Part C), and Stage 1 Issue Register (`ST1-01`–`ST1-06`).  
+**Authorization Status:** Independent Audit & Stage 2 Planning Only (**NO Stage 1 fixes applied during audit; NO Stage 2 code implemented**).
+
+---
+
+## Executive Summary & Verdict
+
+Stage 1 delivers the core asynchronous Redis/BullMQ queue infrastructure, canonical telemetry normalization schema (`fuel_level_pct`, `sensors_json`, `ingest_protocol`), tenant-scoped dead-letter ledger (`telemetry_dead_letters` with 26-table `FORCE RLS`), pre-commit webhook receipt rollback guard, `D-03`/`D-07` background sweepers using a narrow `fleetos_auth_definer` organization pagination helper, `/health/ready` dependency probing, and optional Socket.IO Redis pub/sub scaling.
+
+**However, independent code-level and PostgreSQL-transactional inspection found six concrete gaps (`ST1-01`–`ST1-06`) that were masked by mocked unit tests and incomplete live DB+Redis integration wiring.** In particular, `ST1-01` (catching Prisma `P2002` inside an open PostgreSQL transaction without `ON CONFLICT` / `SAVEPOINT`) will abort an entire PostgreSQL transaction (`SQLSTATE 25P02`) on concurrent duplicate telemetry packets.
+
+**Stage 1 Readiness Decision:** **CONDITIONALLY COMPLETE / REMEDIATION RECOMMENDED PRIOR TO STAGE 2 (`ST1-01`–`ST1-06` tracked below).**
+
+---
+
+## Part A — 12-Area Code Audit Verification
+
+| # | Area | Inspected Implementation Files | Audit Result | Key Observations & Exact Findings |
+|---|---|---|---|---|
+| **1** | Redis configuration & lifecycle | [queue.config.ts](./apps/api/src/queues/queue.config.ts), [redis.service.ts](./apps/api/src/queues/redis.service.ts), [security.config.ts](./apps/api/src/common/config/security.config.ts) | **PASS (Minor Log Note)** | Enforces `redis://` / `rediss://` URLs, requires `REDIS_URL` when `QUEUE_DRIVER=bullmq`, forbids `CHANGE_ME` placeholders in staging/prod, attaches `error` listeners before connecting, closes managed clients with timeout in `onModuleDestroy()`, and redacts URI credentials in `target`. |
+| **2** | BullMQ queue configuration & retry policy | [queue.constants.ts](./apps/api/src/queues/queue.constants.ts), [telemetry-queue.service.ts](./apps/api/src/queues/telemetry-queue.service.ts) | **PASS** | Configures `telemetry-ingest` (`attempts: 5`, exponential `2000ms` backoff, bounded completion/failure cleanup), `telemetry-dlq`, and `maintenance-sweeper` (`upsertJobScheduler` v5 repeatables). Confirmed against BullMQ v5 `job.js`: `attemptsMade` increments inside `moveToFailed()` before `worker.on('failed')` fires. |
+| **3** | `TelemetryIngestWorker` | [telemetry-ingest.worker.ts](./apps/api/src/queues/telemetry-ingest.worker.ts) | **DEFECTS FOUND (`ST1-01`, `ST1-04`)** | Validates UUID inputs (`organizationId`, `integrationConfigId`), throws `UnrecoverableError` on malformed jobs, and delegates inside `runInTenantTransaction`. However, `worker.on('failed')` calls `handleTerminalFailure` unawaited (`ST1-04`), and underlying `TelemetryProcessorService` `P2002` catch aborts active PG transactions (`ST1-01`). |
+| **4** | `MaintenanceSweeperWorker` | [maintenance-sweeper.worker.ts](./apps/api/src/queues/maintenance-sweeper.worker.ts) | **MINOR DEFECT (`ST1-05`)** | Cleanly shares keyset cursor pagination (`forEachActiveOrganization`) and executes tenant mutations strictly under `runInTenantTransaction`. Offline alert creation runs post-commit outside transaction, risking missed `DEVICE_OFFLINE` alert if alert write fails transiently (`ST1-05`). |
+| **5** | Worker tenant isolation & RLS boundaries | [prisma.service.ts](./apps/api/src/prisma/prisma.service.ts), [migration 20261209000001](./apps/api/prisma/migrations/20261209000001_phase_d_stage1_telemetry_infra/migration.sql), [tenant-rls.integration.spec.ts](./apps/api/test/integration/tenant-rls.integration.spec.ts) | **PASS** | `fn_gps_list_active_organization_ids` reads strictly `public.organizations` (not `CORE_FLEET_TABLES`), owned by `fleetos_auth_definer` and granted only to `fleetos_auth`; worker writes run solely via `fleetos_app` with `SET LOCAL app.current_organization_id` across 26 `FORCE RLS` tables. |
+| **6** | Dead-letter handling & replay | [gps.controller.ts](./apps/api/src/gps/gps.controller.ts), [gps.service.ts](./apps/api/src/gps/gps.service.ts), [telemetry-queue.service.ts](./apps/api/src/queues/telemetry-queue.service.ts) | **DEFECTS FOUND (`ST1-02`, `ST1-03`)** | Enforces RBAC (`INTEGRATIONS_READ` / `INTEGRATIONS_MANAGE`) and tenant scoping (`telemetry_dead_letters`). However: `?status=` lacks enum validation (`500` on invalid value), `replayDeadLetter` lacks atomic conditional `PENDING -> REQUEUED` claim against concurrent POSTs (`ST1-03`), and `GET /gps/queues/status` exposes global cross-tenant counts (`ST1-02`). |
+| **7** | Webhook async processing & rollback | [gps.service.ts](./apps/api/src/gps/gps.service.ts#L640-L729) | **PASS** | Normalizes payload prior to DB transaction; in `QUEUE_DRIVER=bullmq`, inserts `webhook_receipts` inside `runInTenantTransaction` and calls `enqueueTelemetryBatch()` **before PG commit** so Redis outages abort the receipt and return HTTP `503`. |
+| **8** | Offline detection & alert dedup | [maintenance-sweeper.worker.ts](./apps/api/src/queues/maintenance-sweeper.worker.ts), [alerts.service.ts](./apps/api/src/alerts/alerts.service.ts), [telemetry-validator.ts](./apps/api/src/gps/telemetry-validator.ts) | **PASS (See `ST1-05`)** | Consistently applies `STALE` (`> 5m`) and `OFFLINE` (`> 30m`) thresholds, monotonically protects `lastTelemetryAt` on out-of-order packets, skips archived vehicles, and uses `device-offline:${deviceId}` `dedupKey`. |
+| **9** | Webhook replay receipt cleanup | [maintenance-sweeper.worker.ts](./apps/api/src/queues/maintenance-sweeper.worker.ts#L228-L273) | **PASS** | Keyset-scans active orgs and deletes bounded `<= 500`-row chunks (`MAX_REAPER_BATCHES_PER_ORG = 20`) where `expiresAt < now` strictly inside per-tenant RLS transactions. |
+| **10** | Health & readiness endpoints | [health.controller.ts](./apps/api/src/health/health.controller.ts), [health.service.ts](./apps/api/src/health/health.service.ts) | **PASS** | `GET /api/v1/health` returns liveness; `GET /api/v1/health/ready` checks Postgres + `queueDriver` + `RedisService.ping()`, throwing HTTP `503 ServiceUnavailableException` cleanly when degraded without exposing DB/Redis secrets. |
+| **11** | Socket.IO Redis adapter | [redis-io.adapter.ts](./apps/api/src/queues/redis-io.adapter.ts), [main.ts](./apps/api/src/main.ts), [telemetry.gateway.ts](./apps/api/src/gps/telemetry.gateway.ts) | **MINOR DEFECT (`ST1-04`)** | Preserves Phase C zero-trust WS handshake (`TELEMETRY_READ` + `org:${id}` rooms) and wires `@socket.io/redis-adapter`. However, startup failure in `connectToRedis()` permanently disconnects pub/sub fallback even in distributed `bullmq` prod mode (`ST1-04`). |
+| **12** | Schema, migrations & rollback SQL | [schema.prisma](./apps/api/prisma/schema.prisma), [migration 20261209000001](./apps/api/prisma/migrations/20261209000001_phase_d_stage1_telemetry_infra/migration.sql), [rollback-phase-d-stage1.sql](./infra/scripts/rollback-phase-d-stage1.sql) | **PASS** | 8 migrations cleanly ordered (`20261205000001`–`20261209000001`). Additive columns do not disturb PostGIS `BEFORE INSERT OR UPDATE OF "latitude", "longitude"` triggers or GiST indexes; rollback SQL safely drops only Stage 1 objects. |
+
+---
+
+## Part B — Security & Concurrency Audit Findings (`ST1-01` – `ST1-06`)
+
+| Issue ID | Severity | Affected Files | Concrete Audit Evidence | Required Remediation | Verification Status |
+|---|---|---|---|---|---|
+| **`ST1-01`** | **HIGH** | [telemetry-processor.service.ts](./apps/api/src/gps/telemetry-processor.service.ts#L145-L176) | `try { await tx.telemetryEvent.create(...) } catch (err) { if (err.code === 'P2002') continue; }` runs inside an open `runInTenantTransaction` PostgreSQL transaction. In PostgreSQL, `SQLSTATE 23505` inside a transaction aborts the transaction block (`25P02`), failing all subsequent queries in that batch. Masked by mocked Prisma unit tests (`telemetry-processor-and-security.spec.ts#L261-L264`). | Replace single `create` + catch with `tx.telemetryEvent.createMany({ data: [...], skipDuplicates: true })` (`ON CONFLICT DO NOTHING`, checking `count === 0` without aborting SQL transaction) or SQL `SAVEPOINT` wrapping; add real-PostgreSQL concurrent duplicate integration test. | **OPEN** |
+| **`ST1-02`** | **MEDIUM** | [gps.controller.ts](./apps/api/src/gps/gps.controller.ts#L67-L73), [telemetry-queue.service.ts](./apps/api/src/queues/telemetry-queue.service.ts#L292-L330), [security.ts](./packages/shared-types/src/security.ts#L82) | `GET /api/v1/gps/queues/status` grants access via `INTEGRATIONS_READ` (held by tenant `FLEET_MANAGER`, `ORG_ADMIN`, `ORG_OWNER`) and exposes global cross-tenant BullMQ `ingestCounts`, `dlqCounts`, and `sweeperCounts` across the shared Redis cluster. | Gate global queue job counts behind `auth.isPlatformSuperAdmin === true`, returning only tenant-scoped pending DLQ count + redacted readiness status to ordinary tenant callers. | **OPEN** |
+| **`ST1-03`** | **MEDIUM** | [gps.controller.ts](./apps/api/src/gps/gps.controller.ts#L75-L96), [gps.service.ts](./apps/api/src/gps/gps.service.ts#L741-L824) | (1) `@Query('status') status?: DeadLetterStatus` lacks `ParseEnumPipe(DeadLetterStatus, { optional: true })` / DTO validation, causing unhandled Prisma `500` on invalid enum strings. (2) `replayDeadLetter()` reads `status === PENDING` with `findFirst()` and updates afterward without atomic conditional `updateMany({ where: { id, organizationId, status: PENDING } })`, enabling concurrent duplicate enqueues in `bullmq` mode. | Add `ParseEnumPipe(DeadLetterStatus, { optional: true })` on `@Query('status')`; claim `PENDING -> REQUEUED` atomically with `updateMany` inside `runInTenantTransaction` prior to enqueueing/processing; verify in live PostgreSQL test. | **OPEN** |
+| **`ST1-04`** | **MEDIUM** | [telemetry-ingest.worker.ts](./apps/api/src/queues/telemetry-ingest.worker.ts#L61-L76), [redis-io.adapter.ts](./apps/api/src/queues/redis-io.adapter.ts#L39-L45), [redis.service.ts](./apps/api/src/queues/redis.service.ts#L64-L68) | (1) `worker.on('failed')` dispatches `void this.handleTerminalFailure(...)` unawaited, creating a graceful shutdown race if `SIGTERM` tears down `PrismaService` before `telemetry_dead_letters` inserts complete. (2) `RedisIoAdapter.connectToRedis()` permanently disables Redis pub/sub for process lifetime on boot failure without distinguishing multi-node production mode. (3) Driver `error.message` should pass credential sanitization before logging. | Track in-flight DLQ promises and await `Promise.allSettled(...)` in `TelemetryIngestWorker.onModuleDestroy()`; scrub URL credentials in error loggers; enforce explicit multi-node Redis WS retry/fail-closed behavior when `QUEUE_DRIVER=bullmq` in production. | **OPEN** |
+| **`ST1-05`** | **LOW** | [maintenance-sweeper.worker.ts](./apps/api/src/queues/maintenance-sweeper.worker.ts#L107-L209), [alerts.service.ts](./apps/api/src/alerts/alerts.service.ts#L65-L96) | `sweepOfflineDevices()` updates `gpsDevice.connectionStatus = OFFLINE` inside `tx` and invokes `alertsService.createOrDeduplicate()` post-commit. A transient failure in `createOrDeduplicate()` skips that device permanently on later runs because the query filters `connectionStatus IN ['ONLINE', 'STALE']`. | Add optional `tx?: Prisma.TransactionClient` parameter on `AlertsService.createOrDeduplicate()` (matching `AuditService.record`) so `DEVICE_OFFLINE` alerts commit inside the same tenant transaction. | **OPEN** |
+| **`ST1-06`** | **LOW** | [queue-redis.integration.spec.ts](./apps/api/test/integration/queue-redis.integration.spec.ts), [tenant-rls.integration.spec.ts](./apps/api/test/integration/tenant-rls.integration.spec.ts) | `queue-redis.integration.spec.ts` exercises live Redis/BullMQ + `RedisIoAdapter` against mocked `PrismaService` (`mockPrisma`), and neither integration suite executes `GpsService.replayDeadLetter()`, live retry exhaustion -> `telemetry_dead_letters` -> replay roundtrip, or live PG concurrent duplicate tolerance end-to-end. | Add integrated `Redis + PostGIS` verification test covering job failure exhaustion -> PG `telemetry_dead_letters` -> `replayDeadLetter` -> concurrent `skipDuplicates` insert. | **OPEN** |
+
+---
+
+## Part C — Fresh Test & CI Execution Evidence
+
+### 1. Local Windows Execution (`HEAD = 36a21ba7aeb8088c2586805d4bc00c5df70ee018`, Date: 2026-12-09T21:13+05:30)
+
+1. **Commands Actually Executed & Infrastructure State:**
+   - `Get-Command docker, psql, redis-server -ErrorAction SilentlyContinue`: **Absent** (`docker`, `psql`, `redis-server` not installed in local `PATH`).
+   - `$env:DATABASE_URL='postgresql://fleetos:local_validate_only@localhost:5432/fleetos?schema=public'; npx.cmd prisma validate --schema apps/api/prisma/schema.prisma`: **PASS** (`exit 0`).
+   - `npm.cmd run typecheck`: **PASS** (`exit 0` across `@fleetos/api`, `@fleetos/mobile`, `@fleetos/web`, `@fleetos/map-core`, `@fleetos/shared-types`).
+   - `npm.cmd run lint`: **PASS** (`exit 0`, `0` ESLint errors/warnings across `@fleetos/api` & `@fleetos/web`).
+   - `npm.cmd run build`: **PASS** (`exit 0`, `nest build`, `sync:maplibre-worker`, `next build` `22/22` routes, `@fleetos/map-core`, `@fleetos/shared-types`).
+   - `npm.cmd test`: **PASS (`exit 0`) — `25 passed | 3 skipped (28)` files, `87 passed | 13 skipped (100)` tests, `0 failed`.**
+2. **Exact Local Vitest Breakdown:**
+   - **Passed (`87` tests across `25` files):**
+     - `@fleetos/api`: `66` tests passed across `20` unit/security files (including `queues-and-sweepers.spec.ts` `6/6`, `telemetry-processor-and-security.spec.ts` `5/5`, `webhook-security.spec.ts` `5/5`, `prisma-rls-context.spec.ts` `5/5`, `telemetry-gateway.spec.ts` `2/2`, `tenant-rbac-guards.spec.ts` `5/5`, `rbac-matrix.spec.ts` `4/4`, `telemetry-validation-adapters.spec.ts` `5/5`, `health.service.spec.ts` `1/1`, plus core domain & crypto specs).
+     - `@fleetos/web`: `18` tests passed across `4` files (`LiveTrackingViewportLifecycle.spec.tsx` `6`, `telemetry-state.spec.ts` `9`, `FleetMapPanel.spec.tsx` `2`, `LiveTrackingPlayback.spec.tsx` `1`).
+     - `@fleetos/map-core`: `3` tests passed in `map-core.spec.ts`.
+   - **Failed:** `0`.
+   - **Skipped & Could Not Execute Locally (`13` tests across `3` integration files):**
+     - [postgis-spatial.integration.spec.ts](./apps/api/test/integration/postgis-spatial.integration.spec.ts) (`3 skipped` — requires `RUN_DB_INTEGRATION_TESTS=true` + PostgreSQL 16 + PostGIS 3.4).
+     - [tenant-rls.integration.spec.ts](./apps/api/test/integration/tenant-rls.integration.spec.ts) (`8 skipped` — requires `RUN_DB_INTEGRATION_TESTS=true` + dual-role PostgreSQL `fleetos_app` & `fleetos_auth`).
+     - [queue-redis.integration.spec.ts](./apps/api/test/integration/queue-redis.integration.spec.ts) (`2 skipped` — requires `RUN_REDIS_INTEGRATION_TESTS=true` + `REDIS_URL`).
+
+### 2. GitHub Actions CI Evidence (Observed via GitHub REST API)
+
+- **Run `#21` (`48241060281`, Code Commit `544c264edc08c9233f1f7856cbce7bc945a251ed`):** `status: completed`, `conclusion: success` (`2026-12-09T06:06:07Z`–`06:09:06Z`). Job `148087952708` passed all 18 Steps (`1`–`14` & `26`–`29`), including `postgis/postgis:16-3.4` + `redis:7-alpine`, migration `20261209000001` deploy, `npm test`, `smoke:maplibre`, and Step `14` (`RUN_DB_INTEGRATION_TESTS=true` + `RUN_REDIS_INTEGRATION_TESTS=true`).
+- **Run `#22` (`48241693553`, Docs Commit `36a21ba7aeb8088c2586805d4bc00c5df70ee018`):** `status: completed`, `conclusion: success` (`2026-12-09T06:10:51Z`–`06:13:26Z`). Job `148090045984` passed all 18 Steps (`1`–`14` & `26`–`29`).
+- **Limitation Observed:** Unauthenticated GitHub `/actions/runs/{id}/logs` returns `HTTP 403 Must have admin rights to Repository.` and `artifacts_count` is `0`, so CI step counts come strictly from `/actions/runs/{id}/jobs` step conclusions + local codebase audit (note: CI `queue-redis.integration.spec.ts` runs against real `redis:7-alpine` with mocked `PrismaService`, documented in `ST1-06`).
+
+---
+
+## Next Action Boundary
+
+Stage 2 (`D-04`, `D-05`, `D-06`) remains **NOT STARTED** and **NOT AUTHORIZED**. Resolve `ST1-01`–`ST1-06` and provide finalized hardware/OEM documentation per [PHASE_D_HARDWARE_REQUIREMENTS.md](./PHASE_D_HARDWARE_REQUIREMENTS.md) and [PHASE_D_STAGE2_IMPLEMENTATION_PLAN.md](./PHASE_D_STAGE2_IMPLEMENTATION_PLAN.md) before authorizing Stage 2 implementation.
