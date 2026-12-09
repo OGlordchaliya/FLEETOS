@@ -31,12 +31,23 @@ export enum TelemetryDataSource {
   WEBHOOK = 'WEBHOOK',
 }
 
+export enum IngestProtocol {
+  SIMULATOR = 'SIMULATOR',
+  WEBHOOK = 'WEBHOOK',
+  HTTP_POLL = 'HTTP_POLL',
+  TCP_GATEWAY = 'TCP_GATEWAY',
+  UDP_GATEWAY = 'UDP_GATEWAY',
+  MQTT_GATEWAY = 'MQTT_GATEWAY',
+}
+
 export enum DeviceConnectionStatus {
   ONLINE = 'ONLINE',
   STALE = 'STALE',
   OFFLINE = 'OFFLINE',
   UNCONFIGURED = 'UNCONFIGURED',
 }
+
+export type TelemetrySensorValue = string | number | boolean | null;
 
 export interface NormalizedTelemetry {
   organizationId?: string;
@@ -50,7 +61,11 @@ export interface NormalizedTelemetry {
   ignitionOn: boolean | null;
   odometerKm: number | null;
   accuracyMeters: number | null;
+  fuelLevelPct?: number | null;
+  sensors?: Record<string, TelemetrySensorValue> | null;
+  ingestProtocol?: IngestProtocol | null;
   recordedAt: string;
+  receivedAt?: string | null;
   dataSource: TelemetryDataSource;
   isSimulated: boolean;
   connectionStatus: DeviceConnectionStatus;

@@ -9,6 +9,7 @@ import {
   AlertPriority,
   AlertType,
   DeviceConnectionStatus,
+  IngestProtocol,
   NormalizedTelemetry,
   TelemetryDataSource,
 } from '@fleetos/shared-types';
@@ -23,6 +24,8 @@ export interface IngestOutcome {
   accepted: number;
   duplicates: number;
   rejected: number;
+  queued?: number;
+  jobId?: string;
   telemetry: NormalizedTelemetry[];
 }
 
@@ -89,6 +92,7 @@ export class TelemetryProcessorService {
           vehicleId: true,
           deviceIdentifier: true,
           isSimulated: true,
+          lastTelemetryAt: true,
           vehicle: {
             select: {
               id: true,
@@ -129,25 +133,47 @@ export class TelemetryProcessorService {
 
       const isSimulated = reading.isSimulated || device.isSimulated;
       const speedKmh = reading.speedKmh ?? 0;
+      const ingestProtocol =
+        reading.ingestProtocol ??
+        (isSimulated ? IngestProtocol.SIMULATOR : IngestProtocol.WEBHOOK);
+      const sensorsJson =
+        reading.sensors && Object.keys(reading.sensors).length > 0
+          ? (reading.sensors as Prisma.InputJsonValue)
+          : undefined;
+      const receivedAt = new Date();
 
-      await tx.telemetryEvent.create({
-        data: {
-          organizationId,
-          vehicleId: device.vehicleId,
-          deviceId: device.id,
-          latitude: reading.latitude,
-          longitude: reading.longitude,
-          speedKmh,
-          heading: reading.heading ?? null,
-          ignitionOn: reading.ignitionOn ?? null,
-          odometerKm: reading.odometerKm ?? null,
-          accuracyMeters: reading.accuracyMeters ?? null,
-          dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
-          isSimulated,
-          connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-          recordedAt,
-        },
-      });
+      try {
+        await tx.telemetryEvent.create({
+          data: {
+            organizationId,
+            vehicleId: device.vehicleId,
+            deviceId: device.id,
+            latitude: reading.latitude,
+            longitude: reading.longitude,
+            speedKmh,
+            heading: reading.heading ?? null,
+            ignitionOn: reading.ignitionOn ?? null,
+            odometerKm: reading.odometerKm ?? null,
+            accuracyMeters: reading.accuracyMeters ?? null,
+            fuelLevelPct: reading.fuelLevelPct ?? null,
+            sensorsJson,
+            ingestProtocol,
+            dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
+            isSimulated,
+            connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+            recordedAt,
+            receivedAt,
+          },
+        });
+      } catch (error) {
+        // Concurrent BullMQ worker deliveries for identical (deviceId, recordedAt) collide cleanly on P2002.
+        const prismaCode = (error as { code?: string } | null)?.code;
+        if (prismaCode === 'P2002') {
+          duplicates++;
+          continue;
+        }
+        throw error;
+      }
 
       // Out-of-order guard: only overwrite latest VehicleLocation if this reading is newer or equal.
       const currentLocation = await tx.vehicleLocation.findUnique({
@@ -167,6 +193,9 @@ export class TelemetryProcessorService {
             ignitionOn: reading.ignitionOn ?? null,
             odometerKm: reading.odometerKm ?? null,
             accuracyMeters: reading.accuracyMeters ?? null,
+            fuelLevelPct: reading.fuelLevelPct ?? null,
+            sensorsJson: sensorsJson ?? Prisma.DbNull,
+            ingestProtocol,
             dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
             isSimulated,
             connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
@@ -183,6 +212,9 @@ export class TelemetryProcessorService {
             ignitionOn: reading.ignitionOn ?? null,
             odometerKm: reading.odometerKm ?? null,
             accuracyMeters: reading.accuracyMeters ?? null,
+            fuelLevelPct: reading.fuelLevelPct ?? null,
+            sensorsJson,
+            ingestProtocol,
             dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
             isSimulated,
             connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
@@ -191,13 +223,15 @@ export class TelemetryProcessorService {
         });
       }
 
-      await tx.gpsDevice.update({
-        where: { id: device.id },
-        data: {
-          connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-          lastTelemetryAt: recordedAt,
-        },
-      });
+      if (!device.lastTelemetryAt || recordedAt >= device.lastTelemetryAt) {
+        await tx.gpsDevice.update({
+          where: { id: device.id },
+          data: {
+            connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+            lastTelemetryAt: recordedAt,
+          },
+        });
+      }
 
       await tx.integrationConfig.update({
         where: { id: integrationConfigId },
@@ -216,7 +250,11 @@ export class TelemetryProcessorService {
         ignitionOn: reading.ignitionOn ?? null,
         odometerKm: reading.odometerKm ?? null,
         accuracyMeters: reading.accuracyMeters ?? null,
+        ...(reading.fuelLevelPct !== undefined ? { fuelLevelPct: reading.fuelLevelPct ?? null } : {}),
+        ...(reading.sensors !== undefined ? { sensors: reading.sensors ?? null } : {}),
+        ingestProtocol,
         recordedAt: recordedAt.toISOString(),
+        receivedAt: receivedAt.toISOString(),
         dataSource: reading.dataSource as TelemetryDataSource,
         isSimulated,
         connectionStatus: DeviceConnectionStatus.ONLINE,

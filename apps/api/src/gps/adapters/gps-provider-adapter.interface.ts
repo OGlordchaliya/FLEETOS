@@ -1,10 +1,16 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { TelemetryDataSource } from '@fleetos/shared-types';
+import {
+  type HardwareVerificationStatus,
+  IngestProtocol,
+  TelemetryDataSource,
+  type TelemetrySensorValue,
+} from '@fleetos/shared-types';
 
 export const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 export const WEBHOOK_MAX_FUTURE_SKEW_MS = 60 * 1000;
 export const MAX_WEBHOOK_BATCH_ITEMS = 500;
+export const MAX_TELEMETRY_SENSORS = 32;
 
 export interface RawTelemetryReading {
   deviceIdentifier: string;
@@ -15,9 +21,32 @@ export interface RawTelemetryReading {
   ignitionOn?: boolean | null;
   odometerKm?: number | null;
   accuracyMeters?: number | null;
+  fuelLevelPct?: number | null;
+  sensors?: Record<string, TelemetrySensorValue> | null;
+  ingestProtocol?: IngestProtocol;
   recordedAt: string;
   dataSource: TelemetryDataSource;
   isSimulated: boolean;
+}
+
+export interface PollAdapterContext {
+  organizationId: string;
+  integrationConfigId: string;
+  credentials: Record<string, unknown>;
+  cursor?: Record<string, unknown> | null;
+}
+
+export interface AdapterHealthCheckResult {
+  healthy: boolean;
+  detail?: string;
+}
+
+export interface ProviderCapabilitySummary {
+  providerCode: string;
+  supportsWebhook: boolean;
+  supportsPolling: boolean;
+  supportedProtocols: readonly IngestProtocol[];
+  hardwareVerificationStatus: HardwareVerificationStatus;
 }
 
 export interface WebhookRequestHeaders {
@@ -44,9 +73,14 @@ export interface VerifiedWebhookMetadata {
 export interface GpsProviderAdapter {
   readonly providerCode: string;
   readonly supportsWebhook: boolean;
+  readonly supportsPolling: boolean;
+  readonly supportedProtocols: readonly IngestProtocol[];
+  readonly hardwareVerificationStatus: HardwareVerificationStatus;
   validateCredentials(credentials: Record<string, unknown>): void;
   verifyWebhookRequest?(input: VerifyWebhookInput): VerifiedWebhookMetadata;
   normalizePayload(rawPayload: unknown): RawTelemetryReading[];
+  pollDevices?(context: PollAdapterContext): Promise<RawTelemetryReading[]>;
+  healthCheck?(): Promise<AdapterHealthCheckResult>;
 }
 
 function parseWebhookTimestamp(rawTimestamp: string | undefined, now: Date): Date {
@@ -146,9 +180,54 @@ function assertNonEmptyBatch(items: unknown[]): void {
   }
 }
 
+export function sanitizeSensorsPayload(
+  rawSensors: unknown,
+): Record<string, TelemetrySensorValue> | null {
+  if (rawSensors === undefined || rawSensors === null) return null;
+  if (typeof rawSensors !== 'object' || Array.isArray(rawSensors)) {
+    throw new BadRequestException('Telemetry field "sensors" must be a JSON object when provided.');
+  }
+
+  const entries = Object.entries(rawSensors as Record<string, unknown>);
+  if (entries.length > MAX_TELEMETRY_SENSORS) {
+    throw new BadRequestException(`Telemetry sensors exceed maximum of ${MAX_TELEMETRY_SENSORS} keys.`);
+  }
+
+  const clean: Record<string, TelemetrySensorValue> = {};
+  for (const [key, value] of entries) {
+    const trimmedKey = key.trim();
+    if (trimmedKey.length === 0 || trimmedKey.length > 64) {
+      throw new BadRequestException('Telemetry sensor key must be 1..64 characters.');
+    }
+    if (
+      value === null ||
+      typeof value === 'boolean' ||
+      (typeof value === 'number' && Number.isFinite(value))
+    ) {
+      clean[trimmedKey] = value;
+      continue;
+    }
+    if (typeof value === 'string') {
+      if (value.length > 256) {
+        throw new BadRequestException(`Telemetry sensor "${trimmedKey}" string exceeds 256 characters.`);
+      }
+      clean[trimmedKey] = value;
+      continue;
+    }
+    throw new BadRequestException(
+      `Telemetry sensor "${trimmedKey}" must be a primitive string, finite number, boolean, or null.`,
+    );
+  }
+
+  return Object.keys(clean).length > 0 ? clean : null;
+}
+
 export class SimulatorGpsAdapter implements GpsProviderAdapter {
   readonly providerCode = 'SIMULATOR';
   readonly supportsWebhook = false;
+  readonly supportsPolling = false;
+  readonly supportedProtocols = [IngestProtocol.SIMULATOR] as const;
+  readonly hardwareVerificationStatus = 'VERIFIED' as const;
 
   validateCredentials(_credentials: Record<string, unknown>): void {
     // Simulator requires no external hardware credentials.
@@ -177,6 +256,9 @@ export class SimulatorGpsAdapter implements GpsProviderAdapter {
         ignitionOn: typeof record['ignitionOn'] === 'boolean' ? record['ignitionOn'] : null,
         odometerKm: parseOptionalFiniteNumberStrict(record['odometerKm'], 'odometerKm'),
         accuracyMeters: parseOptionalFiniteNumberStrict(record['accuracyMeters'], 'accuracyMeters') ?? 5,
+        fuelLevelPct: parseOptionalFiniteNumberStrict(record['fuelLevelPct'] ?? record['fuelLevel'], 'fuelLevelPct'),
+        sensors: sanitizeSensorsPayload(record['sensors']),
+        ingestProtocol: IngestProtocol.SIMULATOR,
         recordedAt:
           typeof record['recordedAt'] === 'string' && record['recordedAt'].trim().length > 0
             ? record['recordedAt']
@@ -191,6 +273,9 @@ export class SimulatorGpsAdapter implements GpsProviderAdapter {
 export class GenericWebhookGpsAdapter implements GpsProviderAdapter {
   readonly providerCode = 'GENERIC_WEBHOOK';
   readonly supportsWebhook = true;
+  readonly supportsPolling = false;
+  readonly supportedProtocols = [IngestProtocol.WEBHOOK] as const;
+  readonly hardwareVerificationStatus = 'GENERIC_CONTRACT' as const;
 
   validateCredentials(credentials: Record<string, unknown>): void {
     const secret = credentials['webhookSecret'];
@@ -261,6 +346,9 @@ export class GenericWebhookGpsAdapter implements GpsProviderAdapter {
         ignitionOn: typeof record['ignitionOn'] === 'boolean' ? record['ignitionOn'] : null,
         odometerKm: parseOptionalFiniteNumberStrict(record['odometerKm'], 'odometerKm'),
         accuracyMeters: parseOptionalFiniteNumberStrict(record['accuracyMeters'], 'accuracyMeters'),
+        fuelLevelPct: parseOptionalFiniteNumberStrict(record['fuelLevelPct'] ?? record['fuelLevel'], 'fuelLevelPct'),
+        sensors: sanitizeSensorsPayload(record['sensors']),
+        ingestProtocol: IngestProtocol.WEBHOOK,
         recordedAt: rawRecordedAt.trim(),
         dataSource: TelemetryDataSource.WEBHOOK,
         isSimulated: false,
@@ -272,6 +360,9 @@ export class GenericWebhookGpsAdapter implements GpsProviderAdapter {
 export class ThirdPartyWebhookGpsAdapter implements GpsProviderAdapter {
   readonly providerCode = 'THIRD_PARTY_WEBHOOK';
   readonly supportsWebhook = true;
+  readonly supportsPolling = false;
+  readonly supportedProtocols = [IngestProtocol.WEBHOOK] as const;
+  readonly hardwareVerificationStatus = 'GENERIC_CONTRACT' as const;
 
   validateCredentials(credentials: Record<string, unknown>): void {
     const secret = credentials['webhookSecret'];
@@ -357,6 +448,9 @@ export class ThirdPartyWebhookGpsAdapter implements GpsProviderAdapter {
         ignitionOn: typeof record['ignitionOn'] === 'boolean' ? record['ignitionOn'] : null,
         odometerKm: parseOptionalFiniteNumberStrict(record['odometerKm'], 'odometerKm'),
         accuracyMeters: parseOptionalFiniteNumberStrict(record['accuracyMeters'], 'accuracyMeters'),
+        fuelLevelPct: parseOptionalFiniteNumberStrict(record['fuelLevelPct'] ?? record['fuelLevel'], 'fuelLevelPct'),
+        sensors: sanitizeSensorsPayload(record['sensors']),
+        ingestProtocol: IngestProtocol.WEBHOOK,
         recordedAt: rawTime.trim(),
         dataSource: TelemetryDataSource.THIRD_PARTY_HARDWARE,
         isSimulated: false,
@@ -384,5 +478,19 @@ export class GpsAdapterRegistry {
       throw new BadRequestException(`Unsupported GPS provider adapter: ${providerCode}`);
     }
     return adapter;
+  }
+
+  find(providerCode: string): GpsProviderAdapter | undefined {
+    return this.adapters.get(providerCode);
+  }
+
+  listCapabilities(): ProviderCapabilitySummary[] {
+    return Array.from(this.adapters.values()).map((adapter) => ({
+      providerCode: adapter.providerCode,
+      supportsWebhook: adapter.supportsWebhook,
+      supportsPolling: adapter.supportsPolling,
+      supportedProtocols: adapter.supportedProtocols,
+      hardwareVerificationStatus: adapter.hardwareVerificationStatus,
+    }));
   }
 }

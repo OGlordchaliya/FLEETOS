@@ -1,16 +1,24 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import { VehicleStatus } from '@prisma/client';
-import { AuthContext, PermissionCode, Role, TelemetryDataSource } from '@fleetos/shared-types';
+import { ForbiddenException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { Prisma, VehicleStatus } from '@prisma/client';
+import {
+  AuthContext,
+  IngestProtocol,
+  PermissionCode,
+  Role,
+  TelemetryDataSource,
+} from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 import { AlertsService } from '../../src/alerts/alerts.service';
 import { AuditService } from '../../src/audit/audit.service';
 import { EncryptionService } from '../../src/common/crypto/encryption.service';
 import { EntitlementService } from '../../src/entitlements/entitlement.service';
 import { GeofencesService } from '../../src/geofences/geofences.service';
+import { GenericWebhookGpsAdapter } from '../../src/gps/adapters/gps-provider-adapter.interface';
 import { GpsService } from '../../src/gps/gps.service';
 import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import { TelemetryGateway } from '../../src/gps/telemetry.gateway';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import type { TelemetryQueueService } from '../../src/queues/telemetry-queue.service';
 
 describe('TelemetryProcessor & GPS Security', () => {
   const orgId = '11111111-1111-1111-1111-111111111111';
@@ -247,5 +255,211 @@ describe('TelemetryProcessor & GPS Security', () => {
       process.env.NODE_ENV = prevEnv;
       process.env.ENABLE_GPS_SIMULATOR = prevSim;
     }
+  });
+
+  it('persists canonical fuelLevelPct/sensors/ingestProtocol and handles concurrent P2002 duplicates idempotently', async () => {
+    const createEvent = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce({ code: 'P2002' });
+    const upsertLocation = vi.fn().mockResolvedValue({});
+    const broadcastMock = vi.fn();
+
+    const tx = {
+      gpsDevice: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'dev-1',
+          vehicleId: 'veh-1',
+          deviceIdentifier: 'HW-CANON-1',
+          isSimulated: false,
+          lastTelemetryAt: null,
+          vehicle: {
+            id: 'veh-1',
+            organizationId: orgId,
+            archivedAt: null,
+            status: VehicleStatus.ACTIVE,
+          },
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      telemetryEvent: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: createEvent,
+      },
+      vehicleLocation: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        upsert: upsertLocation,
+      },
+      integrationConfig: {
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+
+    const prisma = {
+      runInTenantTransaction: vi.fn((_o: string, fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as PrismaService;
+
+    const processor = new TelemetryProcessorService(
+      prisma,
+      { evaluateTelemetryPoint: vi.fn().mockResolvedValue([]) } as unknown as GeofencesService,
+      { createOrDeduplicate: vi.fn() } as unknown as AlertsService,
+      { broadcastTelemetry: broadcastMock } as unknown as TelemetryGateway,
+    );
+
+    const adapter = new GenericWebhookGpsAdapter();
+    const validReadings = adapter.normalizePayload([
+      {
+        deviceIdentifier: 'HW-CANON-1',
+        lat: 19.076,
+        lng: 72.8777,
+        speedKmh: 52,
+        fuelLevelPct: 74.5,
+        sensors: { coolantTempC: 88, doorOpen: false },
+        recordedAt: '2026-12-09T05:00:00Z',
+      },
+      {
+        deviceIdentifier: 'HW-CANON-1',
+        lat: 19.077,
+        lng: 72.878,
+        speedKmh: 54,
+        recordedAt: '2026-12-09T05:01:00Z',
+      },
+    ]);
+
+    const outcome = await processor.processReadings(orgId, cfgId, [
+      ...validReadings,
+      {
+        deviceIdentifier: 'HW-CANON-1',
+        latitude: 19.078,
+        longitude: 72.879,
+        fuelLevelPct: 125, // Out-of-range fuel% must reject cleanly
+        recordedAt: '2026-12-09T05:02:00Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      },
+    ]);
+
+    expect(outcome.accepted).toBe(1);
+    expect(outcome.duplicates).toBe(1);
+    expect(outcome.rejected).toBe(1);
+    expect(outcome.telemetry[0]?.fuelLevelPct).toBe(74.5);
+    expect(outcome.telemetry[0]?.sensors).toEqual({ coolantTempC: 88, doorOpen: false });
+    expect(outcome.telemetry[0]?.ingestProtocol).toBe(IngestProtocol.WEBHOOK);
+    expect(createEvent).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          fuelLevelPct: 74.5,
+          sensorsJson: { coolantTempC: 88, doorOpen: false },
+          ingestProtocol: IngestProtocol.WEBHOOK,
+        }),
+      }),
+    );
+    expect(upsertLocation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          fuelLevelPct: 74.5,
+          sensorsJson: { coolantTempC: 88, doorOpen: false },
+          ingestProtocol: IngestProtocol.WEBHOOK,
+        }),
+        update: expect.objectContaining({
+          sensorsJson: { coolantTempC: 88, doorOpen: false },
+        }),
+      }),
+    );
+    expect(upsertLocation.mock.calls[0]?.[0]?.update?.sensorsJson).not.toBe(Prisma.DbNull);
+    expect(broadcastMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('enqueues webhooks asynchronously when BullMQ mode is active and aborts receipt tx if enqueue fails', async () => {
+    const webhookSecret = 'async-webhook-secret-key-2026!';
+    const encrypted = encryptionService.encryptSecret(
+      JSON.stringify({ webhookSecret }),
+      `${orgId}:GENERIC_WEBHOOK`,
+    );
+    const prisma = {
+      resolveActiveWebhookIntegration: vi.fn().mockResolvedValue({
+        id: cfgId,
+        organizationId: orgId,
+        status: 'ACTIVE',
+        credentialsEncrypted: encrypted,
+        provider: { code: 'GENERIC_WEBHOOK', integrationMode: 'GENERIC_WEBHOOK' },
+      }),
+      runInTenantTransaction: vi.fn(async (_org: string, fn: (tx: unknown) => Promise<unknown>) => {
+        const tx = {
+          webhookReceipt: {
+            create: vi.fn().mockResolvedValue({ id: 'rcpt-1' }),
+          },
+        };
+        return fn(tx);
+      }),
+    } as unknown as PrismaService;
+
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        deviceIdentifier: 'HW-1',
+        latitude: 19.076,
+        longitude: 72.8777,
+        recordedAt: '2026-12-09T05:10:00Z',
+      }),
+      'utf8',
+    );
+    const { createHmac } = await import('node:crypto');
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = `sha256=${createHmac('sha256', webhookSecret).update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), rawBody])).digest('hex')}`;
+
+    const enqueueSuccess = {
+      isAsyncIngestionEnabled: vi.fn().mockReturnValue(true),
+      enqueueTelemetryBatch: vi.fn().mockResolvedValue({ jobId: 'job-stage1-1' }),
+    } as unknown as TelemetryQueueService;
+
+    const inlineProcessor = {
+      processReadingsInTransaction: vi.fn(),
+      emitPostCommitEffects: vi.fn(),
+    } as unknown as TelemetryProcessorService;
+
+    const asyncGpsService = new GpsService(
+      prisma,
+      encryptionService,
+      {} as EntitlementService,
+      { record: vi.fn() } as unknown as AuditService,
+      inlineProcessor,
+      enqueueSuccess,
+    );
+
+    const queuedResult = await asyncGpsService.ingestWebhook({
+      integrationConfigId: cfgId,
+      rawBody,
+      headers: { fleetosTimestamp: ts, fleetosSignature: sig, fleetosNonce: 'async-nonce-0001' },
+    });
+
+    expect(queuedResult.queued).toBe(1);
+    expect(queuedResult.jobId).toBe('job-stage1-1');
+    expect(inlineProcessor.processReadingsInTransaction).not.toHaveBeenCalled();
+
+    // If BullMQ enqueue fails inside tenant transaction, error MUST propagate so PG rolls back webhookReceipt.
+    const enqueueFailing = {
+      isAsyncIngestionEnabled: vi.fn().mockReturnValue(true),
+      enqueueTelemetryBatch: vi
+        .fn()
+        .mockRejectedValue(new ServiceUnavailableException('Queue unavailable')),
+    } as unknown as TelemetryQueueService;
+
+    const rollbackGpsService = new GpsService(
+      prisma,
+      encryptionService,
+      {} as EntitlementService,
+      { record: vi.fn() } as unknown as AuditService,
+      inlineProcessor,
+      enqueueFailing,
+    );
+
+    await expect(
+      rollbackGpsService.ingestWebhook({
+        integrationConfigId: cfgId,
+        rawBody,
+        headers: { fleetosTimestamp: ts, fleetosSignature: sig, fleetosNonce: 'async-nonce-0002' },
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
   });
 });

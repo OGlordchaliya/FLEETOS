@@ -19,6 +19,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import {
   AuthContext,
+  DeadLetterStatus,
   GeofenceSpatialVehiclesView,
   GpsDeviceView,
   GpsProviderCatalogView,
@@ -27,8 +28,10 @@ import {
   NormalizedTelemetry,
   PermissionCode,
   SpatialNearbyVehicleView,
+  TelemetryDeadLetterView,
   VehicleRoutePlaybackResponse,
 } from '@fleetos/shared-types';
+import type { QueueStatusSnapshot } from '../queues/telemetry-queue.service';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
 import { Public } from '../security/decorators/public.decorator';
@@ -59,6 +62,37 @@ export class GpsController {
   @ApiOperation({ summary: 'List supported GPS provider adapters' })
   async listProviders(): Promise<GpsProviderCatalogView[]> {
     return this.gpsService.listProviders();
+  }
+
+  @Get('queues/status')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_READ)
+  @ApiOperation({ summary: 'Inspect telemetry queue driver and Redis health' })
+  async getQueueStatus(): Promise<QueueStatusSnapshot> {
+    return this.gpsService.getQueueStatus();
+  }
+
+  @Get('dead-letters')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_READ)
+  @ApiOperation({ summary: 'List tenant-scoped failed telemetry dead-letter events' })
+  async listDeadLetters(
+    @CurrentAuth() auth: AuthContext,
+    @Query('status') status?: DeadLetterStatus,
+  ): Promise<TelemetryDeadLetterView[]> {
+    return this.gpsService.listDeadLetters(auth, status);
+  }
+
+  @Post('dead-letters/:id/replay')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
+  @ApiOperation({ summary: 'Replay one pending tenant telemetry dead-letter batch' })
+  async replayDeadLetter(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<{ deadLetterId: string; status: DeadLetterStatus; jobId?: string; outcome?: IngestOutcome }> {
+    return this.gpsService.replayDeadLetter(auth, id);
   }
 
   @Get('integrations')

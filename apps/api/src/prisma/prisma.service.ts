@@ -484,4 +484,28 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       )
     `;
   }
+
+  /**
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: paginates non-suspended organization IDs
+   * for background maintenance sweepers, which then execute per-tenant DML inside `runInTenantTransaction()`.
+   */
+  async listActiveOrganizationIdsBatch(
+    afterId: string | null,
+    limit = 100,
+  ): Promise<string[]> {
+    if (afterId !== null && !UUID_REGEX.test(afterId)) {
+      throw new Error('Invalid afterId cursor for organization pagination');
+    }
+
+    const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200);
+    const rows = await this.authClient.$queryRaw<Array<{ id: string }>>`
+      SELECT "id"
+      FROM "public"."fn_gps_list_active_organization_ids"(
+        CAST(${afterId} AS uuid),
+        CAST(${safeLimit} AS integer)
+      )
+    `;
+
+    return rows.map((row) => row.id);
+  }
 }

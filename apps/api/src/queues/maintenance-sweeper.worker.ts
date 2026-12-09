@@ -1,0 +1,306 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  DeviceConnectionStatus as PrismaDeviceConnectionStatus,
+  VehicleStatus,
+} from '@prisma/client';
+import { AlertPriority, AlertType, DeviceConnectionStatus } from '@fleetos/shared-types';
+import { Worker, type ConnectionOptions } from 'bullmq';
+import { AlertsService } from '../alerts/alerts.service';
+import { AuditService } from '../audit/audit.service';
+import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
+import { PrismaService } from '../prisma/prisma.service';
+import {
+  JOB_PURGE_EXPIRED_RECEIPTS,
+  JOB_SWEEP_OFFLINE_DEVICES,
+  MAINTENANCE_SWEEPER_QUEUE,
+  MAX_REAPER_BATCHES_PER_ORG,
+  ORG_SCAN_BATCH_LIMIT,
+  REAPER_BATCH_LIMIT,
+  type MaintenanceSweeperJobPayload,
+  type PurgeReceiptsOutcome,
+  type SweepOfflineOutcome,
+} from './queue.constants';
+import { RedisService } from './redis.service';
+
+export interface MaintenanceSweeperJobLike {
+  id?: string;
+  name: string;
+  data?: MaintenanceSweeperJobPayload;
+}
+
+@Injectable()
+export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(MaintenanceSweeperWorker.name);
+  private worker: Worker<MaintenanceSweeperJobPayload> | null = null;
+
+  constructor(
+    private readonly redisService: RedisService,
+    private readonly prisma: PrismaService,
+    private readonly alertsService: AlertsService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  onModuleInit(): void {
+    const config = this.redisService.getConfig();
+    if (!config.workersEnabled) {
+      return;
+    }
+
+    const base = this.redisService.buildRedisOptions('worker-sweeper', false);
+    if (!base) return;
+
+    this.worker = new Worker<MaintenanceSweeperJobPayload>(
+      MAINTENANCE_SWEEPER_QUEUE,
+      (job) => this.handleJob(job),
+      {
+        connection: base as ConnectionOptions,
+        concurrency: 1,
+      },
+    );
+
+    this.worker.on('error', (error) => {
+      this.logger.warn(`MaintenanceSweeperWorker Redis error: ${error.message}`);
+    });
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.worker) {
+      await this.worker.close();
+      this.worker = null;
+    }
+  }
+
+  async handleJob(
+    job: MaintenanceSweeperJobLike,
+  ): Promise<SweepOfflineOutcome | PurgeReceiptsOutcome> {
+    if (job.name === JOB_SWEEP_OFFLINE_DEVICES) {
+      return this.sweepOfflineDevices();
+    }
+    if (job.name === JOB_PURGE_EXPIRED_RECEIPTS) {
+      return this.purgeExpiredWebhookReceipts();
+    }
+    throw new Error(`Unsupported maintenance sweeper job: ${job.name}`);
+  }
+
+  private async forEachActiveOrganization(
+    targetOrganizationIds: readonly string[] | undefined,
+    fn: (organizationId: string) => Promise<void>,
+  ): Promise<number> {
+    if (targetOrganizationIds) {
+      for (const organizationId of targetOrganizationIds) {
+        await fn(organizationId);
+      }
+      return targetOrganizationIds.length;
+    }
+
+    let organizationsScanned = 0;
+    let afterId: string | null = null;
+    while (true) {
+      const orgIds = await this.prisma.listActiveOrganizationIdsBatch(
+        afterId,
+        ORG_SCAN_BATCH_LIMIT,
+      );
+      if (orgIds.length === 0) break;
+
+      for (const organizationId of orgIds) {
+        organizationsScanned++;
+        await fn(organizationId);
+      }
+
+      if (orgIds.length < ORG_SCAN_BATCH_LIMIT) break;
+      afterId = orgIds[orgIds.length - 1] ?? null;
+    }
+    return organizationsScanned;
+  }
+
+  /**
+   * Scans active organizations via narrow SECURITY DEFINER org pagination and evaluates
+   * device stale/offline transitions strictly inside per-tenant RLS transactions.
+   */
+  async sweepOfflineDevices(
+    now = new Date(),
+    targetOrganizationIds?: readonly string[],
+  ): Promise<SweepOfflineOutcome> {
+    let markedStale = 0;
+    let markedOffline = 0;
+    let alertsRaised = 0;
+    let alertsDeduplicated = 0;
+
+    const organizationsScanned = await this.forEachActiveOrganization(
+      targetOrganizationIds,
+      async (organizationId) => {
+        const newlyOffline = await this.prisma.runInTenantTransaction(
+          organizationId,
+          async (tx) => {
+            const candidates = await tx.gpsDevice.findMany({
+              where: {
+                organizationId,
+                vehicleId: { not: null },
+                lastTelemetryAt: { not: null },
+                connectionStatus: {
+                  in: [PrismaDeviceConnectionStatus.ONLINE, PrismaDeviceConnectionStatus.STALE],
+                },
+                vehicle: {
+                  archivedAt: null,
+                  status: { not: VehicleStatus.ARCHIVED },
+                },
+              },
+              select: {
+                id: true,
+                vehicleId: true,
+                deviceIdentifier: true,
+                connectionStatus: true,
+                lastTelemetryAt: true,
+                vehicle: {
+                  select: { registrationNumber: true },
+                },
+              },
+            });
+
+            const transitionedOffline: Array<{
+              deviceId: string;
+              vehicleId: string;
+              deviceIdentifier: string;
+              registrationNumber: string;
+              lastTelemetryAt: Date;
+            }> = [];
+
+            for (const device of candidates) {
+              if (!device.vehicleId || !device.lastTelemetryAt) continue;
+              const nextStatus = computeDeviceConnectionStatus(device.lastTelemetryAt, now);
+
+              if (
+                nextStatus === DeviceConnectionStatus.STALE &&
+                device.connectionStatus !== PrismaDeviceConnectionStatus.STALE
+              ) {
+                await tx.gpsDevice.update({
+                  where: { id: device.id },
+                  data: { connectionStatus: PrismaDeviceConnectionStatus.STALE },
+                });
+                await tx.vehicleLocation.updateMany({
+                  where: { organizationId, vehicleId: device.vehicleId },
+                  data: { connectionStatus: PrismaDeviceConnectionStatus.STALE },
+                });
+                markedStale++;
+              } else if (nextStatus === DeviceConnectionStatus.OFFLINE) {
+                await tx.gpsDevice.update({
+                  where: { id: device.id },
+                  data: { connectionStatus: PrismaDeviceConnectionStatus.OFFLINE },
+                });
+                await tx.vehicleLocation.updateMany({
+                  where: { organizationId, vehicleId: device.vehicleId },
+                  data: { connectionStatus: PrismaDeviceConnectionStatus.OFFLINE },
+                });
+                markedOffline++;
+                transitionedOffline.push({
+                  deviceId: device.id,
+                  vehicleId: device.vehicleId,
+                  deviceIdentifier: device.deviceIdentifier,
+                  registrationNumber: device.vehicle?.registrationNumber ?? device.deviceIdentifier,
+                  lastTelemetryAt: device.lastTelemetryAt,
+                });
+              }
+            }
+
+            if (transitionedOffline.length > 0) {
+              await this.auditService.record(
+                {
+                  organizationId,
+                  actorUserId: null,
+                  action: 'GPS_DEVICES_MARKED_OFFLINE',
+                  resourceType: 'GpsDevice',
+                  resourceId: null,
+                  metadata: {
+                    count: transitionedOffline.length,
+                    deviceIds: transitionedOffline.map((d) => d.deviceId),
+                  },
+                },
+                tx,
+              );
+            }
+
+            return transitionedOffline;
+          },
+        );
+
+        // Emit deduplicated alerts after the device status transaction commits (AlertsService manages its own tenant tx).
+        for (const item of newlyOffline) {
+          const alertResult = await this.alertsService.createOrDeduplicate({
+            organizationId,
+            vehicleId: item.vehicleId,
+            type: AlertType.DEVICE_OFFLINE,
+            priority: AlertPriority.MEDIUM,
+            dedupKey: `device-offline:${item.deviceId}`,
+            description: `GPS device ${item.deviceIdentifier} (${item.registrationNumber}) has been offline since ${item.lastTelemetryAt.toISOString()}.`,
+          });
+          if (alertResult.deduplicated) {
+            alertsDeduplicated++;
+          } else {
+            alertsRaised++;
+          }
+        }
+      },
+    );
+
+    return {
+      organizationsScanned,
+      markedStale,
+      markedOffline,
+      alertsRaised,
+      alertsDeduplicated,
+    };
+  }
+
+  /**
+   * Purges expired webhook replay receipts inside per-tenant RLS transactions
+   * using bounded batches to preserve FORCE ROW LEVEL SECURITY guarantees.
+   */
+  async purgeExpiredWebhookReceipts(
+    now = new Date(),
+    batchLimit = REAPER_BATCH_LIMIT,
+    targetOrganizationIds?: readonly string[],
+  ): Promise<PurgeReceiptsOutcome> {
+    const safeBatchLimit = Math.min(Math.max(Math.trunc(batchLimit), 1), REAPER_BATCH_LIMIT);
+    let deletedReceipts = 0;
+
+    const organizationsScanned = await this.forEachActiveOrganization(
+      targetOrganizationIds,
+      async (organizationId) => {
+        for (let batch = 0; batch < MAX_REAPER_BATCHES_PER_ORG; batch++) {
+          const deletedInBatch = await this.prisma.runInTenantTransaction(
+            organizationId,
+            async (tx) => {
+              const expired = await tx.webhookReceipt.findMany({
+                where: {
+                  organizationId,
+                  expiresAt: { lt: now },
+                },
+                orderBy: { expiresAt: 'asc' },
+                take: safeBatchLimit,
+                select: { id: true },
+              });
+
+              if (expired.length === 0) return 0;
+
+              const result = await tx.webhookReceipt.deleteMany({
+                where: {
+                  organizationId,
+                  id: { in: expired.map((row) => row.id) },
+                },
+              });
+              return result.count;
+            },
+          );
+
+          deletedReceipts += deletedInBatch;
+          if (deletedInBatch < safeBatchLimit) break;
+        }
+      },
+    );
+
+    return {
+      organizationsScanned,
+      deletedReceipts,
+    };
+  }
+}

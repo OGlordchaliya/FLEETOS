@@ -193,6 +193,12 @@ enum GeofenceEventType {
   UNEXPECTED_ACTIVITY
 }
 
+enum DeadLetterStatus {
+  PENDING
+  REQUEUED
+  DISCARDED
+}
+
 model User {
   id                   String                   @id @default(uuid()) @db.Uuid
   email                String                   @unique @db.VarChar(320)
@@ -261,6 +267,7 @@ model Organization {
   geofences            Geofence[]
   geofenceVehicles     GeofenceVehicle[]
   geofenceEvents       GeofenceEvent[]
+  telemetryDeadLetters TelemetryDeadLetter[]
 
   @@index([status])
   @@map("organizations")
@@ -754,10 +761,11 @@ model IntegrationConfig {
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  provider        GpsProvider      @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  organization    Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider        GpsProvider           @relation(fields: [providerId], references: [id], onDelete: Restrict)
   devices         GpsDevice[]
   webhookReceipts WebhookReceipt[]
+  deadLetters     TelemetryDeadLetter[]
 
   @@index([organizationId, status])
   @@map("integration_configs")
@@ -818,6 +826,9 @@ model VehicleLocation {
   ignitionOn       Boolean?               @map("ignition_on")
   odometerKm       Float?                 @map("odometer_km")
   accuracyMeters   Float?                 @map("accuracy_meters")
+  fuelLevelPct     Float?                 @map("fuel_level_pct")
+  sensorsJson      Json?                  @map("sensors_json")
+  ingestProtocol   String?                @map("ingest_protocol") @db.VarChar(32)
   dataSource       TelemetryDataSource    @map("data_source")
   isSimulated      Boolean                @default(false) @map("is_simulated")
   connectionStatus DeviceConnectionStatus @default(ONLINE) @map("connection_status")
@@ -845,6 +856,9 @@ model TelemetryEvent {
   ignitionOn       Boolean?               @map("ignition_on")
   odometerKm       Float?                 @map("odometer_km")
   accuracyMeters   Float?                 @map("accuracy_meters")
+  fuelLevelPct     Float?                 @map("fuel_level_pct")
+  sensorsJson      Json?                  @map("sensors_json")
+  ingestProtocol   String?                @map("ingest_protocol") @db.VarChar(32)
   dataSource       TelemetryDataSource    @map("data_source")
   isSimulated      Boolean                @default(false) @map("is_simulated")
   connectionStatus DeviceConnectionStatus @default(ONLINE) @map("connection_status")
@@ -915,4 +929,28 @@ model GeofenceEvent {
   @@index([organizationId, geofenceId, occurredAt(sort: Desc)])
   @@index([organizationId, vehicleId, occurredAt(sort: Desc)])
   @@map("geofence_events")
+}
+
+model TelemetryDeadLetter {
+  id                  String           @id @default(uuid()) @db.Uuid
+  organizationId      String           @map("organization_id") @db.Uuid
+  integrationConfigId String?          @map("integration_config_id") @db.Uuid
+  jobId               String           @map("job_id") @db.VarChar(128)
+  queueName           String           @map("queue_name") @db.VarChar(64)
+  ingestProtocol      String           @default("WEBHOOK") @map("ingest_protocol") @db.VarChar(32)
+  payloadJson         Json             @map("payload_json")
+  errorMessage        String           @map("error_message") @db.Text
+  attemptsMade        Int              @default(0) @map("attempts_made")
+  status              DeadLetterStatus @default(PENDING)
+  requeuedAt          DateTime?        @map("requeued_at") @db.Timestamptz(6)
+  resolvedById        String?          @map("resolved_by_id") @db.Uuid
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integrationConfig IntegrationConfig? @relation(fields: [integrationConfigId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, createdAt(sort: Desc)])
+  @@index([integrationConfigId, createdAt(sort: Desc)])
+  @@map("telemetry_dead_letters")
 }

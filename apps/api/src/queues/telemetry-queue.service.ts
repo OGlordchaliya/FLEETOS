@@ -1,0 +1,331 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { DeadLetterStatus as PrismaDeadLetterStatus, Prisma } from '@prisma/client';
+import { AuthContext, DeadLetterStatus, TelemetryDeadLetterView } from '@fleetos/shared-types';
+import { Queue, type ConnectionOptions } from 'bullmq';
+import { AuditService } from '../audit/audit.service';
+import { PrismaService } from '../prisma/prisma.service';
+import {
+  DEFAULT_BACKOFF_DELAY_MS,
+  DEFAULT_JOB_ATTEMPTS,
+  JOB_DEAD_LETTER_EVENT,
+  JOB_INGEST_BATCH,
+  JOB_PURGE_EXPIRED_RECEIPTS,
+  JOB_SWEEP_OFFLINE_DEVICES,
+  MAINTENANCE_SWEEPER_QUEUE,
+  TELEMETRY_DLQ_QUEUE,
+  TELEMETRY_INGEST_QUEUE,
+  type MaintenanceSweeperJobPayload,
+  type TelemetryDeadLetterJobPayload,
+  type TelemetryIngestJobPayload,
+} from './queue.constants';
+import { RedisService } from './redis.service';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface RecordDeadLetterInput {
+  organizationId: string;
+  integrationConfigId: string | null;
+  jobId: string;
+  queueName: string;
+  ingestProtocol: string;
+  payload: unknown;
+  errorMessage: string;
+  attemptsMade: number;
+}
+
+export interface QueueStatusSnapshot {
+  driver: string;
+  workersEnabled: boolean;
+  redisConfigured: boolean;
+  redisHealthy: boolean;
+  ingestCounts?: Record<string, number>;
+  dlqCounts?: Record<string, number>;
+  sweeperCounts?: Record<string, number>;
+}
+
+@Injectable()
+export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(TelemetryQueueService.name);
+  private ingestQueue: Queue<TelemetryIngestJobPayload> | null = null;
+  private dlqQueue: Queue<TelemetryDeadLetterJobPayload> | null = null;
+  private sweeperQueue: Queue<MaintenanceSweeperJobPayload> | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+    private readonly redisService: RedisService,
+  ) {}
+
+  isAsyncIngestionEnabled(): boolean {
+    return this.redisService.getConfig().driver === 'bullmq';
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (!this.redisService.getConfig().workersEnabled) {
+      return;
+    }
+
+    try {
+      await this.registerRepeatableSweepers();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unknown Redis error';
+      this.logger.warn(`Unable to register repeatable BullMQ sweepers during init: ${msg}`);
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    const queues = [this.ingestQueue, this.dlqQueue, this.sweeperQueue].filter(
+      (q): q is Queue => q !== null,
+    );
+    this.ingestQueue = null;
+    this.dlqQueue = null;
+    this.sweeperQueue = null;
+    await Promise.allSettled(queues.map((q) => q.close()));
+  }
+
+  private getConnectionOptions(role: string): ConnectionOptions {
+    const base = this.redisService.buildRedisOptions(role, false);
+    if (!base) {
+      throw new ServiceUnavailableException(
+        'Redis connection is not configured for asynchronous BullMQ queues.',
+      );
+    }
+    return base as ConnectionOptions;
+  }
+
+  private ensureQueuesInitialized(): {
+    ingestQueue: Queue<TelemetryIngestJobPayload>;
+    dlqQueue: Queue<TelemetryDeadLetterJobPayload>;
+    sweeperQueue: Queue<MaintenanceSweeperJobPayload>;
+  } {
+    if (!this.ingestQueue) {
+      this.ingestQueue = new Queue<TelemetryIngestJobPayload>(TELEMETRY_INGEST_QUEUE, {
+        connection: this.getConnectionOptions('queue-ingest'),
+        defaultJobOptions: {
+          attempts: DEFAULT_JOB_ATTEMPTS,
+          backoff: { type: 'exponential', delay: DEFAULT_BACKOFF_DELAY_MS },
+          removeOnComplete: { count: 1000, age: 3600 },
+          removeOnFail: { count: 5000, age: 86_400 },
+        },
+      });
+      this.ingestQueue.on('error', (err) => {
+        this.logger.warn(`BullMQ ingest queue error: ${err.message}`);
+      });
+    }
+
+    if (!this.dlqQueue) {
+      this.dlqQueue = new Queue<TelemetryDeadLetterJobPayload>(TELEMETRY_DLQ_QUEUE, {
+        connection: this.getConnectionOptions('queue-dlq'),
+        defaultJobOptions: {
+          removeOnComplete: false,
+          removeOnFail: false,
+        },
+      });
+      this.dlqQueue.on('error', (err) => {
+        this.logger.warn(`BullMQ DLQ error: ${err.message}`);
+      });
+    }
+
+    if (!this.sweeperQueue) {
+      this.sweeperQueue = new Queue<MaintenanceSweeperJobPayload>(MAINTENANCE_SWEEPER_QUEUE, {
+        connection: this.getConnectionOptions('queue-sweeper'),
+        defaultJobOptions: {
+          attempts: 2,
+          backoff: { type: 'fixed', delay: 5_000 },
+          removeOnComplete: { count: 100 },
+          removeOnFail: { count: 100 },
+        },
+      });
+      this.sweeperQueue.on('error', (err) => {
+        this.logger.warn(`BullMQ sweeper queue error: ${err.message}`);
+      });
+    }
+
+    return {
+      ingestQueue: this.ingestQueue,
+      dlqQueue: this.dlqQueue,
+      sweeperQueue: this.sweeperQueue,
+    };
+  }
+
+  async registerRepeatableSweepers(): Promise<void> {
+    const config = this.redisService.getConfig();
+    if (!this.redisService.isConfigured()) return;
+
+    const { sweeperQueue } = this.ensureQueuesInitialized();
+    await sweeperQueue.upsertJobScheduler(
+      JOB_SWEEP_OFFLINE_DEVICES,
+      { pattern: config.offlineSweeperCron },
+      { name: JOB_SWEEP_OFFLINE_DEVICES, data: {} },
+    );
+    await sweeperQueue.upsertJobScheduler(
+      JOB_PURGE_EXPIRED_RECEIPTS,
+      { pattern: config.webhookReceiptReaperCron },
+      { name: JOB_PURGE_EXPIRED_RECEIPTS, data: {} },
+    );
+  }
+
+  async enqueueTelemetryBatch(payload: TelemetryIngestJobPayload): Promise<{ jobId: string }> {
+    if (!UUID_REGEX.test(payload.organizationId) || !UUID_REGEX.test(payload.integrationConfigId)) {
+      throw new BadRequestException('Telemetry job requires valid UUID tenant and integration IDs.');
+    }
+    if (!Array.isArray(payload.readings) || payload.readings.length === 0) {
+      throw new BadRequestException('Telemetry job requires at least one reading.');
+    }
+
+    try {
+      const { ingestQueue } = this.ensureQueuesInitialized();
+      const job = await ingestQueue.add(JOB_INGEST_BATCH, payload);
+      return { jobId: job.id ?? 'queued' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Queue unavailable';
+      this.logger.error(`Failed to enqueue telemetry batch for org=${payload.organizationId}: ${message}`);
+      throw new ServiceUnavailableException(
+        'Telemetry ingestion queue is temporarily unavailable; retry webhook delivery.',
+      );
+    }
+  }
+
+  async recordDeadLetter(input: RecordDeadLetterInput): Promise<{ deadLetterId: string }> {
+    if (!UUID_REGEX.test(input.organizationId)) {
+      throw new BadRequestException('Dead letter requires valid organizationId UUID.');
+    }
+    if (input.integrationConfigId && !UUID_REGEX.test(input.integrationConfigId)) {
+      throw new BadRequestException('Dead letter requires valid integrationConfigId UUID.');
+    }
+
+    const row = await this.prisma.runInTenantTransaction(input.organizationId, async (tx) => {
+      const created = await tx.telemetryDeadLetter.create({
+        data: {
+          organizationId: input.organizationId,
+          integrationConfigId: input.integrationConfigId,
+          jobId: input.jobId.slice(0, 128),
+          queueName: input.queueName.slice(0, 64),
+          ingestProtocol: input.ingestProtocol.slice(0, 32),
+          payloadJson: input.payload as Prisma.InputJsonValue,
+          errorMessage: input.errorMessage.slice(0, 4000),
+          attemptsMade: Math.max(0, Math.trunc(input.attemptsMade)),
+          status: PrismaDeadLetterStatus.PENDING,
+        },
+        select: { id: true, createdAt: true },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: input.organizationId,
+          actorUserId: null,
+          action: 'TELEMETRY_INGEST_DEAD_LETTERED',
+          resourceType: 'TelemetryDeadLetter',
+          resourceId: created.id,
+          metadata: {
+            jobId: input.jobId,
+            queueName: input.queueName,
+            ingestProtocol: input.ingestProtocol,
+            attemptsMade: input.attemptsMade,
+          },
+        },
+        tx,
+      );
+
+      return created;
+    });
+
+    if (this.isAsyncIngestionEnabled() && this.redisService.isConfigured()) {
+      try {
+        const { dlqQueue } = this.ensureQueuesInitialized();
+        await dlqQueue.add(JOB_DEAD_LETTER_EVENT, {
+          deadLetterId: row.id,
+          organizationId: input.organizationId,
+          integrationConfigId: input.integrationConfigId,
+          jobId: input.jobId,
+          ingestProtocol: input.ingestProtocol,
+          errorMessage: input.errorMessage.slice(0, 1000),
+          attemptsMade: input.attemptsMade,
+          failedAt: row.createdAt.toISOString(),
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Unknown error';
+        this.logger.warn(`Unable to mirror dead-letter ${row.id} into Redis DLQ: ${msg}`);
+      }
+    }
+
+    return { deadLetterId: row.id };
+  }
+
+  async listDeadLetters(
+    auth: AuthContext,
+    statusFilter?: DeadLetterStatus,
+  ): Promise<TelemetryDeadLetterView[]> {
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const rows = await tx.telemetryDeadLetter.findMany({
+        where: {
+          organizationId: auth.organizationId,
+          ...(statusFilter ? { status: statusFilter as unknown as PrismaDeadLetterStatus } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+
+      return rows.map((row) => ({
+        id: row.id,
+        organizationId: row.organizationId,
+        integrationConfigId: row.integrationConfigId,
+        jobId: row.jobId,
+        queueName: row.queueName,
+        ingestProtocol: row.ingestProtocol,
+        errorMessage: row.errorMessage,
+        attemptsMade: row.attemptsMade,
+        status: row.status as unknown as DeadLetterStatus,
+        requeuedAt: row.requeuedAt?.toISOString() ?? null,
+        createdAt: row.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async getQueueStatus(): Promise<QueueStatusSnapshot> {
+    const config = this.redisService.getConfig();
+    const health = await this.redisService.ping();
+
+    if (!health.healthy) {
+      return {
+        driver: config.driver,
+        workersEnabled: config.workersEnabled,
+        redisConfigured: health.configured,
+        redisHealthy: false,
+      };
+    }
+
+    try {
+      const { ingestQueue, dlqQueue, sweeperQueue } = this.ensureQueuesInitialized();
+      const [ingestCounts, dlqCounts, sweeperCounts] = await Promise.all([
+        ingestQueue.getJobCounts(),
+        dlqQueue.getJobCounts(),
+        sweeperQueue.getJobCounts(),
+      ]);
+
+      return {
+        driver: config.driver,
+        workersEnabled: config.workersEnabled,
+        redisConfigured: true,
+        redisHealthy: true,
+        ingestCounts,
+        dlqCounts,
+        sweeperCounts,
+      };
+    } catch {
+      return {
+        driver: config.driver,
+        workersEnabled: config.workersEnabled,
+        redisConfigured: health.configured,
+        redisHealthy: false,
+      };
+    }
+  }
+}

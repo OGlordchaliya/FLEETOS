@@ -4,6 +4,7 @@ import {
   ActiveTripSummary,
   DeviceConnectionStatus,
   GeofenceSpatialVehiclesView,
+  IngestProtocol,
   LiveVehicleTrackingView,
   NormalizedTelemetry,
   SpatialNearbyVehicleView,
@@ -17,7 +18,10 @@ import type {
   VehiclePlaybackQueryDto,
   ViewportSpatialQueryDto,
 } from './dto/gps.dto';
-import { computeDeviceConnectionStatus } from './telemetry-validator';
+import {
+  computeDeviceConnectionStatus,
+  normalizeSensorsRecord,
+} from './telemetry-validator';
 
 interface RawSpatialLocationRow {
   vehicle_id: string;
@@ -33,6 +37,9 @@ interface RawSpatialLocationRow {
   ignition_on: boolean | null;
   odometer_km: number | null;
   accuracy_meters: number | null;
+  fuel_level_pct: number | null;
+  sensors_json: unknown;
+  ingest_protocol: string | null;
   data_source: string;
   is_simulated: boolean;
   recorded_at: Date;
@@ -72,6 +79,9 @@ export class SpatialQueryService {
           vl."ignition_on",
           vl."odometer_km",
           vl."accuracy_meters",
+          vl."fuel_level_pct",
+          vl."sensors_json",
+          vl."ingest_protocol",
           vl."data_source"::text AS data_source,
           vl."is_simulated",
           vl."recorded_at",
@@ -141,6 +151,9 @@ export class SpatialQueryService {
           vl."ignition_on",
           vl."odometer_km",
           vl."accuracy_meters",
+          vl."fuel_level_pct",
+          vl."sensors_json",
+          vl."ingest_protocol",
           vl."data_source"::text AS data_source,
           vl."is_simulated",
           vl."recorded_at",
@@ -349,7 +362,13 @@ export class SpatialQueryService {
         ignitionOn: r.ignitionOn,
         odometerKm: r.odometerKm,
         accuracyMeters: r.accuracyMeters,
+        ...(r.fuelLevelPct !== null ? { fuelLevelPct: r.fuelLevelPct } : {}),
+        ...(normalizeSensorsRecord(r.sensorsJson)
+          ? { sensors: normalizeSensorsRecord(r.sensorsJson) }
+          : {}),
+        ...(r.ingestProtocol ? { ingestProtocol: r.ingestProtocol as IngestProtocol } : {}),
         recordedAt: r.recordedAt.toISOString(),
+        receivedAt: r.receivedAt.toISOString(),
         dataSource: r.dataSource as unknown as TelemetryDataSource,
         isSimulated: r.isSimulated,
         connectionStatus: r.connectionStatus as unknown as DeviceConnectionStatus,
@@ -398,6 +417,11 @@ export class SpatialQueryService {
         ignitionOn: row.ignition_on,
         odometerKm: row.odometer_km,
         accuracyMeters: row.accuracy_meters,
+        ...(row.fuel_level_pct !== null ? { fuelLevelPct: row.fuel_level_pct } : {}),
+        ...(normalizeSensorsRecord(row.sensors_json)
+          ? { sensors: normalizeSensorsRecord(row.sensors_json) }
+          : {}),
+        ...(row.ingest_protocol ? { ingestProtocol: row.ingest_protocol as IngestProtocol } : {}),
         recordedAt: row.recorded_at.toISOString(),
         dataSource,
         isSimulated: row.is_simulated,

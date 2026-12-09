@@ -4,9 +4,21 @@
 
 import type {
   DeviceConnectionStatus,
+  IngestProtocol,
   NormalizedTelemetry,
   TelemetryDataSource,
 } from './index.js';
+
+export type HardwareVerificationStatus =
+  | 'VERIFIED'
+  | 'GENERIC_CONTRACT'
+  | 'PENDING_HARDWARE_SPEC';
+
+export enum DeadLetterStatus {
+  PENDING = 'PENDING',
+  REQUEUED = 'REQUEUED',
+  DISCARDED = 'DISCARDED',
+}
 
 export enum GpsIntegrationMode {
   SIMULATOR = 'SIMULATOR',
@@ -47,6 +59,22 @@ export interface GpsProviderCatalogView {
   integrationMode: GpsIntegrationMode;
   requiresApproval: boolean;
   isActive: boolean;
+  supportedProtocols?: IngestProtocol[];
+  hardwareVerificationStatus?: HardwareVerificationStatus;
+}
+
+export interface TelemetryDeadLetterView {
+  id: string;
+  organizationId: string;
+  integrationConfigId: string | null;
+  jobId: string;
+  queueName: string;
+  ingestProtocol: string;
+  errorMessage: string;
+  attemptsMade: number;
+  status: DeadLetterStatus;
+  requeuedAt: string | null;
+  createdAt: string;
 }
 
 export interface IntegrationConfigView {

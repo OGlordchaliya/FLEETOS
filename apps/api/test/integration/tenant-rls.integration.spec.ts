@@ -4,6 +4,7 @@ import {
   AlertPriority,
   AlertStatus,
   AlertType,
+  DeadLetterStatus,
   DocumentEntityType,
   FuelDataSource,
   GeofenceEventType,
@@ -29,6 +30,9 @@ import { GpsService } from '../../src/gps/gps.service';
 import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import { TelemetryGateway } from '../../src/gps/telemetry.gateway';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.worker';
+import { RedisService } from '../../src/queues/redis.service';
+import { TelemetryQueueService } from '../../src/queues/telemetry-queue.service';
 
 const RUN_DB_INTEGRATION = process.env.RUN_DB_INTEGRATION_TESTS === 'true';
 const describeDb = RUN_DB_INTEGRATION ? describe : describe.skip;
@@ -66,6 +70,7 @@ const CORE_FLEET_TABLES = [
   'geofence_vehicles',
   'geofence_events',
   'webhook_receipts',
+  'telemetry_dead_letters',
 ] as const;
 
 const PRE_TENANT_IDENTITY_TABLES = [
@@ -78,7 +83,7 @@ const PRE_TENANT_IDENTITY_TABLES = [
 
 const ALL_TENANT_TABLES = [...CORE_FLEET_TABLES, ...PRE_TENANT_IDENTITY_TABLES] as const;
 
-describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Suite', () => {
+describeDb('PostgreSQL 26-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Suite', () => {
   let adminPrisma: PrismaClient;
   let appPrisma: PrismaService;
   let authPrisma: PrismaService;
@@ -143,6 +148,8 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     gevtB: '32000000-0000-4000-8000-000000000002',
     wrcptA: '33000000-0000-4000-8000-000000000001',
     wrcptB: '33000000-0000-4000-8000-000000000002',
+    dlqA: '34000000-0000-4000-8000-000000000001',
+    dlqB: '34000000-0000-4000-8000-000000000002',
   };
 
   async function cleanupTestTenants(): Promise<void> {
@@ -675,6 +682,35 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       ],
     });
 
+    await adminPrisma.telemetryDeadLetter.createMany({
+      data: [
+        {
+          id: ids.dlqA,
+          organizationId: orgAId,
+          integrationConfigId: ids.cfgA,
+          jobId: 'dlq-job-a-1',
+          queueName: 'telemetry-ingest',
+          ingestProtocol: 'WEBHOOK',
+          payloadJson: { integrationConfigId: ids.cfgA, readings: [] },
+          errorMessage: 'Seeded A DLQ',
+          attemptsMade: 5,
+          status: DeadLetterStatus.PENDING,
+        },
+        {
+          id: ids.dlqB,
+          organizationId: orgBId,
+          integrationConfigId: ids.cfgB,
+          jobId: 'dlq-job-b-1',
+          queueName: 'telemetry-ingest',
+          ingestProtocol: 'WEBHOOK',
+          payloadJson: { integrationConfigId: ids.cfgB, readings: [] },
+          errorMessage: 'Seeded B DLQ',
+          attemptsMade: 5,
+          status: DeadLetterStatus.PENDING,
+        },
+      ],
+    });
+
     const appUrl = buildSingleConnUrl('APP_DATABASE_URL');
     const authUrl = buildSingleConnUrl('AUTH_DATABASE_URL');
 
@@ -723,6 +759,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       { table: 'geofence_vehicles', rows: await client.geofenceVehicle.findMany() },
       { table: 'geofence_events', rows: await client.geofenceEvent.findMany() },
       { table: 'webhook_receipts', rows: await client.webhookReceipt.findMany() },
+      { table: 'telemetry_dead_letters', rows: await client.telemetryDeadLetter.findMany() },
       { table: 'organization_memberships', rows: await client.organizationMembership.findMany() },
       { table: 'user_sessions', rows: await client.userSession.findMany() },
       { table: 'organization_invitations', rows: await client.organizationInvitation.findMany() },
@@ -731,7 +768,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     ];
   }
 
-  it('verifies fleetos_app, fleetos_auth & fleetos_auth_definer least-privilege separation and FORCE RLS on all 25 tables', async () => {
+  it('verifies fleetos_app, fleetos_auth & fleetos_auth_definer least-privilege separation and FORCE RLS on all 26 tables', async () => {
     const roles = await adminPrisma.$queryRaw<
       Array<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean }>
     >`SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('fleetos_app', 'fleetos_auth', 'fleetos_auth_definer') ORDER BY rolname`;
@@ -757,7 +794,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       expect(entry?.relforcerowsecurity, `FORCE RLS missing on ${tbl}`).toBe(true);
     }
 
-    // Confirm BOTH fleetos_auth_definer and fleetos_auth have ZERO privileges on all 20 core fleet/telemetry tables.
+    // Confirm BOTH fleetos_auth_definer and fleetos_auth have ZERO privileges on all 21 core fleet/telemetry tables.
     for (const tbl of CORE_FLEET_TABLES) {
       for (const roleName of ['fleetos_auth_definer', 'fleetos_auth'] as const) {
         const priv = await adminPrisma.$queryRaw<Array<{ can_read: boolean; can_write: boolean }>>`
@@ -775,7 +812,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     await expect(authPrisma.vehicle.findMany()).rejects.toThrow(/permission denied/i);
   });
 
-  it('fails closed on missing or invalid/malformed tenant context across all 25 tables', async () => {
+  it('fails closed on missing or invalid/malformed tenant context across all 26 tables', async () => {
     const unscopedResults = await selectAll25Tables(appPrisma);
     for (const entry of unscopedResults) {
       expect(entry.rows, `Expected 0 unscoped rows in ${entry.table}`).toHaveLength(0);
@@ -804,7 +841,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     });
   });
 
-  it('isolates Tenant A reads, updates, and deletes from Tenant B across all 25 tables', async () => {
+  it('isolates Tenant A reads, updates, and deletes from Tenant B across all 26 tables', async () => {
     await appPrisma.runInTenantTransaction(orgAId, async (tx) => {
       const scoped = await selectAll25Tables(tx);
       for (const entry of scoped) {
@@ -816,7 +853,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
         }
       }
 
-      // Cross-tenant UPDATE and DELETE targeting Tenant B IDs MUST touch 0 rows on ALL 25 tables.
+      // Cross-tenant UPDATE and DELETE targeting Tenant B IDs MUST touch 0 rows on ALL 26 tables.
       expect((await tx.subscription.updateMany({ where: { id: ids.subB }, data: { maxVehicles: 999 } })).count).toBe(0);
       expect((await tx.vehicle.updateMany({ where: { id: ids.vehB }, data: { name: 'Tampered' } })).count).toBe(0);
       expect((await tx.driver.updateMany({ where: { id: ids.drvB }, data: { fullName: 'Tampered' } })).count).toBe(0);
@@ -844,6 +881,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       ).toBe(0);
       expect((await tx.geofenceEvent.updateMany({ where: { id: ids.gevtB }, data: { eventType: GeofenceEventType.EXIT } })).count).toBe(0);
       expect((await tx.webhookReceipt.updateMany({ where: { id: ids.wrcptB }, data: { replayKey: 'tampered' } })).count).toBe(0);
+      expect((await tx.telemetryDeadLetter.updateMany({ where: { id: ids.dlqB }, data: { status: DeadLetterStatus.DISCARDED } })).count).toBe(0);
       expect((await tx.organizationMembership.updateMany({ where: { id: ids.memB }, data: { status: 'SUSPENDED' } })).count).toBe(0);
       expect((await tx.userSession.updateMany({ where: { id: ids.sessB }, data: { revokedAt: new Date() } })).count).toBe(0);
       expect((await tx.organizationInvitation.updateMany({ where: { id: ids.invB }, data: { email: 'tampered@x.com' } })).count).toBe(0);
@@ -854,6 +892,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       expect((await tx.geofenceEvent.deleteMany({ where: { id: ids.gevtB } })).count).toBe(0);
       expect((await tx.geofenceVehicle.deleteMany({ where: { geofenceId: ids.gfB, vehicleId: ids.vehB } })).count).toBe(0);
       expect((await tx.geofence.deleteMany({ where: { id: ids.gfB } })).count).toBe(0);
+      expect((await tx.telemetryDeadLetter.deleteMany({ where: { id: ids.dlqB } })).count).toBe(0);
       expect((await tx.webhookReceipt.deleteMany({ where: { id: ids.wrcptB } })).count).toBe(0);
       expect((await tx.telemetryEvent.deleteMany({ where: { id: ids.telB } })).count).toBe(0);
       expect((await tx.vehicleLocation.deleteMany({ where: { id: ids.vlocB } })).count).toBe(0);
@@ -878,7 +917,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     });
   });
 
-  it('blocks cross-tenant INSERT (WITH CHECK) across all 25 tables while scoped to Tenant A', async () => {
+  it('blocks cross-tenant INSERT (WITH CHECK) across all 26 tables while scoped to Tenant A', async () => {
     const crossInserts: Array<{ table: string; exec: (tx: Prisma.TransactionClient) => Promise<unknown> }> = [
       {
         table: 'subscriptions',
@@ -1110,6 +1149,20 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
           }),
       },
       {
+        table: 'telemetry_dead_letters',
+        exec: (tx) =>
+          tx.telemetryDeadLetter.create({
+            data: {
+              organizationId: orgBId,
+              integrationConfigId: ids.cfgB,
+              jobId: 'cross-dlq-job',
+              queueName: 'telemetry-ingest',
+              payloadJson: { readings: [] },
+              errorMessage: 'Cross DLQ',
+            },
+          }),
+      },
+      {
         table: 'organization_memberships',
         exec: (tx) =>
           tx.organizationMembership.create({
@@ -1167,7 +1220,7 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       },
     ];
 
-    expect(crossInserts).toHaveLength(25);
+    expect(crossInserts).toHaveLength(26);
     for (const attempt of crossInserts) {
       await expect(
         appPrisma.runInTenantTransaction(orgAId, (tx) => attempt.exec(tx)),
@@ -1218,6 +1271,9 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     );
     await expect(appPrisma.revokeAllUserSessions(userAId)).rejects.toThrow(/permission denied/i);
     await expect(appPrisma.resolveActiveWebhookIntegration(ids.cfgA)).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(appPrisma.listActiveOrganizationIdsBatch(null, 50)).rejects.toThrow(
       /permission denied/i,
     );
 
@@ -1428,5 +1484,93 @@ describeDb('PostgreSQL 25-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
     expect(archivedOutcome.accepted).toBe(0);
     expect(archivedOutcome.rejected).toBe(1);
     expect(await adminPrisma.vehicleLocation.findUnique({ where: { vehicleId: archVehId } })).toBeNull();
+  });
+
+  it('executes D-03 offline device sweeper, D-07 expired webhook receipt reaper, and Stage 1 DLQ replay safely under dual PostgreSQL roles', async () => {
+    const expiredReceiptId = '45000000-0000-4000-8000-000000000001';
+    const expiredFuture = new Date(Date.now() - 60 * 60_000);
+    await adminPrisma.webhookReceipt.create({
+      data: {
+        id: expiredReceiptId,
+        organizationId: orgAId,
+        integrationConfigId: ids.cfgA,
+        replayKey: 'pg-expired-reaper-key',
+        requestTimestamp: expiredFuture,
+        expiresAt: new Date(Date.now() - 30_000),
+      },
+    });
+
+    const staleTime = new Date(Date.now() - 45 * 60_000);
+    await adminPrisma.gpsDevice.update({
+      where: { id: ids.devA },
+      data: { connectionStatus: 'ONLINE', lastTelemetryAt: staleTime },
+    });
+
+    const inlineRedis = new RedisService({
+      driver: 'inline',
+      redisUrl: null,
+      concurrency: 2,
+      offlineSweeperCron: '*/2 * * * *',
+      webhookReceiptReaperCron: '*/15 * * * *',
+      workersEnabled: false,
+    });
+    const dualAudit = new AuditService(dualPrisma);
+    const dualAlerts = new AlertsService(dualPrisma, dualAudit);
+    const sweeper = new MaintenanceSweeperWorker(inlineRedis, dualPrisma, dualAlerts, dualAudit);
+
+    // Verify SECURITY DEFINER fn_gps_list_active_organization_ids works exclusively through fleetos_auth.
+    const discoveredOrgs = await authPrisma.listActiveOrganizationIdsBatch(null, 200);
+    expect(discoveredOrgs).toEqual(expect.arrayContaining([orgAId, orgBId]));
+
+    // 1. D-07 reaper purges expired Tenant A receipt via tenant-scoped transaction without deleting active Tenant A/B receipts.
+    const purgeResult = await sweeper.purgeExpiredWebhookReceipts(new Date(), 500, [orgAId, orgBId]);
+    expect(purgeResult.organizationsScanned).toBe(2);
+    expect(purgeResult.deletedReceipts).toBe(1);
+    expect(await adminPrisma.webhookReceipt.findUnique({ where: { id: expiredReceiptId } })).toBeNull();
+    expect(await adminPrisma.webhookReceipt.findUnique({ where: { id: ids.wrcptA } })).not.toBeNull();
+    expect(await adminPrisma.webhookReceipt.findUnique({ where: { id: ids.wrcptB } })).not.toBeNull();
+
+    // 2. D-03 offline sweeper transitions idle device -> OFFLINE and raises deduplicated DEVICE_OFFLINE alert.
+    const sweepResult = await sweeper.sweepOfflineDevices(new Date(), [orgAId, orgBId]);
+    expect(sweepResult.markedOffline).toBeGreaterThanOrEqual(1);
+    const updatedDevA = await adminPrisma.gpsDevice.findUnique({ where: { id: ids.devA } });
+    expect(updatedDevA?.connectionStatus).toBe('OFFLINE');
+    const offlineAlert = await adminPrisma.alert.findFirst({
+      where: { organizationId: orgAId, dedupKey: `device-offline:${ids.devA}` },
+    });
+    expect(offlineAlert).not.toBeNull();
+
+    // 3. Stage 1 TelemetryDeadLetter RLS + Tenant A recording / Tenant B isolation.
+    const queueService = new TelemetryQueueService(dualPrisma, dualAudit, inlineRedis);
+    const dlqCreated = await queueService.recordDeadLetter({
+      organizationId: orgAId,
+      integrationConfigId: ids.cfgA,
+      jobId: 'pg-dlq-job-1',
+      queueName: 'telemetry-ingest',
+      ingestProtocol: 'WEBHOOK',
+      payload: {
+        integrationConfigId: ids.cfgA,
+        ingestProtocol: 'WEBHOOK',
+        readings: [
+          {
+            deviceIdentifier: 'DEV-A-001',
+            latitude: 19.0888,
+            longitude: 72.8888,
+            recordedAt: new Date(Date.now() - 20_000).toISOString(),
+            dataSource: TelemetryDataSource.WEBHOOK,
+            isSimulated: false,
+          },
+        ],
+      },
+      errorMessage: 'Simulated terminal worker error',
+      attemptsMade: 5,
+    });
+    expect(dlqCreated.deadLetterId).toBeTruthy();
+
+    // Tenant B MUST NOT see Tenant A's dead letter.
+    const orgBDlq = await appPrisma.runInTenantTransaction(orgBId, (tx) =>
+      tx.telemetryDeadLetter.findMany({ where: { id: dlqCreated.deadLetterId } }),
+    );
+    expect(orgBDlq).toHaveLength(0);
   });
 });

@@ -1,0 +1,149 @@
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import Redis, { type RedisOptions } from 'ioredis';
+import {
+  redactConnectionUrl,
+  resolveQueueRuntimeConfig,
+  type QueueRuntimeConfig,
+} from './queue.config';
+import type { QueueDriver } from './queue.constants';
+
+export interface RedisHealthReport {
+  configured: boolean;
+  driver: QueueDriver;
+  healthy: boolean;
+  target?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+@Injectable()
+export class RedisService implements OnModuleDestroy {
+  private readonly logger = new Logger(RedisService.name);
+  private readonly config: QueueRuntimeConfig;
+  private readonly managedClients = new Set<Redis>();
+  private sharedClient: Redis | null = null;
+  private destroying = false;
+
+  constructor(configOverride?: QueueRuntimeConfig) {
+    this.config = configOverride ?? resolveQueueRuntimeConfig();
+  }
+
+  getConfig(): QueueRuntimeConfig {
+    return this.config;
+  }
+
+  isConfigured(): boolean {
+    return this.config.redisUrl !== null;
+  }
+
+  buildRedisOptions(role: string, lazyConnect = true): RedisOptions | null {
+    if (!this.config.redisUrl) return null;
+    const parsed = new URL(this.config.redisUrl);
+    const dbSegment = parsed.pathname.replace(/^\//, '').trim();
+    const parsedDb = dbSegment.length > 0 ? Number(dbSegment) : 0;
+
+    return {
+      host: parsed.hostname,
+      port: parsed.port ? Number(parsed.port) : 6379,
+      ...(parsed.username ? { username: decodeURIComponent(parsed.username) } : {}),
+      ...(parsed.password ? { password: decodeURIComponent(parsed.password) } : {}),
+      db: Number.isFinite(parsedDb) && parsedDb >= 0 ? Math.trunc(parsedDb) : 0,
+      ...(parsed.protocol === 'rediss:' ? { tls: {} } : {}),
+      connectionName: `fleetos-${role}`,
+      maxRetriesPerRequest: null,
+      enableReadyCheck: true,
+      lazyConnect,
+    };
+  }
+
+  createClient(role: string): Redis | null {
+    const options = this.buildRedisOptions(role);
+    if (!options) return null;
+
+    const client = new Redis(options);
+    client.on('error', (error) => {
+      if (this.destroying) return;
+      const target = this.config.redisUrl ? redactConnectionUrl(this.config.redisUrl) : 'redis';
+      this.logger.warn(`Redis client (${role} @ ${target}) error: ${error.message}`);
+    });
+    this.managedClients.add(client);
+    return client;
+  }
+
+  getOrCreateSharedClient(): Redis | null {
+    if (!this.sharedClient) {
+      this.sharedClient = this.createClient('shared');
+    }
+    return this.sharedClient;
+  }
+
+  async ping(): Promise<RedisHealthReport> {
+    if (!this.config.redisUrl) {
+      return {
+        configured: false,
+        driver: this.config.driver,
+        healthy: false,
+      };
+    }
+
+    const target = redactConnectionUrl(this.config.redisUrl);
+    const client = this.getOrCreateSharedClient();
+    if (!client) {
+      return {
+        configured: true,
+        driver: this.config.driver,
+        healthy: false,
+        target,
+      };
+    }
+
+    const started = Date.now();
+    try {
+      if (client.status === 'wait') {
+        await client.connect();
+      }
+      const response = await client.ping();
+      return {
+        configured: true,
+        driver: this.config.driver,
+        healthy: response === 'PONG',
+        target,
+        latencyMs: Date.now() - started,
+      };
+    } catch (error) {
+      return {
+        configured: true,
+        driver: this.config.driver,
+        healthy: false,
+        target,
+        latencyMs: Date.now() - started,
+        error: error instanceof Error ? error.message : 'Redis ping failed',
+      };
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.destroying = true;
+    const clients = Array.from(this.managedClients);
+    this.managedClients.clear();
+    this.sharedClient = null;
+
+    await Promise.allSettled(
+      clients.map(async (client) => {
+        try {
+          if (client.status === 'end') return;
+          if (client.status === 'wait') {
+            client.disconnect(false);
+            return;
+          }
+          await Promise.race([
+            client.quit(),
+            new Promise((resolve) => setTimeout(resolve, 2_000)),
+          ]);
+        } catch {
+          client.disconnect(false);
+        }
+      }),
+    );
+  }
+}

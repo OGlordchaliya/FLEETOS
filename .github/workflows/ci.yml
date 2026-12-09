@@ -26,6 +26,15 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
 
     steps:
       - name: Checkout repository
@@ -89,7 +98,7 @@ jobs:
       - name: Run real-browser MapLibre WebGL smoke test
         run: FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre
 
-      - name: Provision ephemeral restricted DB roles and run 25-table RLS & GPS Postgres suite
+      - name: Provision ephemeral restricted DB roles and run 26-table RLS, PostGIS & Redis suite
         run: |
           APP_PW="$(openssl rand -hex 24)"
           AUTH_PW="$(openssl rand -hex 24)"
@@ -97,6 +106,8 @@ jobs:
           echo "::add-mask::${AUTH_PW}"
           FLEETOS_APP_DB_PASSWORD="${APP_PW}" FLEETOS_AUTH_DB_PASSWORD="${AUTH_PW}" bash infra/scripts/provision-db-roles.sh
           export RUN_DB_INTEGRATION_TESTS=true
+          export RUN_REDIS_INTEGRATION_TESTS=true
+          export REDIS_URL="redis://localhost:6379"
           export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
           export AUTH_DATABASE_URL="postgresql://fleetos_auth:${AUTH_PW}@localhost:5432/fleetos_test?schema=public"
           export DATABASE_URL="${APP_DATABASE_URL}"

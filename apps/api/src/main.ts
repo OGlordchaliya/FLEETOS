@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { ValidationPipe, type RawBodyRequest } from '@nestjs/common';
+import { ValidationPipe, type RawBodyRequest, type WebSocketAdapter } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
@@ -8,6 +8,8 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { getSecurityConfig } from './common/config/security.config';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { RedisIoAdapter } from './queues/redis-io.adapter';
+import { RedisService } from './queues/redis.service';
 
 export const WEBHOOK_BODY_LIMIT = '256kb';
 
@@ -65,6 +67,13 @@ async function bootstrap(): Promise<void> {
   }
 
   const port = Number(process.env.API_PORT ?? 4000);
+  const redisService = app.get(RedisService, { strict: false });
+  if (redisService?.isConfigured()) {
+    const redisIoAdapter = new RedisIoAdapter(app, redisService);
+    await redisIoAdapter.connectToRedis();
+    app.useWebSocketAdapter(redisIoAdapter as unknown as WebSocketAdapter);
+  }
+  app.enableShutdownHooks();
   await app.listen(port);
 }
 

@@ -4,33 +4,43 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   PayloadTooLargeException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
+  DeadLetterStatus as PrismaDeadLetterStatus,
   GpsIntegrationMode as PrismaGpsIntegrationMode,
   HardwareOwnershipMode as PrismaHardwareOwnershipMode,
   VehicleStatus,
 } from '@prisma/client';
 import {
   AuthContext,
+  DeadLetterStatus,
   DeviceConnectionStatus,
   GpsDeviceView,
   GpsIntegrationMode,
   GpsProviderCatalogView,
   HardwareOwnershipMode,
+  IngestProtocol,
   IntegrationConfigView,
   LiveVehicleTrackingView,
   NormalizedTelemetry,
   TelemetryDataSource,
+  TelemetryDeadLetterView,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  TelemetryQueueService,
+  type QueueStatusSnapshot,
+} from '../queues/telemetry-queue.service';
+import {
   GpsAdapterRegistry,
   WEBHOOK_REPLAY_WINDOW_MS,
+  type RawTelemetryReading,
   type WebhookRequestHeaders,
 } from './adapters/gps-provider-adapter.interface';
 
@@ -51,7 +61,10 @@ import {
   SimulatorTickDto,
 } from './dto/gps.dto';
 import { IngestOutcome, TelemetryProcessorService } from './telemetry-processor.service';
-import { computeDeviceConnectionStatus } from './telemetry-validator';
+import {
+  computeDeviceConnectionStatus,
+  normalizeSensorsRecord,
+} from './telemetry-validator';
 
 @Injectable()
 export class GpsService {
@@ -63,6 +76,7 @@ export class GpsService {
     private readonly entitlementService: EntitlementService,
     private readonly auditService: AuditService,
     private readonly telemetryProcessor: TelemetryProcessorService,
+    @Optional() private readonly telemetryQueueService?: TelemetryQueueService,
   ) {}
 
   async listProviders(): Promise<GpsProviderCatalogView[]> {
@@ -70,14 +84,23 @@ export class GpsService {
       where: { isActive: true },
       orderBy: { code: 'asc' },
     });
-    return rows.map((r) => ({
-      id: r.id,
-      code: r.code,
-      name: r.name,
-      integrationMode: r.integrationMode as unknown as GpsIntegrationMode,
-      requiresApproval: r.requiresApproval,
-      isActive: r.isActive,
-    }));
+    return rows.map((r) => {
+      const adapter = this.adapterRegistry.find(r.code);
+      return {
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        integrationMode: r.integrationMode as unknown as GpsIntegrationMode,
+        requiresApproval: r.requiresApproval,
+        isActive: r.isActive,
+        ...(adapter
+          ? {
+              supportedProtocols: [...adapter.supportedProtocols],
+              hardwareVerificationStatus: adapter.hardwareVerificationStatus,
+            }
+          : { hardwareVerificationStatus: 'PENDING_HARDWARE_SPEC' as const }),
+      };
+    });
   }
 
   async listIntegrations(auth: AuthContext): Promise<IntegrationConfigView[]> {
@@ -398,6 +421,13 @@ export class GpsService {
             ignitionOn: v.location.ignitionOn,
             odometerKm: v.location.odometerKm,
             accuracyMeters: v.location.accuracyMeters,
+            ...(v.location.fuelLevelPct !== null ? { fuelLevelPct: v.location.fuelLevelPct } : {}),
+            ...(normalizeSensorsRecord(v.location.sensorsJson)
+              ? { sensors: normalizeSensorsRecord(v.location.sensorsJson) }
+              : {}),
+            ...(v.location.ingestProtocol
+              ? { ingestProtocol: v.location.ingestProtocol as IngestProtocol }
+              : {}),
             recordedAt: v.location.recordedAt.toISOString(),
             dataSource: v.location.dataSource as unknown as TelemetryDataSource,
             isSimulated: v.location.isSimulated,
@@ -462,7 +492,13 @@ export class GpsService {
         ignitionOn: r.ignitionOn,
         odometerKm: r.odometerKm,
         accuracyMeters: r.accuracyMeters,
+        ...(r.fuelLevelPct !== null ? { fuelLevelPct: r.fuelLevelPct } : {}),
+        ...(normalizeSensorsRecord(r.sensorsJson)
+          ? { sensors: normalizeSensorsRecord(r.sensorsJson) }
+          : {}),
+        ...(r.ingestProtocol ? { ingestProtocol: r.ingestProtocol as IngestProtocol } : {}),
         recordedAt: r.recordedAt.toISOString(),
+        receivedAt: r.receivedAt.toISOString(),
         dataSource: r.dataSource as unknown as TelemetryDataSource,
         isSimulated: r.isSimulated,
         connectionStatus: r.connectionStatus as unknown as DeviceConnectionStatus,
@@ -601,13 +637,14 @@ export class GpsService {
     // Validate normalized telemetry payload before recording replay receipt so malformed requests do not poison receipts.
     const readings = adapter.normalizePayload(parsedBody);
 
+    const useAsyncQueue = Boolean(this.telemetryQueueService?.isAsyncIngestionEnabled());
     const expiresAt = new Date(now.getTime() + WEBHOOK_REPLAY_WINDOW_MS);
     let outcome: IngestOutcome;
     try {
       outcome = await this.prisma.runInTenantTransaction(
         integration.organizationId,
         async (tx) => {
-          await tx.webhookReceipt.create({
+          const receipt = await tx.webhookReceipt.create({
             data: {
               organizationId: integration.organizationId,
               integrationConfigId: integration.id,
@@ -615,7 +652,28 @@ export class GpsService {
               requestTimestamp: verified.requestTimestamp,
               expiresAt,
             },
+            select: { id: true },
           });
+
+          if (useAsyncQueue && this.telemetryQueueService) {
+            // Enqueue prior to COMMIT so queue failure rolls back the replay receipt safely.
+            const { jobId } = await this.telemetryQueueService.enqueueTelemetryBatch({
+              organizationId: integration.organizationId,
+              integrationConfigId: integration.id,
+              ingestProtocol: IngestProtocol.WEBHOOK,
+              readings,
+              queuedAt: now.toISOString(),
+              webhookReceiptId: receipt.id,
+            });
+            return {
+              accepted: 0,
+              duplicates: 0,
+              rejected: 0,
+              queued: readings.length,
+              jobId,
+              telemetry: [],
+            };
+          }
 
           return this.telemetryProcessor.processReadingsInTransaction(
             tx,
@@ -646,12 +704,14 @@ export class GpsService {
       throw error;
     }
 
-    await this.telemetryProcessor.emitPostCommitEffects(integration.organizationId, outcome);
+    if (!useAsyncQueue) {
+      await this.telemetryProcessor.emitPostCommitEffects(integration.organizationId, outcome);
+    }
 
     await this.auditService.record({
       organizationId: integration.organizationId,
       actorUserId: null,
-      action: 'GPS_WEBHOOK_INGESTED',
+      action: useAsyncQueue ? 'GPS_WEBHOOK_QUEUED' : 'GPS_WEBHOOK_INGESTED',
       resourceType: 'IntegrationConfig',
       resourceId: integration.id,
       metadata: {
@@ -659,11 +719,119 @@ export class GpsService {
         accepted: outcome.accepted,
         duplicates: outcome.duplicates,
         rejected: outcome.rejected,
+        ...(outcome.queued !== undefined ? { queued: outcome.queued, jobId: outcome.jobId } : {}),
       },
       ipAddress: request.ipAddress ?? null,
       userAgent: request.userAgent ?? null,
     });
 
     return outcome;
+  }
+
+  async listDeadLetters(
+    auth: AuthContext,
+    status?: DeadLetterStatus,
+  ): Promise<TelemetryDeadLetterView[]> {
+    if (!this.telemetryQueueService) {
+      return [];
+    }
+    return this.telemetryQueueService.listDeadLetters(auth, status);
+  }
+
+  async replayDeadLetter(
+    auth: AuthContext,
+    deadLetterId: string,
+  ): Promise<{ deadLetterId: string; status: DeadLetterStatus; jobId?: string; outcome?: IngestOutcome }> {
+    const useAsyncQueue = Boolean(this.telemetryQueueService?.isAsyncIngestionEnabled());
+    let inlineOutcome: IngestOutcome | undefined;
+
+    const result = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const deadLetter = await tx.telemetryDeadLetter.findFirst({
+        where: { id: deadLetterId, organizationId: auth.organizationId },
+      });
+      if (!deadLetter) {
+        throw new NotFoundException('Telemetry dead-letter entry not found.');
+      }
+      if (deadLetter.status !== PrismaDeadLetterStatus.PENDING) {
+        throw new BadRequestException(`Dead-letter entry is already ${deadLetter.status}.`);
+      }
+
+      const payload = deadLetter.payloadJson as {
+        integrationConfigId?: string;
+        ingestProtocol?: string;
+        readings?: RawTelemetryReading[];
+      };
+      const integrationConfigId = payload?.integrationConfigId ?? deadLetter.integrationConfigId;
+      const readings = Array.isArray(payload?.readings) ? payload.readings : [];
+
+      if (!integrationConfigId || readings.length === 0) {
+        throw new BadRequestException('Dead-letter payload contains no replayable telemetry readings.');
+      }
+
+      let jobId: string | undefined;
+      if (useAsyncQueue && this.telemetryQueueService) {
+        const queued = await this.telemetryQueueService.enqueueTelemetryBatch({
+          organizationId: auth.organizationId,
+          integrationConfigId,
+          ingestProtocol: payload.ingestProtocol ?? deadLetter.ingestProtocol,
+          readings,
+          queuedAt: new Date().toISOString(),
+        });
+        jobId = queued.jobId;
+      } else {
+        inlineOutcome = await this.telemetryProcessor.processReadingsInTransaction(
+          tx,
+          auth.organizationId,
+          integrationConfigId,
+          readings,
+        );
+      }
+
+      await tx.telemetryDeadLetter.update({
+        where: { id: deadLetter.id },
+        data: {
+          status: PrismaDeadLetterStatus.REQUEUED,
+          requeuedAt: new Date(),
+          resolvedById: auth.userId,
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'TELEMETRY_DEAD_LETTER_REQUEUED',
+          resourceType: 'TelemetryDeadLetter',
+          resourceId: deadLetter.id,
+          metadata: { integrationConfigId, readingCount: readings.length, jobId },
+        },
+        tx,
+      );
+
+      return {
+        deadLetterId: deadLetter.id,
+        status: DeadLetterStatus.REQUEUED,
+        ...(jobId ? { jobId } : {}),
+        ...(inlineOutcome ? { outcome: inlineOutcome } : {}),
+      };
+    });
+
+    if (inlineOutcome) {
+      await this.telemetryProcessor.emitPostCommitEffects(auth.organizationId, inlineOutcome);
+    }
+
+    return result;
+  }
+
+  async getQueueStatus(): Promise<QueueStatusSnapshot> {
+    if (!this.telemetryQueueService) {
+      return {
+        driver: 'inline',
+        workersEnabled: false,
+        redisConfigured: false,
+        redisHealthy: false,
+      };
+    }
+    return this.telemetryQueueService.getQueueStatus();
   }
 }

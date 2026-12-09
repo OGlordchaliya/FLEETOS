@@ -17,6 +17,7 @@ import { HealthModule } from './health/health.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { QueuesModule } from './queues/queues.module';
 import { ReportsModule } from './reports/reports.module';
 import { JwtAuthGuard } from './security/guards/jwt-auth.guard';
 import { PermissionsGuard } from './security/guards/permissions.guard';
@@ -54,6 +55,7 @@ import { VehiclesModule } from './vehicles/vehicles.module';
     AlertsModule,
     GeofencesModule,
     GpsModule,
+    QueuesModule,
     ReportsModule,
     AiModule,
   ],

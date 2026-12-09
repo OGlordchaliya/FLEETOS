@@ -1,0 +1,98 @@
+import type { QueueDriver } from './queue.constants';
+
+export interface QueueRuntimeConfig {
+  driver: QueueDriver;
+  redisUrl: string | null;
+  concurrency: number;
+  offlineSweeperCron: string;
+  webhookReceiptReaperCron: string;
+  workersEnabled: boolean;
+}
+
+const VALID_REDIS_PROTOCOLS = new Set(['redis:', 'rediss:']);
+
+/**
+ * Redacts credentials from Redis/DB URIs prior to logging or health status formatting.
+ */
+export function redactConnectionUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.password) {
+      parsed.password = '***';
+    }
+    if (parsed.username && !parsed.password) {
+      parsed.username = '***';
+    }
+    return parsed.toString();
+  } catch {
+    return '[invalid-connection-url]';
+  }
+}
+
+export function assertValidRedisUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Configuration error: REDIS_URL must be a valid redis:// or rediss:// URI.');
+  }
+
+  if (!VALID_REDIS_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) {
+    throw new Error('Configuration error: REDIS_URL must use redis:// or rediss:// with a valid host.');
+  }
+
+  return parsed.toString();
+}
+
+export function resolveQueueRuntimeConfig(): QueueRuntimeConfig {
+  const nodeEnv = (process.env.NODE_ENV ?? 'development').toLowerCase();
+  const isStrictEnv = nodeEnv === 'production' || nodeEnv === 'staging';
+
+  const rawDriver = (process.env.QUEUE_DRIVER ?? 'inline').trim().toLowerCase();
+  if (rawDriver !== 'inline' && rawDriver !== 'bullmq') {
+    throw new Error('Configuration error: QUEUE_DRIVER must be either "inline" or "bullmq".');
+  }
+  const driver: QueueDriver = rawDriver;
+
+  const rawRedisUrl = process.env.REDIS_URL?.trim();
+  const redisUrl = rawRedisUrl && rawRedisUrl.length > 0 ? assertValidRedisUrl(rawRedisUrl) : null;
+
+  if (driver === 'bullmq' && !redisUrl) {
+    throw new Error(
+      'Configuration error: REDIS_URL must be set when QUEUE_DRIVER=bullmq.',
+    );
+  }
+
+  if (isStrictEnv && driver === 'bullmq' && redisUrl?.includes('CHANGE_ME')) {
+    throw new Error(
+      'Security configuration error: REDIS_URL cannot contain placeholder credentials in staging/production.',
+    );
+  }
+
+  const parsedConcurrency = Number(process.env.BULLMQ_CONCURRENCY ?? 4);
+  const concurrency = Number.isFinite(parsedConcurrency)
+    ? Math.min(Math.max(Math.trunc(parsedConcurrency), 1), 32)
+    : 4;
+
+  const offlineSweeperCron =
+    process.env.OFFLINE_SWEEPER_CRON?.trim() || '*/2 * * * *';
+  const webhookReceiptReaperCron =
+    process.env.WEBHOOK_RECEIPT_REAPER_CRON?.trim() || '*/15 * * * *';
+
+  const workersDisabledInTest =
+    nodeEnv === 'test' && process.env.ENABLE_QUEUE_WORKERS !== 'true';
+  const workersEnabled =
+    driver === 'bullmq' &&
+    Boolean(redisUrl) &&
+    !workersDisabledInTest &&
+    process.env.ENABLE_QUEUE_WORKERS !== 'false';
+
+  return {
+    driver,
+    redisUrl,
+    concurrency,
+    offlineSweeperCron,
+    webhookReceiptReaperCron,
+    workersEnabled,
+  };
+}

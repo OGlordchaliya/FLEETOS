@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { resolveQueueRuntimeConfig, type QueueRuntimeConfig } from '../../queues/queue.config';
 
 export interface SecurityConfig {
   jwtAccessSecret: string;
@@ -9,6 +10,7 @@ export interface SecurityConfig {
   cookieSecure: boolean;
   isProduction: boolean;
   requiresStrictSecrets: boolean;
+  queue: QueueRuntimeConfig;
 }
 
 const DEV_EPHEMERAL_FALLBACK = randomBytes(48).toString('hex');
@@ -91,6 +93,7 @@ export function getSecurityConfig(): SecurityConfig {
   const requiresStrictSecrets = isProduction || nodeEnv === 'staging';
 
   assertDatabaseRuntimeConfig(requiresStrictSecrets);
+  const queue = resolveQueueRuntimeConfig();
 
   const jwtAccessSecret = resolveSecret('JWT_ACCESS_SECRET', requiresStrictSecrets);
   const jwtRefreshSecret = resolveSecret('JWT_REFRESH_SECRET', requiresStrictSecrets);
@@ -115,5 +118,6 @@ export function getSecurityConfig(): SecurityConfig {
     cookieSecure: process.env.COOKIE_SECURE === 'true' || isProduction || nodeEnv === 'staging',
     isProduction,
     requiresStrictSecrets,
+    queue,
   };
 }
