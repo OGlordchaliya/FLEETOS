@@ -1,7 +1,7 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-09  
-**Current Phase:** Phase C Technical Remediation Complete (`C-01` – `C-21`, Code Commit `69bc647` / CI Run `48230297702`, Docs Commit `75ba447` / CI Run `48231635852`) — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**
+**Current Phase:** Phase C (`C-01`–`C-21`, Accepted Baseline) Complete · **Phase D – Stage 1 (`D-01`, `D-02`, `D-03`, `D-07`) Implemented & CI-Verified** (Code Commit `544c264` / CI Run `48241060281`) — **Stage 2+ Awaiting Explicit Owner Approval & Hardware Protocol Specs**
 
 ---
 
@@ -42,7 +42,18 @@
 
 ---
 
-## 3. External Dependencies & Host Constraints
+## 3. Phase D — Stage 1 Infrastructure Foundation (`D-01`, `D-02`, `D-03`, `D-07`)
+
+- **Implemented & Unit/CI-Verified (`544c264`, CI Run `48241060281`, `completed / success`):**
+  - `ioredis@^5.11.1`, `bullmq@^5.81.6`, `@socket.io/redis-adapter@^8.3.0`, queue config/URI redaction, and `HealthService.getReadiness()` Redis reporting (`D-01`).
+  - Migration `20261209000001_phase_d_stage1_telemetry_infra` adding canonical `fuel_level_pct` / `sensors_json` / `ingest_protocol` fields, tenant-scoped `telemetry_dead_letters` (`FORCE RLS` expanding RLS coverage to `26` tables), and `fn_gps_list_active_organization_ids` (`fleetos_auth_definer` / `fleetos_auth` only).
+  - Modular `GpsProviderAdapter` capabilities, `TelemetryQueueService`, `TelemetryIngestWorker` (UUID bounds, concurrent `P2002` idempotency, pre-commit `webhook_receipts` rollback safety, DLQ + tenant replay endpoints `D-02`), `MaintenanceSweeperWorker` (`D-03` offline device alerts, `D-07` expired receipt purge), and `RedisIoAdapter` WS scaling.
+  - Local checks (`87 passed | 13 skipped` Vitest across `28` files; `13` DB/Redis integration tests skipped locally without Docker/Postgres/Redis; Edge `smoke:maplibre` `72/72` PNG tiles `PASS`) + live CI Run `48241060281` against `postgis/postgis:16-3.4` + `redis:7-alpine` (`RUN_DB_INTEGRATION_TESTS=true` & `RUN_REDIS_INTEGRATION_TESTS=true`).
+- **Blocked / Deferred to Stage 2+ (`D-04`, `D-05`, `D-06`):** Physical GPS hardware protocol docs and commercial OEM sandbox credentials are absent; zero mock OEM parsers added, and Stage 2+ awaits explicit Project Owner authorization. See [PHASE_D_STAGE1_REPORT.md](./PHASE_D_STAGE1_REPORT.md).
+
+---
+
+## 4. External Dependencies & Host Constraints
 
 - **Local Windows Host Limits:** `docker`, `psql`, `redis-server`, MinIO/S3, and SMTP are absent on the workstation, so PostgreSQL 16 + PostGIS 3.4 integration execution relies on GitHub Actions CI (`postgis/postgis:16-3.4`).
 - **Future Phases:** Commercial OEM GPS vendor specs/credentials, Redis/BullMQ runtime, S3/MinIO object store, SMTP credentials, and `AI_API_KEY` remain Phase D–M dependencies tracked in [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md).

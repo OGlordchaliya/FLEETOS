@@ -2,6 +2,14 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.9.0-phaseD-stage1] - 2026-12-09
+### Added / Verified
+- Completed **Phase D – Stage 1 (Infrastructure Foundation)** (`D-01`, `D-02`, `D-03`, `D-07` — CI Run `48241060281` on commit `544c264edc08c9233f1f7856cbce7bc945a251ed`, all 18 steps `success` on `postgis/postgis:16-3.4` + `redis:7-alpine`):
+  - Installed `ioredis@^5.11.1`, `bullmq@^5.81.6`, and `@socket.io/redis-adapter@^8.3.0` in `@fleetos/api`; added strict queue/Redis runtime config validation with password redaction and `HealthService.getReadiness()` Redis checks.
+  - Added Prisma migration `20261209000001_phase_d_stage1_telemetry_infra` + rollback SQL (`infra/scripts/rollback-phase-d-stage1.sql`) provisioning nullable canonical fields (`fuel_level_pct`, `sensors_json`, `ingest_protocol`), tenant-scoped `telemetry_dead_letters` (`FORCE RLS` across `26` tenant tables), and `fn_gps_list_active_organization_ids` (`fleetos_auth_definer` / `fleetos_auth` only).
+  - Extended modular `GpsProviderAdapter` capability contracts and `@fleetos/shared-types` without inventing unverified OEM stubs (`D-04`, `D-05`, `D-06` remain `BLOCKED` pending external hardware protocol specs & credentials).
+  - Implemented `TelemetryQueueService`, `TelemetryIngestWorker`, `MaintenanceSweeperWorker` (`D-03` offline alerts, `D-07` expired receipt purge inside per-tenant RLS transactions), webhook `QUEUE_DRIVER=bullmq` pre-commit receipt rollback protection, concurrent `P2002` idempotent ingestion handling, tenant dead-letter list/replay endpoints, `RedisIoAdapter` for `/telemetry`, and CI `redis:7-alpine` service integration tests.
+
 ## [0.8.4-phaseC-final-c19] - 2026-12-09
 ### Fixed / Verified
 - Completed final `C-19` narrow correction and Phase C acceptance audit (`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`):
