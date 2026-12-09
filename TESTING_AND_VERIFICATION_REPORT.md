@@ -1,6 +1,6 @@
 # FleetOS — Testing and Verification Report
 
-**Report Date:** 2026-12-08
+**Report Date:** 2026-12-09
 
 ## 1. Local Host Checks (`d:\antigravity\upgrade convoy fleet`)
 
@@ -10,8 +10,8 @@
 | ESLint | `npm.cmd run lint` | `0` | **PASS** | `@fleetos/api` & `@fleetos/web` (`0` warnings/errors). |
 | Prisma Schema Validation | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Validated PostGIS `Unsupported("geometry(...)")` + core schema cleanly. |
 | Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (`prebuild` -> `sync:maplibre-worker`, `22/22` routes), `map-core`, `shared-types`. |
-| Monorepo Vitest Suite | `npm.cmd test` | `0` | **PASS (`24 passed \| 2 skipped`, `77 passed \| 10 skipped`)** | `@fleetos/api`: `19 passed \| 2 skipped` (`58 passed \| 10 skipped`, `testTimeout: 15000`); `@fleetos/web`: `4 passed` (`16 passed`, including C-14/C-15/C-16 `<React.StrictMode>` & MapLibre mock lifecycle + C-19 `2,400`-vehicle default-cap & exit/re-entry tests + C-20 strict org ID & playback isolation tests); `@fleetos/map-core`: `1 passed` (`3 passed`). Live DB specs (`tenant-rls` 7 + `postgis-spatial` 3) skip locally (**NOT VERIFIED locally**; `RUN_DB_INTEGRATION_TESTS` unset). |
-| Reproducible Browser MapLibre Smoke | `npm.cmd run smoke:maplibre` | `0` | **PASS (External OSM & Fixture PNG Modes)** | Headless Edge WebGL verification against production `next start`: external OSM mode (`71/71` tiles HTTP `200`, WebGL 2.0, worker `200` `524,030` bytes, popup, `2.85 km` playback, `500 m -> 100 m` zoom, pan delta `0.001952`, resize `630 -> 755`, `/alerts` unmount cleanup) and `FLEETOS_SMOKE_LOCAL_TILES=true` (`76/76` PNG tiles HTTP `200`, pan delta `0.001988`, zero uncaught/non-tile console errors). See [docs/MAPLIBRE_BROWSER_TESTING.md](./docs/MAPLIBRE_BROWSER_TESTING.md). |
+| Monorepo Vitest Suite | `npm.cmd test` | `0` | **PASS (`24 passed \| 2 skipped`, `79 passed \| 10 skipped`)** | `@fleetos/api`: `19 passed \| 2 skipped` (`58 passed \| 10 skipped`, `testTimeout: 15000`); `@fleetos/web`: `4 passed` (`18 passed`, including C-14/C-15/C-16 `<React.StrictMode>` & MapLibre mock lifecycle + C-19 `2,400`-vehicle hard-cap & double-cache-eviction pre-exit snapshot/unrelated-earlier-vehicle tests + C-20 strict org ID & playback isolation tests); `@fleetos/map-core`: `1 passed` (`3 passed`). Live DB specs (`tenant-rls` 7 + `postgis-spatial` 3) skip locally (**NOT VERIFIED locally**; `RUN_DB_INTEGRATION_TESTS` unset). |
+| Reproducible Browser MapLibre Smoke | `npm.cmd run smoke:maplibre` | `0` | **PASS (External OSM & Fixture PNG Modes)** | Headless Edge WebGL verification against production `next start`: external OSM mode (`71/71` tiles HTTP `200`, WebGL 2.0, worker `200` `524,030` bytes, popup, `2.85 km` playback, `500 m -> 100 m` zoom, pan delta `0.00193`, resize `630 -> 755`, `/alerts` unmount cleanup, zero uncaught/non-tile errors) and `FLEETOS_SMOKE_LOCAL_TILES=true` (`55/55` PNG tiles HTTP `200`, pan delta `0.00193`, zero uncaught/non-tile errors). See [docs/MAPLIBRE_BROWSER_TESTING.md](./docs/MAPLIBRE_BROWSER_TESTING.md). |
 
 ## 2. GitHub Actions CI Verification History (`postgis/postgis:16-3.4`)
 
@@ -29,7 +29,9 @@
 | `48105265051` | `bf0f28e84b0fd7a850cb23593b298eeb906fbd14` | 2026-12-08T16:23:13Z–16:26:17Z | **`success`** | Docs & remediation report sync (`5448c6a..bf0f28e`), Job `147615167926` `completed / success`. |
 | `48111215184` | `4e62a4c536cb00359a40f85f9e02165796228842` | 2026-12-08T16:51:54Z–16:54:36Z | **`success`** | Phase C Narrow Correction Baseline (`C-19`–`C-21`): Steps `1`–`14` & `26`–`29` passed. |
 | `48114259825` | `f65ccc92279761a46a430792a5238114081507e4` | 2026-12-08T17:06:42Z–17:09:05Z | **`success`** | Docs & remediation report sync (`4e62a4c..f65ccc9`), Steps `1`–`14` & `26`–`29` `success`. |
-| `48120131310` | `9745f29308ad2f2b880def53a301b68b91db8105` | 2026-12-08T17:35:35Z–17:38:27Z | **`success`** | **Phase C Final Verification (`C-19`–`C-21`):** All Steps `1`–`14` & `26`–`29` passed on `ubuntu-latest` + `postgis/postgis:16-3.4`, verifying hard telemetry cache caps (`500`/`2,000`), stale-exit snapshot suppression (`knownLatestTimestamps`), strict WS `organizationId` & playback isolation, Step `13` (`smoke:maplibre`), and Step `14` (`test:rls` across all 10 live PostGIS specs). Status: **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`** |
+| `48120131310` | `9745f29308ad2f2b880def53a301b68b91db8105` | 2026-12-08T17:35:35Z–17:38:27Z | **`success`** | Phase C Remediation Baseline (`C-19`–`C-21`): Steps `1`–`14` & `26`–`29` passed on `ubuntu-latest` + `postgis/postgis:16-3.4`. |
+| `48122182743` | `852449de0b3b993d39339919465ea15fe6144edf` | 2026-12-08 | **`success`** | Docs reconciliation sync (`9745f29..852449d`) across Steps `1`–`14` & `26`–`29`. |
+| `48230297702` | `69bc6477494c83840732917c2dbc6a44d795cdad` | 2026-12-09T04:40:54Z–04:43:31Z | **`success`** | **Phase C Final Verification (`C-19`–`C-21`):** All 18 Steps (`1`–`14` & `26`–`29`, Job `148052152986`) passed on `ubuntu-latest` + `postgis/postgis:16-3.4`, verifying pure-LRU telemetry cache hard caps (`500`/`2,000`), removal of global cross-vehicle `retiredFloorMs` watermark, O(1) `exitRevision`/`organizationEpoch` pre-exit snapshot resurrection protection, strict WS `organizationId` & playback isolation, Step `13` (`smoke:maplibre`), and Step `14` (`test:rls` across all 10 live PostGIS specs). Status: **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`** |
 
 - **Raw Log Access Constraint:** Unauthenticated GitHub REST `/actions/runs/{id}/logs` returns `HTTP 403 Must have admin rights to Repository.` and `artifacts_count` is `0`, so CI evidence uses step conclusions via `/actions/runs/{id}/jobs` combined with direct local Vitest stdout execution.
 

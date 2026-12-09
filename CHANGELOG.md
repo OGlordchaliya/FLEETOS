@@ -2,6 +2,13 @@
 
 All notable changes to FleetOS will be documented in this file.
 
+## [0.8.4-phaseC-final-c19] - 2026-12-09
+### Fixed / Verified
+- Completed final `C-19` narrow correction eliminating global cross-vehicle timestamp interference and stale pre-exit snapshot resurrection after dual-cache eviction (`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`):
+  - Removed global `retiredFloorMs` / `retiredTimestampFloorMs` watermarks and the auxiliary `activeVehicleIds` `Set` in `apps/web/src/lib/telemetry-state.ts`, ensuring per-vehicle timestamp ordering never suppresses earlier valid telemetry for unrelated or newly arriving vehicles while preserving pure-LRU `500`/`2,000` hard bounds.
+  - Added O(1) scalar request-generation tracking (`SnapshotRequestToken` with `organizationEpoch` and `exitRevision` via `beginSnapshotRequest()` / `mergeSnapshotWithMeta()`) integrated with `LiveTrackingPage.loadSnapshot` in `apps/web/src/app/live-tracking/page.tsx`, so pre-exit HTTP snapshots never resurrect exited vehicles whose cache entries evicted and automatically queue a single convergence refresh.
+  - Added deterministic small-limit double-cache-eviction unit & real React UI tests (`telemetry-state.spec.ts` `9/9`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`), verified full local suite (`79 passed | 10 skipped` Vitest, `typecheck`, `lint`, `prisma:validate`, `build`), external OSM (`71/71`) & fixture PNG (`55/55`) `smoke:maplibre`, and CI Run `48230297702` (`69bc647`, all 18 steps `success` on `postgis/postgis:16-3.4`).
+
 ## [0.8.3-phaseC-final-verification] - 2026-12-08
 ### Fixed / Verified
 - Completed final Phase C narrow verification pass (`C-19`–`C-21`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:
@@ -19,7 +26,7 @@ All notable changes to FleetOS will be documented in this file.
 ## [0.8.1-phaseC-settlement] - 2026-12-08
 ### Fixed / Added
 - Completed consolidated Phase C final settlement (`C-14`–`C-19`) with **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**:
-  - `C-19`: Added bounded `TelemetryRetentionStore` (`MAX_CACHED_TELEMETRY_ENTRIES = 500`, `MAX_HIGH_WATER_TIMESTAMP_ENTRIES = 2000`, monotonic `retiredFloorMs` watermark floor) in `apps/web/src/lib/telemetry-state.ts`, integrated into `apps/web/src/app/live-tracking/page.tsx` and verified with 2,500-event & 1,000-event flood/eviction/ordering tests.
+  - `C-19`: Added bounded `TelemetryRetentionStore` (`MAX_CACHED_TELEMETRY_ENTRIES = 500`, `MAX_HIGH_WATER_TIMESTAMP_ENTRIES = 2000`; initial watermark superseded in `0.8.4` by per-vehicle LRU + scalar `exitRevision`/`organizationEpoch` request-generation tracking) in `apps/web/src/lib/telemetry-state.ts`, integrated into `apps/web/src/app/live-tracking/page.tsx`.
   - `C-17`: Upgraded `apps/web/scripts/smoke-maplibre-browser.mjs` to an 18-check headless WebGL smoke + `--presentation-audit` across all 17 desktop & 4 mobile routes with separate external OSM (`57/57` HTTP `200`) and fixture PNG (`65/65` HTTP `200`) reporting, documented in `docs/MAPLIBRE_BROWSER_TESTING.md`.
   - `C-18`: Reconciled project markdown docs and added `PHASE_C_FINAL_REMEDIATION_REPORT.md`.
 - Verified locally (`73 passed | 10 skipped` Vitest + external OSM & fixture presentation browser runs) and in GitHub Actions Run `48096585128` (`5448c6a`, Steps `1`–`14` & `26`–`29`, `postgis/postgis:16-3.4`).
