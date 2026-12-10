@@ -1,21 +1,21 @@
 # FleetOS — Phase D Stage 2 Architecture & Implementation Plan (`D-04`, `D-05`, `D-06`)
 
-**Date:** 2026-12-09  
-**Baseline:** Phase D Stage 1 Audited (`36a21ba7aeb8088c2586805d4bc00c5df70ee018`) & Remediated in Working Tree (see [PHASE_D_STAGE1_REMEDIATION_REPORT.md](./PHASE_D_STAGE1_REMEDIATION_REPORT.md) & [PHASE_D_STAGE1_FINAL_VERIFICATION.md](./PHASE_D_STAGE1_FINAL_VERIFICATION.md))  
-**Authorization Gate:** **PLANNING ONLY — Stage 2 implementation is NOT authorized and MUST NOT start until:** (1) Pending live PostgreSQL + Redis CI verification confirms `ST1-01`–`ST1-06` integration suites (`telemetry-pipeline-e2e.integration.spec.ts` + `tenant-rls` + `postgis-spatial` + `queue-redis`) pass with zero skipped tests, (2) Official OEM/hardware specifications & test artifacts from [PHASE_D_HARDWARE_REQUIREMENTS.md](./PHASE_D_HARDWARE_REQUIREMENTS.md) are supplied, and (3) Project Owner issues explicit authorization.
+**Date:** 2026-12-11  
+**Baseline:** Phase D Stage 1 Verified Complete at Commits `af2710a57bbb391ee042dfdf5fc5d3f6f87d9a2c` (CI Run `48356403898`) and `789f8770c9462ff99cb33f156b8b84a56877c79e` (CI Run `48624932344`) — see [PHASE_D_STAGE1_FINAL_ACCEPTANCE_REPORT.md](./PHASE_D_STAGE1_FINAL_ACCEPTANCE_REPORT.md) & [PHASE_D_STAGE1_FINAL_ISSUE_REGISTER.md](./PHASE_D_STAGE1_FINAL_ISSUE_REGISTER.md)  
+**Authorization Gate:** **PLANNING ONLY — Stage 2 implementation is NOT authorized and MUST NOT start until:** (1) Official OEM/hardware specifications & test artifacts from [PHASE_D_HARDWARE_REQUIREMENTS.md](./PHASE_D_HARDWARE_REQUIREMENTS.md) are supplied, and (2) Project Owner issues explicit Stage 2 authorization.
 
 ---
 
-## 1. Pre-Stage-2 Prerequisite Gate (Stage 1 Audit Remediations)
+## 1. Pre-Stage-2 Prerequisite Gate (Stage 1 Remediations — Verified Complete)
 
-All six defects identified in [PHASE_D_STAGE1_FINAL_AUDIT.md](./PHASE_D_STAGE1_FINAL_AUDIT.md) have been implemented in code and verified by local typecheck, lint, production build, and unit/security test runs (`91 passed | 0 failed`). Live database/Redis execution remains gated on CI / provisioned container runtime before Stage 2 begins:
+All six defects (`ST1-01`–`ST1-06`) identified in [PHASE_D_STAGE1_FINAL_AUDIT.md](./PHASE_D_STAGE1_FINAL_AUDIT.md) are remediated, locally verified (`91` unit tests + `typecheck` + `lint` + `build` + `64/64` WebGL PNG smoke), and live-verified against PostgreSQL 16 + PostGIS 3.4 + Redis 7 in CI Run `48624932344` (`17 passed | 0 failed | 0 skipped`):
 
-1. **`ST1-01` (High — `PARTIALLY FIXED`):** Replaced `try { tx.telemetryEvent.create } catch (P2002)` in [telemetry-processor.service.ts](./apps/api/src/gps/telemetry-processor.service.ts) with `createMany({ skipDuplicates: true })` (`ON CONFLICT DO NOTHING`) so concurrent duplicate packets never trigger `SQLSTATE 25P02` transaction abort. Unit-verified; live PostgreSQL verification added in [telemetry-pipeline-e2e.integration.spec.ts](./apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts) (queued for PG runtime).
-2. **`ST1-02` (Medium — `FIXED`):** Restricted cross-tenant Redis queue counts in `GET /api/v1/gps/queues/status` to Platform Super Admin (`auth.isPlatformSuperAdmin`), returning tenant-scoped dead-letter summary only for authorized tenant callers across all roles (`queues-and-sweepers.spec.ts` role matrix passed; live Redis/PG check queued).
-3. **`ST1-03` (Medium — `PARTIALLY FIXED`):** Added `ParseEnumPipe(DeadLetterStatus, { optional: true })` on `GET /gps/dead-letters?status=` and atomic `PENDING -> REQUEUED` conditional `updateMany` claim + fast enqueue rollback inside `GpsService.replayDeadLetter()`. Unit concurrency & rollback verified; live PostgreSQL+Redis contention test queued.
-4. **`ST1-04` (Medium — `FIXED`):** Tracked and drained `pendingTerminalFailures` during `TelemetryIngestWorker.onModuleDestroy()`, scrubbed URL/AUTH/password credentials in `sanitizeConnectionErrorMessage()`, bounded Redis health/enqueue readiness checks, and rebuilt `RedisIoAdapter` startup retry/fallback/recovery tracking (`queues-and-sweepers.spec.ts` passed).
-5. **`ST1-05` (Low — `PARTIALLY FIXED`):** Added optional caller transaction (`tx?`) in `AlertsService.createOrDeduplicate()` so `DEVICE_OFFLINE` alerts commit atomically with `gpsDevice` transitions in `MaintenanceSweeperWorker`. Unit rollback/retry verified; live PG rollback test queued.
-6. **`ST1-06` (Low — `PARTIALLY FIXED`):** Authored genuine zero-mock PostgreSQL/PostGIS + Redis integration coverage in [telemetry-pipeline-e2e.integration.spec.ts](./apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts) (`4` E2E tests typechecked; skipped locally awaiting PostgreSQL + Redis containers / CI push).
+1. **`ST1-01` (`VERIFIED / FIXED`):** `createMany({ skipDuplicates: true })` (`ON CONFLICT DO NOTHING`) in [telemetry-processor.service.ts](./apps/api/src/gps/telemetry-processor.service.ts) prevents `SQLSTATE 25P02` aborts.
+2. **`ST1-02` (`VERIFIED / FIXED`):** `GET /api/v1/gps/queues/status` isolates tenant callers to `scope: 'tenant'` + RLS dead-letter summary and restricts global queue metrics to `auth.isPlatformSuperAdmin === true`.
+3. **`ST1-03` (`VERIFIED / FIXED`):** `ParseEnumPipe(DeadLetterStatus, { optional: true })` + atomic `PENDING -> REQUEUED` `updateMany` claim + bounded `waitUntilReady()` outage rollback inside `GpsService.replayDeadLetter()`.
+4. **`ST1-04` (`VERIFIED / FIXED`):** Shutdown DLQ promise draining in `TelemetryIngestWorker.onModuleDestroy()`, credential sanitization via `sanitizeConnectionErrorMessage()`, bounded `ping()`/`enqueue`, and `RedisIoAdapter` startup retries/fallback/recovery.
+5. **`ST1-05` (`VERIFIED / FIXED`):** Transactional caller `tx?` in `AlertsService.createOrDeduplicate()` ensures `DEVICE_OFFLINE` alerts and `gpsDevice` transitions commit/roll back atomically.
+6. **`ST1-06` (`VERIFIED / FIXED`):** Zero-mock E2E suite [telemetry-pipeline-e2e.integration.spec.ts](./apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts) (`4/4`) + CI Step `14` zero-skip `passed >= 17` gate passed (`17/17` in Run `48624932344`).
 
 ---
 

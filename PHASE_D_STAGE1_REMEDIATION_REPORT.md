@@ -1,16 +1,15 @@
 # FleetOS — Phase D Stage 1 Remediation Report (`ST1-01` – `ST1-06`)
 
-**Report Date:** 2026-12-09  
-**Base Commit:** `36a21ba7aeb8088c2586805d4bc00c5df70ee018` (`main`, uncommitted Stage 1 remediation working tree; no push/deploy executed)  
+**Report Date:** 2026-12-11  
+**Remediation Code Commit:** `af2710a57bbb391ee042dfdf5fc5d3f6f87d9a2c` (CI Run `48356403898`, `completed / success`)  
+**Live CI Verification Commit:** `789f8770c9462ff99cb33f156b8b84a56877c79e` (CI Run `48624932344`, `completed / success` — Step `14` annotation `total=17 passed=17 failed=0 skipped=0 todo=0`)  
 **Authorization Scope:** Strict Phase D Stage 1 remediation ONLY (**`D-04` Samsara, `D-05` Geotab, `D-06` Teltonika remain PAUSED / NOT STARTED**).
 
 ---
 
 ## Executive Summary
 
-All six Stage 1 findings identified in [PHASE_D_STAGE1_FINAL_AUDIT.md](./PHASE_D_STAGE1_FINAL_AUDIT.md) (`ST1-01`–`ST1-06`) have been remediated in application source code, accompanied by expanded unit, security, concurrency, shutdown, fallback, and live PostgreSQL+Redis end-to-end integration tests.
-
-Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `prisma validate`, `npm.cmd run typecheck` (all 5 workspaces), `npm.cmd run lint`, `npm.cmd run build`, and `91` local unit/security tests pass with `0` failures. However, Docker, PostgreSQL/PostGIS, and Redis are unavailable on the local Windows host, leaving `17` database- and Redis-gated integration tests (`4` integration suites, including newly added [telemetry-pipeline-e2e.integration.spec.ts](./apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts)) **SKIPPED / NOT VERIFIED AT LIVE RUNTIME LOCALLY**. Per the Final Acceptance Gate, issues that explicitly require live PostgreSQL/Redis runtime execution (`ST1-01`, `ST1-03`, `ST1-05`, `ST1-06`) remain **`PARTIALLY FIXED`** pending execution against real PostgreSQL/PostGIS and Redis (for example via CI after authorized push).
+All six Stage 1 findings identified in [PHASE_D_STAGE1_FINAL_AUDIT.md](./PHASE_D_STAGE1_FINAL_AUDIT.md) (`ST1-01`–`ST1-06`) have been implemented in production code, verified locally via static/unit/WebGL checks (`prisma validate`, `typecheck` 5/5, `lint` `0` errors, `build` 22/22 routes, `smoke:maplibre` `64/64` PNG tiles, `91 passed | 17 skipped` unit tests), **and verified end-to-end against live PostgreSQL 16 + PostGIS 3.4 + Redis 7 in GitHub Actions CI (`48356403898` and `48624932344`) with all `17/17` integration specs passing (`0` failed, `0` skipped, `0` pending).**
 
 ---
 
@@ -27,9 +26,9 @@ Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `pris
 - **Technical Solution:** Evaluated `createMany({ skipDuplicates: true })` vs `SAVEPOINT` and replaced `try { tx.telemetryEvent.create(...) } catch (P2002)` with `tx.telemetryEvent.createMany({ data: [...], skipDuplicates: true })`, which compiles to PostgreSQL `INSERT ... ON CONFLICT DO NOTHING`. When `inserted.count === 0`, `duplicates++` is recorded without emitting `23505` or aborting the surrounding tenant transaction, while non-unique constraint/type/FK errors still throw normally. Preserved existing `findUnique` fast-path skip, batch order, monotonic `VehicleLocation` / `GpsDevice` updates, and post-commit effects.
 - **Tests Performed & Results:**
   - Unit suite (`telemetry-processor-and-security.spec.ts`, `5/5` passed): verified `skipDuplicates: true` payload persistence (`fuelLevelPct`, `sensorsJson`, `ingestProtocol`), `{ count: 0 }` collision handling, and subsequent batch reading persistence in the same transaction without errors.
-  - Real PostgreSQL concurrency test added in `telemetry-pipeline-e2e.integration.spec.ts` (`ST1-01`): skipped locally (`0` executed / `4` skipped in file) due to absent local PostgreSQL.
-- **Remaining Risks:** Live PostgreSQL `ON CONFLICT DO NOTHING` execution under parallel workers awaits live PostgreSQL/PostGIS runtime verification.
-- **Final Status:** **`PARTIALLY FIXED`** (Code & unit-verified; live PostgreSQL verification pending).
+  - Live PostgreSQL concurrency test (`telemetry-pipeline-e2e.integration.spec.ts` `ST1-01`): skipped locally (`0` executed / `4` skipped due to absent local PostgreSQL); **executed & passed in CI Runs `48356403898` and `48624932344` (`telemetry-pipeline-e2e.integration.spec.ts: 4 passed, 0 non-passed`)**.
+- **Remaining Risks:** Concurrent non-duplicate updates on the very first `VehicleLocation` row for a vehicle continue to rely on Prisma PostgreSQL `upsert`; high-throughput GPS ingestion benchmarks remain scheduled for Phase L (`L-02`). Local Windows developer workstation lacks Docker/PostgreSQL (`ACCEPTED_RISK` `B-12`).
+- **Final Status:** **`FIXED`** (Code, unit checks, and live CI PostgreSQL verification completed).
 
 ---
 
@@ -46,9 +45,9 @@ Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `pris
 - **Technical Solution:** Passed verified `@CurrentAuth() auth: AuthContext` from `GpsController.getQueueStatus(auth)` through `GpsService` and `TelemetryQueueService`. Added `computeTenantDeadLetterSummary(prisma, organizationId)` running strictly inside `runInTenantTransaction(organizationId, ...)`. Ordinary tenant callers with `INTEGRATIONS_READ` receive `scope: 'tenant'`, `organizationId`, driver/Redis health booleans, and `tenantDeadLetters: { pending, requeued, discarded }`, with global Redis queue counts completely omitted. Global `ingestCounts`, `dlqCounts`, and `sweeperCounts` are returned only when `auth.isPlatformSuperAdmin === true` (`scope: 'platform'`). Preserved `PermissionsGuard` rejection for all non-privileged roles.
 - **Tests Performed & Results:**
   - Unit & RBAC role-matrix suite (`queues-and-sweepers.spec.ts` `ST1-02`, passed): verified all `10` roles (`OPERATIONS_MANAGER`, `DISPATCHER`, `MAINTENANCE_MANAGER`, `DRIVER`, `ACCOUNTANT`, `VIEWER` throw `ForbiddenException`; `FLEET_MANAGER`, `ORG_ADMIN`, `ORG_OWNER` receive `scope: 'tenant'` with undefined global counts; `PLATFORM_SUPER_ADMIN` receives `scope: 'platform'` with global counts).
-  - Live Redis/PostgreSQL checks in `queue-redis.integration.spec.ts` & `telemetry-pipeline-e2e.integration.spec.ts`: skipped locally due to absent Redis/PostgreSQL.
-- **Remaining Risks:** Live Redis `getJobCounts()` integration check under active BullMQ awaits CI/Redis execution, though authorization & payload scoping boundaries are completely enforced and tested.
-- **Final Status:** **`FIXED`** (Authorization boundary and tenant/platform payload scoping verified across all 10 roles; live Redis+PG E2E assertion queued for CI).
+  - Live Redis/PostgreSQL checks (`queue-redis.integration.spec.ts: 2 passed, 0 non-passed`, `telemetry-pipeline-e2e.integration.spec.ts: 4 passed, 0 non-passed` in CI Run `48624932344`).
+- **Remaining Risks:** Platform-wide global BullMQ metrics (`ingestCounts`, `dlqCounts`, `sweeperCounts`) continue to be intentionally shared across Platform Super Admins; tenant operators see tenant-scoped dead letters only.
+- **Final Status:** **`FIXED`** (Authorization boundary, tenant/platform payload scoping, and live Redis+PG E2E verification completed).
 
 ---
 
@@ -64,9 +63,9 @@ Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `pris
 - **Technical Solution:** Added `new ParseEnumPipe(DeadLetterStatus, { optional: true })` to `GpsController.listDeadLetters()` plus defense-in-depth enum validation in `TelemetryQueueService.listDeadLetters()`. Refactored `GpsService.replayDeadLetter()` inside `runInTenantTransaction` to claim `PENDING -> REQUEUED` atomically first using `tx.telemetryDeadLetter.updateMany({ where: { id, organizationId, status: PENDING }, data: { status: REQUEUED, requeuedAt, resolvedById } })`. When `claim.count === 0`, distinguishes `NotFoundException` vs `BadRequestException("Already ...")`. Any subsequent payload error or `enqueueTelemetryBatch()` Redis failure rolls back the PostgreSQL transaction automatically so `status` stays `PENDING`. Added bounded `waitUntilReady()` readiness check in `enqueueTelemetryBatch()` so unreachable Redis fails fast inside TX instead of hanging DB locks.
 - **Tests Performed & Results:**
   - Unit tests (`queues-and-sweepers.spec.ts`, passed): validated `ParseEnumPipe` on `undefined`/`PENDING`/invalid/empty values, `TelemetryQueueService.listDeadLetters` invalid enum rejection, serialized lock-contention double-replay test (`1` fulfilled, `1` `BadRequestException`, `1` enqueue), and Redis outage rollback leaving status `PENDING`.
-  - Live PostgreSQL + Redis concurrent `Promise.allSettled` & dead-Redis rollback tests in `telemetry-pipeline-e2e.integration.spec.ts`: skipped locally (no PostgreSQL/Redis).
-- **Remaining Risks:** Live PostgreSQL row-lock contention under concurrent requests requires real PostgreSQL + Redis execution to achieve full runtime confirmation.
-- **Final Status:** **`PARTIALLY FIXED`** (Code, `ParseEnumPipe`, atomic `updateMany`, and unit concurrency/rollback verified; live PG+Redis concurrency execution pending).
+  - Live PostgreSQL + Redis concurrent `Promise.allSettled` & dead-Redis rollback tests (`telemetry-pipeline-e2e.integration.spec.ts: 4 passed, 0 non-passed` in CI Runs `48356403898` and `48624932344`).
+- **Remaining Risks:** In the ultra-narrow edge case where `enqueueTelemetryBatch` commits to Redis and the PostgreSQL connection drops before `COMMIT`, `TelemetryProcessorService` `ST1-01` `skipDuplicates` ensures re-execution remains idempotent, though the dead-letter row would stay `PENDING` until replayed/reconciled.
+- **Final Status:** **`FIXED`** (Code, `ParseEnumPipe`, atomic `updateMany`, unit tests, and live CI PostgreSQL+Redis concurrency/outage verification completed).
 
 ---
 
@@ -90,9 +89,9 @@ Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `pris
   4. Rebuilt `RedisIoAdapter` with bounded startup retries (`maxAttempts`, `retryDelayMs`, `connectTimeoutMs`), reliable `'memory-fallback'` status reporting (`getStatus()`), clean client/timer cancellation on `close()`, optional `.unref()` background recovery timer, and live `server.adapter()` + room migration (`addAll`) upon recovery.
 - **Tests Performed & Results:**
   - Unit tests (`queues-and-sweepers.spec.ts` `ST1-04`, passed): verified secret scrubbing (`redis://`, `AUTH`, `password=`), deferred DLQ write blocking `onModuleDestroy()` until completion, rejected DLQ promise safe settling on shutdown, `RedisIoAdapter` unreachable fallback (`memory-fallback` + sanitized `lastError`), and multi-attempt recovery upgrading tracked server room adapters.
-  - Live Redis `RedisIoAdapter` fallback/connect checks & live BullMQ worker shutdown drain in integration suites: skipped locally (no Redis/PostgreSQL).
-- **Remaining Risks:** Live Redis pub/sub reconnect under real container restart awaits live Redis execution.
-- **Final Status:** **`FIXED`** (All code & unit shutdown/sanitization/fallback/recovery behaviors executed and passed; live Redis E2E test queued for CI).
+  - Live Redis `RedisIoAdapter` fallback/connect checks (`queue-redis.integration.spec.ts: 2 passed`) and live BullMQ retry-exhaustion shutdown drain (`telemetry-pipeline-e2e.integration.spec.ts: 4 passed`) passed in CI Run `48624932344`.
+- **Remaining Risks:** Multi-node horizontal API fanout while running in single-node `'memory-fallback'` during an active Redis outage cannot relay WebSocket events across instances until background Redis recovery connects; distributed `@nestjs/throttler` storage remains Phase M (`M-04`).
+- **Final Status:** **`FIXED`** (Unit shutdown/sanitization/fallback/recovery tests and live CI Redis/BullMQ verification completed).
 
 ---
 
@@ -107,9 +106,9 @@ Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `pris
 - **Technical Solution:** Extended `AlertsService.createOrDeduplicate(input, tx?)` to accept an optional `Prisma.TransactionClient` while retaining backward-compatible standalone `runInTenantTransaction` execution when `tx` is omitted. Moved `createOrDeduplicate(..., tx)` inside `MaintenanceSweeperWorker`'s tenant transaction alongside `gpsDevice.update` and `vehicleLocation.updateMany`, and accumulated return counters strictly post-commit. Consequently, any transient alert error rolls back `gpsDevice.connectionStatus` to `ONLINE`/`STALE`, ensuring automatic retry on BullMQ retry / next sweeper tick without breaking alert resolution deduplication semantics.
 - **Tests Performed & Results:**
   - Unit tests (`queues-and-sweepers.spec.ts` `ST1-05` & sweeper suite, passed): verified `tx` propagation into `createOrDeduplicate(..., tx)`, rollback keeping `connectionStatus === STALE` when `createOrDeduplicate` throws, and atomic `OFFLINE` + alert creation on subsequent sweep.
-  - Real PostgreSQL rollback & recovery check added in `telemetry-pipeline-e2e.integration.spec.ts` (`ST1-05`): skipped locally (no PostgreSQL).
-- **Remaining Risks:** Real PostgreSQL transaction rollback verification pending PostgreSQL runtime execution.
-- **Final Status:** **`PARTIALLY FIXED`** (Atomic `tx` wiring and unit failure-recovery verified; live PostgreSQL rollback test pending execution).
+  - Real PostgreSQL rollback & recovery check (`telemetry-pipeline-e2e.integration.spec.ts: 4 passed` in CI Run `48624932344`).
+- **Remaining Risks:** Historical `gps_devices` rows that had transitioned to `OFFLINE` prior to this fix would only re-trigger if a packet is received or operator resolves manually; new transitions remain strictly atomic.
+- **Final Status:** **`FIXED`** (Atomic caller `tx` wiring, unit tests, and live CI PostgreSQL rollback/recovery verification completed).
 
 ---
 
@@ -125,6 +124,8 @@ Across the local workspace (`HEAD = 36a21ba` + Stage 1 remediation edits), `pris
   - [apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts](./apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts) (Created)
   - [.github/workflows/ci.yml](./.github/workflows/ci.yml) (Updated CI Step 14 with Vitest JSON zero-skip gate requiring `passed >= 17` & `skipped === 0`)
 - **Technical Solution:** Authored genuine end-to-end suite [telemetry-pipeline-e2e.integration.spec.ts](./apps/api/test/integration/telemetry-pipeline-e2e.integration.spec.ts) using real `PrismaService` (`fleetos_app` + `fleetos_auth`), real PostgreSQL 16 + PostGIS triggers, real `RedisService`, real `TelemetryQueueService`, real `TelemetryIngestWorker`, real `MaintenanceSweeperWorker`, real `AlertsService`, real `AuditService`, real `GeofencesService`, and real `GpsService` with zero Prisma or Redis mocks. Updated `queue-redis.integration.spec.ts` to test `getQueueStatus` tenant vs super-admin scoping, `createMany skipDuplicates`, and `RedisIoAdapter` unreachable fallback with isolated `queuePrefix`. Enforced zero-skip CI integration verification inside `.github/workflows/ci.yml`.
-- **Tests Performed & Results:** TypeScript compilation (`tsc`) and syntax/test discovery succeeded cleanly in `npm.cmd test`, with all 4 E2E tests in `telemetry-pipeline-e2e.integration.spec.ts` and 2 tests in `queue-redis.integration.spec.ts` **SKIPPED locally** (`Docker`, `PostgreSQL`, and `Redis` unavailable on this machine; awaiting GitHub Actions CI execution right after push).
-- **Remaining Risks:** All 4 newly authored E2E integration tests have not yet executed against live PostgreSQL + Redis containers.
-- **Final Status:** **`PARTIALLY FIXED`** (Genuine zero-mock PG+Redis E2E suite implemented and typechecked; execution pending PostgreSQL + Redis runtime).
+- **Tests Performed & Results:**
+  - Locally on Windows host (without Docker/PostgreSQL/Redis): TypeScript/discovery pass; `17` live integration specs skipped locally (`4` files).
+  - **Live CI Execution (`48624932344` on `789f877`, `postgis/postgis:16-3.4` + `redis:7-alpine`, `RUN_DB_INTEGRATION_TESTS=true`, `RUN_REDIS_INTEGRATION_TESTS=true`):** Directly verified via `/check-runs/149432952818/annotations`: `total=17 passed=17 failed=0 skipped=0 todo=0` (`postgis-spatial.integration.spec.ts: 3 passed, 0 non-passed`, `queue-redis.integration.spec.ts: 2 passed, 0 non-passed`, `telemetry-pipeline-e2e.integration.spec.ts: 4 passed, 0 non-passed`, `tenant-rls.integration.spec.ts: 8 passed, 0 non-passed`).
+- **Remaining Risks:** Live integration execution depends on CI containers (`postgis/postgis:16-3.4` + `redis:7-alpine`) until local Docker Desktop / PostgreSQL+PostGIS + Redis is installed on developer Windows host (`B-12`).
+- **Final Status:** **`FIXED`** (Genuine zero-mock PG+PostGIS+Redis integration suite implemented, zero-skip gate enforced, and `17/17` live CI tests verified).

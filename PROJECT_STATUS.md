@@ -1,7 +1,7 @@
 # FleetOS — Project Status Tracker
 
-**Last Updated:** 2026-12-09  
-**Current Phase:** Phase C (`C-01`–`C-21`, Accepted Baseline) Complete · **Phase D – Stage 1 (`D-01`, `D-02`, `D-03`, `D-07`) Implemented & CI-Verified** (Code Commit `544c264` / CI Run `48241060281`) — **Stage 2+ Awaiting Explicit Owner Approval & Hardware Protocol Specs**
+**Last Updated:** 2026-12-11  
+**Current Phase:** Phase C (`C-01`–`C-21`, Verification Complete — Explicit Owner Acceptance Not Recorded; Phase D Stage 1 Separately Authorized) · **Phase D – Stage 1 (`D-01`, `D-02`, `D-03`, `D-07`, `ST1-01`–`ST1-06`) Verified Complete & Accepted** (Code `af2710a` / Run `48356403898`; Live 17-Spec CI Gate `789f877` / Run `48624932344`) — **Stage 2+ PAUSED (`D-04`, `D-05`, `D-06` NOT STARTED)**
 
 ---
 
@@ -35,21 +35,23 @@
   - **Deterministic Local Fixture Mode (`tileMode: "fixture-local-png"`):** **PASS** (`67/67` PNG tiles HTTP `200`, `tileFailedCount: 0`, zoom `13.61 -> 15.61`, pan `centerMovedDelta: 0.00193`, resize `630 -> 755`, `/alerts` unmount cleanup, `0` uncaught/non-tile errors, `filteredSocketErrors: 4`).
 - **CI-Verified (`48230297702` on `69bc647` & `48231635852` on `75ba447`):**
   - GitHub Actions `FleetOS CI` Run `#18` (`48230297702`, Job `148052152986`, `2026-12-09T04:40:54Z`–`04:43:31Z`, **`completed / success`**) and Run `#19` (`48231635852`, Job `148056654965`, `2026-12-09T04:51:41Z`–`04:54:16Z`, **`completed / success`**) both passed all 18 Steps (`1`–`14` & `26`–`29`), including Step `8` migrations/seed, Step `12` unit suite, Step `13` (`FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre` on Ubuntu Chrome WebGL), and Step `14` (`test:rls` on `postgis/postgis:16-3.4`). Prior Phase C runs `47760108660`–`48122182743` all concluded `success`. See [PHASE_C_FINAL_AUDIT.md](./PHASE_C_FINAL_AUDIT.md), [PHASE_C_FINAL_ISSUE_REGISTER.md](./PHASE_C_FINAL_ISSUE_REGISTER.md), and [PHASE_C_OWNER_ACCEPTANCE_REPORT.md](./PHASE_C_OWNER_ACCEPTANCE_REPORT.md).
+- **Phase D Non-Regression & Owner-Acceptance Note:** Phase D Stage 1 was separately authorized on top of the verified Phase C codebase without an explicit Project Owner acceptance signature on Phase C acceptance docs; accordingly, Phase C retains its awaiting-approval status record rather than inventing prior approval. Re-running `FLEETOS_SMOKE_LOCAL_TILES=true npm.cmd run smoke:maplibre` (`64/64` PNG tiles `200`, `centerMovedDelta: 0.001952`, `0` errors) and CI Run `48624932344` Step `13` (`success`) confirmed zero Phase C regressions.
 - **Not Verified / Pending:**
-  - Local PostgreSQL/PostGIS/RLS execution (`10` skipped specs locally).
-  - Unauthenticated GitHub `/actions/runs/{id}/logs` REST endpoint (`HTTP 403`; job step status verified via `/jobs`).
-  - Independent Project Owner review & explicit acceptance before Phase D (`Phases D–M` unstarted).
+  - Local PostgreSQL/PostGIS/RLS execution (`10` skipped DB specs locally).
+  - Unauthenticated GitHub `/actions/runs/{id}/logs` REST endpoint (`HTTP 403`; live integration test counts resolved via Step 14 `::notice::` workflow annotations on `/check-runs/{id}/annotations`).
+  - Explicit Project Owner signature closing the Phase C acceptance checklist (`Phases D Stage 2+` and `E–M` unstarted).
 
 ---
 
-## 3. Phase D — Stage 1 Infrastructure Foundation (`D-01`, `D-02`, `D-03`, `D-07`)
+## 3. Phase D — Stage 1 Infrastructure Foundation & Remediation (`D-01`, `D-02`, `D-03`, `D-07`, `ST1-01`–`ST1-06`)
 
-- **Implemented & Unit/CI-Verified (`544c264`, CI Run `48241060281`, `completed / success`):**
-  - `ioredis@^5.11.1`, `bullmq@^5.81.6`, `@socket.io/redis-adapter@^8.3.0`, queue config/URI redaction, and `HealthService.getReadiness()` Redis reporting (`D-01`).
+- **Implemented & Verified (`544c264` Run `48241060281`, `af2710a` Run `48356403898`, `789f877` Run `48624932344`, `completed / success`):**
+  - `ioredis@^5.11.1`, `bullmq@^5.81.6`, `@socket.io/redis-adapter@^8.3.0`, queue config/URI redaction, `sanitizeConnectionErrorMessage()`, and `HealthService.getReadiness()` bounded Redis probing (`D-01`, `ST1-04`).
   - Migration `20261209000001_phase_d_stage1_telemetry_infra` adding canonical `fuel_level_pct` / `sensors_json` / `ingest_protocol` fields, tenant-scoped `telemetry_dead_letters` (`FORCE RLS` expanding RLS coverage to `26` tables), and `fn_gps_list_active_organization_ids` (`fleetos_auth_definer` / `fleetos_auth` only).
-  - Modular `GpsProviderAdapter` capabilities, `TelemetryQueueService`, `TelemetryIngestWorker` (UUID bounds, concurrent `P2002` idempotency, pre-commit `webhook_receipts` rollback safety, DLQ + tenant replay endpoints `D-02`), `MaintenanceSweeperWorker` (`D-03` offline device alerts, `D-07` expired receipt purge), and `RedisIoAdapter` WS scaling.
-  - Local checks (`87 passed | 13 skipped` Vitest across `28` files; `13` DB/Redis integration tests skipped locally without Docker/Postgres/Redis; Edge `smoke:maplibre` `72/72` PNG tiles `PASS`) + live CI Run `48241060281` against `postgis/postgis:16-3.4` + `redis:7-alpine` (`RUN_DB_INTEGRATION_TESTS=true` & `RUN_REDIS_INTEGRATION_TESTS=true`).
-- **Blocked / Deferred to Stage 2+ (`D-04`, `D-05`, `D-06`):** Physical GPS hardware protocol docs and commercial OEM sandbox credentials are absent; zero mock OEM parsers added, and Stage 2+ awaits explicit Project Owner authorization. See [PHASE_D_STAGE1_REPORT.md](./PHASE_D_STAGE1_REPORT.md).
+  - Stage 1 Remediation Closure (`af2710a`, `ST1-01`–`ST1-06`): `createMany({ skipDuplicates: true })` (`ON CONFLICT DO NOTHING` preventing `SQLSTATE 25P02` aborts), tenant-vs-super-admin `GET /api/v1/gps/queues/status` isolation across all roles (`ST1-02`), `ParseEnumPipe` + atomic `PENDING -> REQUEUED` row-lock claim & outage rollback in `replayDeadLetter()` (`ST1-03`), graceful async DLQ drain in `TelemetryIngestWorker.onModuleDestroy()` + `RedisIoAdapter` bounded retry/fallback/recovery (`ST1-04`), caller-transaction `AlertsService.createOrDeduplicate(..., tx)` preventing stranded offline devices (`ST1-05`), and zero-mock PG+PostGIS+Redis E2E suite `telemetry-pipeline-e2e.integration.spec.ts` (`ST1-06`).
+  - **Local Windows Execution (`npm.cmd test`, `0` failed):** `25 passed | 4 skipped (29)` files — **`91 passed | 17 skipped (108)` tests** (`17` DB/Redis specs skipped locally without Docker/Postgres/Redis); `typecheck` (`5/5`), `lint` (`0` errors), `build` (`22/22` Next routes), and Edge `smoke:maplibre` (`64/64` PNG tiles `PASS`).
+  - **Live CI Execution (`48624932344` on `789f877`, `postgis/postgis:16-3.4` + `redis:7-alpine`, Step `14` `success`):** Public `/check-runs/149432952818/annotations` verified **`total=17 passed=17 failed=0 skipped=0 todo=0`** across `postgis-spatial.integration.spec.ts` (`3/3`), `queue-redis.integration.spec.ts` (`2/2`), `telemetry-pipeline-e2e.integration.spec.ts` (`4/4`), and `tenant-rls.integration.spec.ts` (`8/8`).
+- **Blocked / Deferred to Stage 2+ (`D-04`, `D-05`, `D-06`):** Physical GPS hardware protocol docs and commercial OEM sandbox credentials are absent; zero mock OEM parsers or TCP/UDP/MQTT listeners added. Stage 2+ and Phase E remain **NOT STARTED** and await explicit Project Owner authorization. See [PHASE_D_STAGE1_FINAL_ACCEPTANCE_REPORT.md](./PHASE_D_STAGE1_FINAL_ACCEPTANCE_REPORT.md) and [PHASE_D_STAGE1_FINAL_ISSUE_REGISTER.md](./PHASE_D_STAGE1_FINAL_ISSUE_REGISTER.md).
 
 ---
 
