@@ -121,6 +121,13 @@ jobs:
             const pending = report.numPendingTests ?? 0;
             const todo = report.numTodoTests ?? 0;
             console.log(`Live integration summary: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
+            const suiteSummary = (report.testResults || []).map((suite) => {
+              const rel = (suite.name || "").split("/apps/api/")[1] || suite.name;
+              const passCount = (suite.assertionResults || []).filter((a) => a.status === "passed").length;
+              const nonPassCount = (suite.assertionResults || []).filter((a) => a.status !== "passed").length;
+              return `${rel}: ${passCount} passed, ${nonPassCount} non-passed`;
+            });
+            console.log(`::notice title=Live Integration Suite::total=${total} passed=${passed} failed=${failed} skipped=${pending} todo=${todo} | ${suiteSummary.join(" | ")}`);
             if (process.env.GITHUB_STEP_SUMMARY) {
               const rows = (report.testResults || []).map((suite) => {
                 const rel = (suite.name || "").split("/apps/api/")[1] || suite.name;
