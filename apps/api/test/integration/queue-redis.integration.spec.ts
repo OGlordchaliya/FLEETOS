@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { VehicleStatus } from '@prisma/client';
 import {
   type AuthContext,
@@ -12,7 +13,10 @@ import type { AuditService } from '../../src/audit/audit.service';
 import type { GeofencesService } from '../../src/geofences/geofences.service';
 import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import type { TelemetryGateway } from '../../src/gps/telemetry.gateway';
+import { HealthController } from '../../src/health/health.controller';
+import { HealthService } from '../../src/health/health.service';
 import type { PrismaService } from '../../src/prisma/prisma.service';
+import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.worker';
 import {
   JOB_INGEST_BATCH,
   TELEMETRY_INGEST_QUEUE,
@@ -215,6 +219,66 @@ describeRedis('Redis & BullMQ Live Integration Suite', () => {
       expect(JOB_INGEST_BATCH).toBe('ingest-telemetry-batch');
     } finally {
       await worker.onModuleDestroy();
+    }
+  });
+
+  it('D1-AUDIT-01: tracks real BullMQ worker lifecycle transitions against live Redis in HealthService & HealthController', async () => {
+    const dbReadyPrisma = {
+      isDatabaseReady: vi.fn().mockResolvedValue(true),
+    } as unknown as PrismaService;
+    const processor = { processReadings: vi.fn() } as unknown as TelemetryProcessorService;
+
+    const ingestWorker = new TelemetryIngestWorker(redisService, processor, telemetryQueueService);
+    const sweeperWorker = new MaintenanceSweeperWorker(
+      redisService,
+      dbReadyPrisma,
+      {} as AlertsService,
+      {} as AuditService,
+    );
+    const healthService = new HealthService(dbReadyPrisma, redisService, ingestWorker, sweeperWorker);
+    const healthController = new HealthController(healthService);
+
+    // Before onModuleInit(), enabled workers MUST NOT report running/ready
+    const preInitStatus = await healthService.getReadiness();
+    expect(preInitStatus.status).toBe('degraded');
+    expect(preInitStatus.redis).toBe('connected');
+    expect(preInitStatus.workers.status).toBe('initializing');
+    await expect(healthController.getReadiness()).rejects.toThrow(ServiceUnavailableException);
+
+    ingestWorker.onModuleInit();
+    sweeperWorker.onModuleInit();
+
+    try {
+      const deadline = Date.now() + 10_000;
+      let latest = await healthService.getReadiness();
+      while (latest.workers.status !== 'running' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+        latest = await healthService.getReadiness();
+      }
+      expect(latest.status).toBe('ready');
+      expect(latest.workers.status).toBe('running');
+      expect(latest.workers.deploymentMode).toBe('combined');
+      expect(latest.workers.telemetryIngest).toEqual({
+        status: 'running',
+        initialized: true,
+        running: true,
+      });
+      expect(latest.workers.maintenanceSweeper).toEqual({
+        status: 'running',
+        initialized: true,
+        running: true,
+      });
+
+      // Closing one worker marks combined workers 'unavailable' and flips /health/ready to 503
+      await sweeperWorker.onModuleDestroy();
+      const postClose = await healthService.getReadiness();
+      expect(postClose.status).toBe('degraded');
+      expect(postClose.workers.status).toBe('unavailable');
+      expect(postClose.workers.maintenanceSweeper.status).toBe('unavailable');
+      await expect(healthController.getReadiness()).rejects.toThrow(ServiceUnavailableException);
+    } finally {
+      await sweeperWorker.onModuleDestroy();
+      await ingestWorker.onModuleDestroy();
     }
   });
 });

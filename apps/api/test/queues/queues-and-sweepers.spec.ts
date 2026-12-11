@@ -123,9 +123,11 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
     expect(inlineStatus.status).toBe('ready');
     expect(inlineStatus.queueDriver).toBe('inline');
     expect(inlineStatus.redis).toBe('not_configured');
+    expect(inlineStatus.workers.status).toBe('disabled');
+    expect(inlineStatus.workers.deploymentMode).toBe('inline');
 
     const degradedRedis = {
-      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq' }),
+      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq', workersEnabled: true }),
       ping: vi.fn().mockResolvedValue({
         configured: true,
         driver: 'bullmq',
@@ -137,9 +139,10 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
     const degradedStatus = await bullmqDegraded.getReadiness();
     expect(degradedStatus.status).toBe('degraded');
     expect(degradedStatus.redis).toBe('disconnected');
+    expect(degradedStatus.workers.status).toBe('unavailable');
 
-    const healthyRedis = {
-      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq' }),
+    const healthyRedisWithDisabledWorkers = {
+      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq', workersEnabled: false }),
       ping: vi.fn().mockResolvedValue({
         configured: true,
         driver: 'bullmq',
@@ -147,10 +150,44 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
         latencyMs: 2,
       }),
     } as unknown as RedisService;
-    const bullmqReady = new HealthService(dbReadyPrisma, healthyRedis);
-    const readyStatus = await bullmqReady.getReadiness();
-    expect(readyStatus.status).toBe('ready');
-    expect(readyStatus.redis).toBe('connected');
+    const apiOnlyReady = new HealthService(dbReadyPrisma, healthyRedisWithDisabledWorkers);
+    const apiOnlyStatus = await apiOnlyReady.getReadiness();
+    expect(apiOnlyStatus.status).toBe('ready');
+    expect(apiOnlyStatus.redis).toBe('connected');
+    expect(apiOnlyStatus.workers.status).toBe('disabled');
+    expect(apiOnlyStatus.workers.deploymentMode).toBe('api_only');
+
+    // Enabling workers in config without healthy running worker instances MUST stay degraded!
+    const healthyRedisWithEnabledWorkers = {
+      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq', workersEnabled: true }),
+      ping: vi.fn().mockResolvedValue({
+        configured: true,
+        driver: 'bullmq',
+        healthy: true,
+        latencyMs: 2,
+      }),
+    } as unknown as RedisService;
+    const missingWorkersStatus = await new HealthService(
+      dbReadyPrisma,
+      healthyRedisWithEnabledWorkers,
+    ).getReadiness();
+    expect(missingWorkersStatus.status).toBe('degraded');
+    expect(missingWorkersStatus.workers.status).toBe('unavailable');
+
+    // When both workers track live initialization failure via WorkerHealthTracker, status stays unavailable + sanitized
+    const failedIngestWorker = new TelemetryIngestWorker(
+      healthyRedisWithEnabledWorkers,
+      {} as TelemetryProcessorService,
+      {} as TelemetryQueueService,
+    );
+    (healthyRedisWithEnabledWorkers as unknown as { buildRedisOptions?: unknown }).buildRedisOptions =
+      vi.fn().mockReturnValue(null);
+    failedIngestWorker.onModuleInit();
+    expect(failedIngestWorker.getHealthStatus(true)).toMatchObject({
+      status: 'unavailable',
+      initialized: false,
+      running: false,
+    });
   });
 
   it('exposes modular adapter capabilities while rejecting unverified hardware providers', () => {

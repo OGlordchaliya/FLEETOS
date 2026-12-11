@@ -1,7 +1,11 @@
 # FleetOS — Project Status Tracker
 
 **Last Updated:** 2026-12-11  
-**Current Phase:** Phase C (`C-01`–`C-21`, Verification Complete — Explicit Owner Acceptance Not Recorded; Phase D Stage 1 Separately Authorized) · **Phase D – Stage 1 (`D-01`, `D-02`, `D-03`, `D-07`, `ST1-01`–`ST1-06`) Verified Complete & Accepted** (Code `af2710a` / Run `48356403898`; Live 17-Spec CI Gate `789f877` / Run `48624932344`) — **Stage 2+ PAUSED (`D-04`, `D-05`, `D-06` NOT STARTED)**
+**Current Phase Status:**
+- **Phase C:** Implementation/verification complete; explicit owner acceptance remains separately recorded as pending.
+- **Phase D Stage 1:** Accepted according to its recorded acceptance evidence (`af2710a` / Run `48356403898`, `789f877` / Run `48624932344`, `8e88d4b` / Run `48626124414`); post-acceptance audit corrections (`D1-AUDIT-01` & `D1-AUDIT-02`) are locally verified and queued for live CI execution upon push.
+- **Phase D Stage 2:** Planning only; not authorized for implementation (`D-04`, `D-05`, `D-06` **NOT STARTED**).
+- **Phase E–M:** **NOT STARTED**.
 
 ---
 
@@ -43,14 +47,17 @@
 
 ---
 
-## 3. Phase D — Stage 1 Infrastructure Foundation & Remediation (`D-01`, `D-02`, `D-03`, `D-07`, `ST1-01`–`ST1-06`)
+## 3. Phase D — Stage 1 Infrastructure Foundation, Remediation & Audit Corrections (`D-01`, `D-02`, `D-03`, `D-07`, `ST1-01`–`ST1-06`, `D1-AUDIT-01`–`D1-AUDIT-02`)
 
-- **Implemented & Verified (`544c264` Run `48241060281`, `af2710a` Run `48356403898`, `789f877` Run `48624932344`, `completed / success`):**
+- **Baseline Stage 1 Accepted Evidence (`544c264` Run `48241060281`, `af2710a` Run `48356403898`, `789f877` Run `48624932344`, `8e88d4b` Run `48626124414`, `completed / success`):**
   - `ioredis@^5.11.1`, `bullmq@^5.81.6`, `@socket.io/redis-adapter@^8.3.0`, queue config/URI redaction, `sanitizeConnectionErrorMessage()`, and `HealthService.getReadiness()` bounded Redis probing (`D-01`, `ST1-04`).
   - Migration `20261209000001_phase_d_stage1_telemetry_infra` adding canonical `fuel_level_pct` / `sensors_json` / `ingest_protocol` fields, tenant-scoped `telemetry_dead_letters` (`FORCE RLS` expanding RLS coverage to `26` tables), and `fn_gps_list_active_organization_ids` (`fleetos_auth_definer` / `fleetos_auth` only).
   - Stage 1 Remediation Closure (`af2710a`, `ST1-01`–`ST1-06`): `createMany({ skipDuplicates: true })` (`ON CONFLICT DO NOTHING` preventing `SQLSTATE 25P02` aborts), tenant-vs-super-admin `GET /api/v1/gps/queues/status` isolation across all roles (`ST1-02`), `ParseEnumPipe` + atomic `PENDING -> REQUEUED` row-lock claim & outage rollback in `replayDeadLetter()` (`ST1-03`), graceful async DLQ drain in `TelemetryIngestWorker.onModuleDestroy()` + `RedisIoAdapter` bounded retry/fallback/recovery (`ST1-04`), caller-transaction `AlertsService.createOrDeduplicate(..., tx)` preventing stranded offline devices (`ST1-05`), and zero-mock PG+PostGIS+Redis E2E suite `telemetry-pipeline-e2e.integration.spec.ts` (`ST1-06`).
-  - **Local Windows Execution (`npm.cmd test`, `0` failed):** `25 passed | 4 skipped (29)` files — **`91 passed | 17 skipped (108)` tests** (`17` DB/Redis specs skipped locally without Docker/Postgres/Redis); `typecheck` (`5/5`), `lint` (`0` errors), `build` (`22/22` Next routes), and Edge `smoke:maplibre` (`64/64` PNG tiles `PASS`).
-  - **Live CI Execution (`48624932344` on `789f877`, `postgis/postgis:16-3.4` + `redis:7-alpine`, Step `14` `success`):** Public `/check-runs/149432952818/annotations` verified **`total=17 passed=17 failed=0 skipped=0 todo=0`** across `postgis-spatial.integration.spec.ts` (`3/3`), `queue-redis.integration.spec.ts` (`2/2`), `telemetry-pipeline-e2e.integration.spec.ts` (`4/4`), and `tenant-rls.integration.spec.ts` (`8/8`).
+  - Baseline Live CI Execution (`48624932344` on `789f877` & `48626124414` on `8e88d4b`, `postgis/postgis:16-3.4` + `redis:7-alpine`, Step `14` `success`): Public `/check-runs/{id}/annotations` verified **`total=17 passed=17 failed=0 skipped=0 todo=0`** across `postgis-spatial.integration.spec.ts` (`3/3`), `queue-redis.integration.spec.ts` (`2/2`), `telemetry-pipeline-e2e.integration.spec.ts` (`4/4`), and `tenant-rls.integration.spec.ts` (`8/8`).
+- **Post-Acceptance Audit Corrections (`D1-AUDIT-01` & `D1-AUDIT-02`, Pending Fresh CI Verification):**
+  - `D1-AUDIT-01` Worker Readiness Monitoring: Imported `QueuesModule` into `HealthModule`, added `WorkerHealthTracker` (`apps/api/src/queues/worker-health.ts`) wired into `TelemetryIngestWorker` and `MaintenanceSweeperWorker`, and exposed `workers` (`status`, `enabled`, `deploymentMode: 'inline' | 'combined' | 'api_only'`, `telemetryIngest`, `maintenanceSweeper`) cleanly inside `HealthService.getReadiness()` so `/health/ready` returns `HTTP 503` if enabled workers are missing, still initializing, or unavailable (`apps/api/test/health.service.spec.ts` `6/6`, `queues-and-sweepers.spec.ts` `10/10`, plus live Redis lifecycle test #3 added to `queue-redis.integration.spec.ts`, bringing live CI integration specs to `18`).
+  - `D1-AUDIT-02` Project Status Reconciliation: Reconciled current-phase labels across `PROJECT_STATUS.md`, `MASTER_ISSUE_REGISTER.md`, and `DEVELOPMENT_ROADMAP.md`, and published [PHASE_D_STAGE1_AUDIT_CORRECTIONS.md](./PHASE_D_STAGE1_AUDIT_CORRECTIONS.md) and [PHASE_D_STAGE1_FINAL_STATUS.md](./PHASE_D_STAGE1_FINAL_STATUS.md).
+  - **Latest Local Windows Execution (`npm.cmd test`, `0` failed):** `25 passed | 4 skipped (29)` files — **`96 passed | 18 skipped (114)` tests** (`18` DB/Redis specs skipped locally without Docker/Postgres/Redis — NEVER reported as passed); `prisma validate`, `typecheck` (`5/5`), `lint` (`0` errors/warnings), and `build` (`22/22` Next routes) all passed. Live execution of the `18` integration specs (including the new Redis worker lifecycle test) awaits the upcoming CI push.
 - **Blocked / Deferred to Stage 2+ (`D-04`, `D-05`, `D-06`):** Physical GPS hardware protocol docs and commercial OEM sandbox credentials are absent; zero mock OEM parsers or TCP/UDP/MQTT listeners added. Stage 2+ and Phase E remain **NOT STARTED** and await explicit Project Owner authorization. See [PHASE_D_STAGE1_FINAL_ACCEPTANCE_REPORT.md](./PHASE_D_STAGE1_FINAL_ACCEPTANCE_REPORT.md) and [PHASE_D_STAGE1_FINAL_ISSUE_REGISTER.md](./PHASE_D_STAGE1_FINAL_ISSUE_REGISTER.md).
 
 ---

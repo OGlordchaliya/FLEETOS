@@ -15,6 +15,7 @@ import {
 } from './queue.constants';
 import { RedisService } from './redis.service';
 import { TelemetryQueueService } from './telemetry-queue.service';
+import { WorkerHealthTracker, type WorkerComponentHealth } from './worker-health';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,6 +32,7 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelemetryIngestWorker.name);
   private worker: Worker<TelemetryIngestJobPayload, IngestOutcome> | null = null;
   private readonly pendingTerminalFailures = new Set<Promise<void>>();
+  private readonly healthTracker = new WorkerHealthTracker();
 
   constructor(
     private readonly redisService: RedisService,
@@ -44,26 +46,50 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    this.healthTracker.markInitializing();
     const base = this.redisService.buildRedisOptions('worker-ingest', false);
-    if (!base) return;
+    if (!base) {
+      this.healthTracker.markInitFailed(
+        new Error('Redis connection options missing for TelemetryIngestWorker'),
+      );
+      return;
+    }
 
-    this.worker = new Worker<TelemetryIngestJobPayload, IngestOutcome>(
-      TELEMETRY_INGEST_QUEUE,
-      (job) => this.handleJob(job),
-      {
-        connection: base as ConnectionOptions,
-        concurrency: config.concurrency,
-        ...(config.queuePrefix ? { prefix: config.queuePrefix } : {}),
-      },
+    try {
+      const worker = new Worker<TelemetryIngestJobPayload, IngestOutcome>(
+        TELEMETRY_INGEST_QUEUE,
+        (job) => this.handleJob(job),
+        {
+          connection: base as ConnectionOptions,
+          concurrency: config.concurrency,
+          ...(config.queuePrefix ? { prefix: config.queuePrefix } : {}),
+        },
+      );
+
+      this.healthTracker.attachWorkerEvents(worker, (sanitized) => {
+        this.logger.warn(`TelemetryIngestWorker Redis error: ${sanitized}`);
+      });
+
+      worker.on('failed', (job, error) => {
+        this.onWorkerFailed(job, error);
+      });
+
+      this.worker = worker;
+    } catch (error) {
+      this.worker = null;
+      this.healthTracker.markInitFailed(error);
+      this.logger.error(
+        `Failed to initialize TelemetryIngestWorker: ${sanitizeConnectionErrorMessage(error)}`,
+      );
+    }
+  }
+
+  getHealthStatus(redisHealthy: boolean): WorkerComponentHealth {
+    return this.healthTracker.getHealth(
+      this.redisService.getConfig().workersEnabled,
+      this.worker,
+      redisHealthy,
     );
-
-    this.worker.on('error', (error) => {
-      this.logger.warn(`TelemetryIngestWorker Redis error: ${sanitizeConnectionErrorMessage(error)}`);
-    });
-
-    this.worker.on('failed', (job, error) => {
-      this.onWorkerFailed(job, error);
-    });
   }
 
   /**
@@ -93,10 +119,12 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.healthTracker.markClosing();
     if (this.worker) {
       await this.worker.close();
       this.worker = null;
     }
+    this.healthTracker.markClosed();
     await this.drainPendingTerminalFailures();
   }
 

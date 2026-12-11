@@ -22,6 +22,7 @@ import {
   type SweepOfflineOutcome,
 } from './queue.constants';
 import { RedisService } from './redis.service';
+import { WorkerHealthTracker, type WorkerComponentHealth } from './worker-health';
 
 export interface MaintenanceSweeperJobLike {
   id?: string;
@@ -33,6 +34,7 @@ export interface MaintenanceSweeperJobLike {
 export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MaintenanceSweeperWorker.name);
   private worker: Worker<MaintenanceSweeperJobPayload> | null = null;
+  private readonly healthTracker = new WorkerHealthTracker();
 
   constructor(
     private readonly redisService: RedisService,
@@ -47,31 +49,55 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    this.healthTracker.markInitializing();
     const base = this.redisService.buildRedisOptions('worker-sweeper', false);
-    if (!base) return;
-
-    this.worker = new Worker<MaintenanceSweeperJobPayload>(
-      MAINTENANCE_SWEEPER_QUEUE,
-      (job) => this.handleJob(job),
-      {
-        connection: base as ConnectionOptions,
-        concurrency: 1,
-        ...(config.queuePrefix ? { prefix: config.queuePrefix } : {}),
-      },
-    );
-
-    this.worker.on('error', (error) => {
-      this.logger.warn(
-        `MaintenanceSweeperWorker Redis error: ${sanitizeConnectionErrorMessage(error)}`,
+    if (!base) {
+      this.healthTracker.markInitFailed(
+        new Error('Redis connection options missing for MaintenanceSweeperWorker'),
       );
-    });
+      return;
+    }
+
+    try {
+      const worker = new Worker<MaintenanceSweeperJobPayload>(
+        MAINTENANCE_SWEEPER_QUEUE,
+        (job) => this.handleJob(job),
+        {
+          connection: base as ConnectionOptions,
+          concurrency: 1,
+          ...(config.queuePrefix ? { prefix: config.queuePrefix } : {}),
+        },
+      );
+
+      this.healthTracker.attachWorkerEvents(worker, (sanitized) => {
+        this.logger.warn(`MaintenanceSweeperWorker Redis error: ${sanitized}`);
+      });
+
+      this.worker = worker;
+    } catch (error) {
+      this.worker = null;
+      this.healthTracker.markInitFailed(error);
+      this.logger.error(
+        `Failed to initialize MaintenanceSweeperWorker: ${sanitizeConnectionErrorMessage(error)}`,
+      );
+    }
+  }
+
+  getHealthStatus(redisHealthy: boolean): WorkerComponentHealth {
+    return this.healthTracker.getHealth(
+      this.redisService.getConfig().workersEnabled,
+      this.worker,
+      redisHealthy,
+    );
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.healthTracker.markClosing();
     if (this.worker) {
       await this.worker.close();
       this.worker = null;
     }
+    this.healthTracker.markClosed();
   }
 
   async handleJob(

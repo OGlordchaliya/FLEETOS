@@ -1,7 +1,15 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { MaintenanceSweeperWorker } from '../queues/maintenance-sweeper.worker';
 import type { QueueDriver } from '../queues/queue.constants';
 import { RedisService } from '../queues/redis.service';
+import { TelemetryIngestWorker } from '../queues/telemetry-ingest.worker';
+import type {
+  WorkerComponentHealth,
+  WorkerComponentStatus,
+  WorkerDeploymentMode,
+  WorkersReadiness,
+} from '../queues/worker-health';
 
 export interface HealthStatus {
   status: 'ok';
@@ -16,7 +24,35 @@ export interface ReadinessStatus {
   database: 'connected' | 'disconnected';
   queueDriver: QueueDriver;
   redis: 'connected' | 'disconnected' | 'not_configured';
+  workers: WorkersReadiness;
   timestamp: string;
+}
+
+function aggregateWorkerStatus(
+  workersEnabled: boolean,
+  ingest: WorkerComponentHealth,
+  sweeper: WorkerComponentHealth,
+): WorkerComponentStatus {
+  if (!workersEnabled) {
+    return 'disabled';
+  }
+  if (ingest.status === 'unavailable' || sweeper.status === 'unavailable') {
+    return 'unavailable';
+  }
+  if (ingest.status === 'initializing' || sweeper.status === 'initializing') {
+    return 'initializing';
+  }
+  if (ingest.status === 'running' && sweeper.status === 'running') {
+    return 'running';
+  }
+  return 'unavailable';
+}
+
+function resolveDeploymentMode(queueDriver: QueueDriver, workersEnabled: boolean): WorkerDeploymentMode {
+  if (queueDriver !== 'bullmq') {
+    return 'inline';
+  }
+  return workersEnabled ? 'combined' : 'api_only';
 }
 
 @Injectable()
@@ -24,6 +60,8 @@ export class HealthService {
   constructor(
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly redisService?: RedisService,
+    @Optional() private readonly telemetryIngestWorker?: TelemetryIngestWorker,
+    @Optional() private readonly maintenanceSweeperWorker?: MaintenanceSweeperWorker,
   ) {}
 
   getStatus(): HealthStatus {
@@ -38,7 +76,9 @@ export class HealthService {
 
   async getReadiness(): Promise<ReadinessStatus> {
     const dbReady = this.prisma ? await this.prisma.isDatabaseReady() : false;
-    const queueDriver = this.redisService?.getConfig().driver ?? 'inline';
+    const queueConfig = this.redisService?.getConfig();
+    const queueDriver = queueConfig?.driver ?? 'inline';
+    const workersEnabled = queueDriver === 'bullmq' && Boolean(queueConfig?.workersEnabled);
     const redisReport = this.redisService ? await this.redisService.ping() : null;
 
     let redisStatus: ReadinessStatus['redis'] = 'not_configured';
@@ -46,13 +86,43 @@ export class HealthService {
       redisStatus = redisReport.healthy ? 'connected' : 'disconnected';
     }
 
-    const queueReady = queueDriver !== 'bullmq' || redisStatus === 'connected';
+    const redisHealthy = redisStatus === 'connected';
+    const queueReady = queueDriver !== 'bullmq' || redisHealthy;
+
+    const missingWorkerError = (name: string): WorkerComponentHealth => ({
+      status: 'unavailable',
+      initialized: false,
+      running: false,
+      error: `${name} worker is not registered in this process`,
+    });
+
+    const telemetryIngest: WorkerComponentHealth = !workersEnabled
+      ? { status: 'disabled', initialized: false, running: false }
+      : this.telemetryIngestWorker
+        ? this.telemetryIngestWorker.getHealthStatus(redisHealthy)
+        : missingWorkerError('TelemetryIngest');
+
+    const maintenanceSweeper: WorkerComponentHealth = !workersEnabled
+      ? { status: 'disabled', initialized: false, running: false }
+      : this.maintenanceSweeperWorker
+        ? this.maintenanceSweeperWorker.getHealthStatus(redisHealthy)
+        : missingWorkerError('MaintenanceSweeper');
+
+    const workersStatus = aggregateWorkerStatus(workersEnabled, telemetryIngest, maintenanceSweeper);
+    const workersReady = !workersEnabled || workersStatus === 'running';
 
     return {
-      status: dbReady && queueReady ? 'ready' : 'degraded',
+      status: dbReady && queueReady && workersReady ? 'ready' : 'degraded',
       database: dbReady ? 'connected' : 'disconnected',
       queueDriver,
       redis: redisStatus,
+      workers: {
+        status: workersStatus,
+        enabled: workersEnabled,
+        deploymentMode: resolveDeploymentMode(queueDriver, workersEnabled),
+        telemetryIngest,
+        maintenanceSweeper,
+      },
       timestamp: new Date().toISOString(),
     };
   }
