@@ -2,8 +2,10 @@
 
 **Date:** 2026-12-11  
 **Repository:** `https://github.com/OGlordchaliya/FLEETOS.git` (`main`)  
+**Audit Remediation Commit SHA:** `236258c6aa6cab47afc6b1e566ab80ac9896e600` (`https://github.com/OGlordchaliya/FLEETOS/commit/236258c6aa6cab47afc6b1e566ab80ac9896e600`)  
+**Audit Remediation CI Run:** Run `#26` (`48818130371`: `https://github.com/OGlordchaliya/FLEETOS/actions/runs/48818130371`, Job `150099302752`, **`completed / success`**)  
 **Baseline Stage 1 Acceptance Reference:** Code `af2710a` (CI Run `48356403898`), Live CI Annotation Gate `789f877` (CI Run `48624932344`, `17/17` live integration specs), Acceptance Docs `8e88d4b` (CI Run `48626124414`, `17/17`)  
-**Current Remediation Status:** Locally verified across `typecheck`, `lint`, `prisma validate`, `build`, and `npm.cmd test` (`96 passed | 18 skipped`, `0` failed); awaiting live GitHub Actions execution (`18` integration specs) after commit and push.
+**Current Remediation Status:** **VERIFIED & `ACCEPTED`** across local validation (`typecheck`, `lint`, `prisma validate`, `build`, `96 passed | 18 skipped`) and live Ubuntu CI Run `48818130371` (`18/18` live PostgreSQL/PostGIS/Redis integration specs passed, `0` skipped, `0` failed).
 
 ---
 
@@ -83,8 +85,19 @@ Reconciled [PROJECT_STATUS.md](./PROJECT_STATUS.md), [MASTER_ISSUE_REGISTER.md](
 - `npm.cmd run build`: **PASS** (`nest build`, `sync:maplibre-worker`, `next build` `22/22` routes, `@fleetos/map-core`, `@fleetos/shared-types`)
 
 ### 4.2 GitHub Actions Live CI Status (`D1-AUDIT-01` & `D1-AUDIT-02`)
-- **Pre-Audit Stage 1 Acceptance Evidence:** Commit `af2710a` (Run `48356403898`), Commit `789f877` (Run `48624932344`), Commit `8e88d4b` (Run `48626124414`) all concluded **`completed / success`** with `17/17` live integration specs passing (`0` failed, `0` skipped).
-- **Current Audit Remediation CI Status:** **PENDING PUSH** — After committing these corrections (`D1-AUDIT-01` & `D1-AUDIT-02`), the live GitHub Actions workflow (`postgis/postgis:16-3.4` + `redis:7-alpine`) will execute all `18` integration tests (including the new Redis worker lifecycle test #3) and its exact Run ID and commit SHA will be recorded here and in [PHASE_D_STAGE1_FINAL_STATUS.md](./PHASE_D_STAGE1_FINAL_STATUS.md).
+- **Audit Remediation Workflow Run (`48818130371` on `236258c6aa6cab47afc6b1e566ab80ac9896e600`, Run `#26`):**
+  - **URL:** `https://github.com/OGlordchaliya/FLEETOS/actions/runs/48818130371`
+  - **Container Services:** `postgis/postgis:16-3.4`, `redis:7-alpine`, restricted roles `fleetos_app` & `fleetos_auth`, `RUN_DB_INTEGRATION_TESTS=true`, `RUN_REDIS_INTEGRATION_TESTS=true`.
+  - **Job & Conclusion:** `Typecheck, Lint, Build, Test & DB Migration Check` (`150099302752`) — **`completed / success`** across all `18` executed steps (`1–14` & `26–29`, including Step `8` PostGIS migrations, Step `12` unit suite, Step `13` Chrome MapLibre WebGL smoke test, and Step `14` live integration suite).
+  - **Public `/check-runs/150099302752/annotations` Output:**
+    ```text
+    total=18 passed=18 failed=0 skipped=0 todo=0 |
+    test/integration/postgis-spatial.integration.spec.ts: 3 passed, 0 non-passed |
+    test/integration/queue-redis.integration.spec.ts: 3 passed, 0 non-passed |
+    test/integration/telemetry-pipeline-e2e.integration.spec.ts: 4 passed, 0 non-passed |
+    test/integration/tenant-rls.integration.spec.ts: 8 passed, 0 non-passed
+    ```
+- **Prior Stage 1 Baseline Acceptance Runs:** Commit `af2710a` (Run `48356403898`), Commit `789f877` (Run `48624932344`), Commit `8e88d4b` (Run `48626124414`) all concluded **`completed / success`** (`17/17` pre-audit integration specs).
 
 ---
 
