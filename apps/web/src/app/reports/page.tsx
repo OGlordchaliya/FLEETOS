@@ -18,8 +18,27 @@ import {
 import { API_BASE_URL, ApiClientError } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 
+function buildReportQueryString(from: string, to: string): string {
+  const params = new URLSearchParams();
+  if (from) {
+    const start = new Date(`${from}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime())) {
+      throw new Error('Invalid start date.');
+    }
+    params.set('from', start.toISOString());
+  }
+  if (to) {
+    const end = new Date(`${to}T23:59:59.999Z`);
+    if (Number.isNaN(end.getTime())) {
+      throw new Error('Invalid end date.');
+    }
+    params.set('to', end.toISOString());
+  }
+  return params.toString() ? `?${params.toString()}` : '';
+}
+
 export default function ReportsPage() {
-  const { apiCall, hasPermission, session } = useAuth();
+  const { apiCall, hasPermission, refreshSession, session } = useAuth();
   const [reportType, setReportType] = useState<ReportType>(ReportType.FLEET_UTILIZATION);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -31,13 +50,16 @@ export default function ReportsPage() {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (from) params.set('from', new Date(from).toISOString());
-      if (to) params.set('to', new Date(to).toISOString());
-      const qs = params.toString() ? `?${params.toString()}` : '';
+      const qs = buildReportQueryString(from, to);
       setReport(await apiCall<ReportResponse>(`/reports/${reportType}${qs}`));
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to generate report.');
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to generate report.',
+      );
     } finally {
       setLoading(false);
     }
@@ -51,22 +73,49 @@ export default function ReportsPage() {
     if (!session?.accessToken) return;
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (from) params.set('from', new Date(from).toISOString());
-      if (to) params.set('to', new Date(to).toISOString());
-      const qs = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`${API_BASE_URL}/reports/${reportType}/export.csv${qs}`, {
-        headers: { Authorization: `Bearer ${session.accessToken}` },
-        credentials: 'include',
-      });
-      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const qs = buildReportQueryString(from, to);
+      const executeDownload = (token: string) =>
+        fetch(`${API_BASE_URL}/reports/${reportType}/export.csv${qs}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'include',
+        });
+
+      let res = await executeDownload(session.accessToken);
+      if (res.status === 401) {
+        const refreshRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({}),
+        });
+        if (refreshRes.ok) {
+          const refreshed = (await refreshRes.json()) as {
+            status?: string;
+            accessToken?: string;
+          };
+          if (refreshed.status === 'AUTHENTICATED' && refreshed.accessToken) {
+            res = await executeDownload(refreshed.accessToken);
+            void refreshSession();
+          }
+        }
+      }
+      if (!res.ok) {
+        let message = `Export failed (${res.status})`;
+        try {
+          const body = (await res.json()) as { message?: string };
+          if (body.message) message = body.message;
+        } catch {
+          // Keep fallback status message
+        }
+        throw new Error(message);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `fleetos-${reportType.toLowerCase()}.csv`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'CSV export failed.');
     }

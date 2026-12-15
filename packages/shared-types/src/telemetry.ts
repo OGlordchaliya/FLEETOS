@@ -52,6 +52,37 @@ export enum GeofenceEventType {
   UNEXPECTED_ACTIVITY = 'UNEXPECTED_ACTIVITY',
 }
 
+export type GpsCredentialFieldType = 'secret' | 'text' | 'url';
+
+export interface GpsProviderCredentialFieldSchema {
+  key: string;
+  label: string;
+  type: GpsCredentialFieldType;
+  required: boolean;
+  placeholder?: string;
+  description?: string;
+  minLength?: number;
+  maxLength?: number;
+  autoComplete?: 'off' | 'new-password';
+}
+
+export interface GpsProviderWebhookSpec {
+  timestampHeader: string;
+  signatureHeader: string;
+  signatureFormat: string;
+  signingPayloadSpec: string;
+  replayNonceHeader?: string;
+  payloadShapeDescription: string;
+}
+
+export type IntegrationConnectionStatus =
+  | 'NOT_CONFIGURED'
+  | 'SAVED_UNVERIFIED'
+  | 'VERIFIED'
+  | 'FAILED'
+  | 'UNSUPPORTED'
+  | 'SIMULATOR_DEV';
+
 export interface GpsProviderCatalogView {
   id: string;
   code: string;
@@ -59,8 +90,15 @@ export interface GpsProviderCatalogView {
   integrationMode: GpsIntegrationMode;
   requiresApproval: boolean;
   isActive: boolean;
+  isSupported?: boolean;
+  unsupportedReason?: string | null;
+  supportsWebhook?: boolean;
+  supportsPolling?: boolean;
   supportedProtocols?: IngestProtocol[];
   hardwareVerificationStatus?: HardwareVerificationStatus;
+  credentialFields?: GpsProviderCredentialFieldSchema[];
+  webhookSpec?: GpsProviderWebhookSpec | null;
+  providerDescription?: string;
 }
 
 export interface TelemetryDeadLetterView {
@@ -87,6 +125,134 @@ export interface IntegrationConfigView {
   status: string;
   lastSyncedAt: string | null;
   createdAt: string;
+  integrationMode?: GpsIntegrationMode;
+  connectionStatus?: IntegrationConnectionStatus;
+  connectionStatusDetail?: string;
+  lastErrorAt?: string | null;
+  supportsWebhook?: boolean;
+  supportsPolling?: boolean;
+  supportedProtocols?: IngestProtocol[];
+  hardwareVerificationStatus?: HardwareVerificationStatus;
+  webhookIngestPath?: string | null;
+  webhookSpec?: GpsProviderWebhookSpec | null;
+  hasCredentials?: boolean;
+  deviceCount?: number;
+}
+
+export interface IntegrationVerificationResult {
+  integrationId: string;
+  providerCode: string;
+  connectionStatus: IntegrationConnectionStatus;
+  verified: boolean;
+  checkedAt: string;
+  detail: string;
+  webhookIngestPath?: string | null;
+  webhookSpec?: GpsProviderWebhookSpec | null;
+}
+
+export interface ProviderCredentialValidationResult {
+  valid: boolean;
+  normalized: Record<string, string>;
+  fieldErrors: Record<string, string>;
+  message: string | null;
+}
+
+/**
+ * Shared pure validation and normalization for provider credentials across UI and backend.
+ */
+export function validateProviderCredentialValues(
+  providerCode: string,
+  credentialFields: readonly GpsProviderCredentialFieldSchema[],
+  rawCredentials: unknown,
+  options?: { allowLegacySimulatorModeFlag?: boolean },
+): ProviderCredentialValidationResult {
+  const normalizedCode = providerCode.trim().toUpperCase();
+  if (rawCredentials === null || typeof rawCredentials !== 'object' || Array.isArray(rawCredentials)) {
+    return {
+      valid: false,
+      normalized: {},
+      fieldErrors: {},
+      message: `${normalizedCode} credentials must be a JSON object.`,
+    };
+  }
+
+  const input = rawCredentials as Record<string, unknown>;
+  const allowedKeys = new Set(credentialFields.map((field) => field.key));
+  const fieldErrors: Record<string, string> = {};
+  const normalized: Record<string, string> = {};
+
+  for (const key of Object.keys(input)) {
+    if (
+      normalizedCode === 'SIMULATOR' &&
+      options?.allowLegacySimulatorModeFlag &&
+      key === 'mode' &&
+      input[key] === 'dev_simulator'
+    ) {
+      normalized['mode'] = 'dev_simulator';
+      continue;
+    }
+    if (!allowedKeys.has(key)) {
+      fieldErrors[key] = `Unsupported credential field "${key}" for provider ${normalizedCode}.`;
+    }
+  }
+
+  for (const field of credentialFields) {
+    const rawValue = input[field.key];
+    if (rawValue === undefined || rawValue === null) {
+      if (field.required) {
+        fieldErrors[field.key] = `${field.label} (${field.key}) is required for ${normalizedCode}.`;
+      }
+      continue;
+    }
+
+    if (typeof rawValue !== 'string') {
+      fieldErrors[field.key] = `${field.label} (${field.key}) must be a string.`;
+      continue;
+    }
+
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0) {
+      if (field.required) {
+        fieldErrors[field.key] = `${field.label} (${field.key}) cannot be blank.`;
+      }
+      continue;
+    }
+
+    if (field.minLength !== undefined && trimmed.length < field.minLength) {
+      fieldErrors[field.key] =
+        `${normalizedCode} requires a ${field.key} string of at least ${field.minLength} characters.`;
+      continue;
+    }
+
+    if (field.maxLength !== undefined && trimmed.length > field.maxLength) {
+      fieldErrors[field.key] =
+        `${normalizedCode} requires a ${field.key} string of at most ${field.maxLength} characters.`;
+      continue;
+    }
+
+    if (field.type === 'url') {
+      try {
+        const parsedUrl = new URL(trimmed);
+        if (parsedUrl.protocol !== 'https:') {
+          fieldErrors[field.key] = `${field.label} (${field.key}) must use https://.`;
+          continue;
+        }
+      } catch {
+        fieldErrors[field.key] = `${field.label} (${field.key}) must be a valid HTTPS URL.`;
+        continue;
+      }
+    }
+
+    normalized[field.key] = trimmed;
+  }
+
+  const firstError = Object.values(fieldErrors)[0] ?? null;
+  return {
+    valid: firstError === null,
+    normalized,
+    fieldErrors,
+    message: firstError,
+  };
 }
 
 export interface GpsDeviceView {

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { ApiError, ApiErrorCode } from '@fleetos/shared-types';
 import type { Request, Response } from 'express';
+import { sanitizeConnectionErrorMessage } from '../../queues/queue.config';
 
 interface PrismaKnownErrorLike {
   code?: string;
@@ -25,8 +26,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const { status, payload } = this.normalizeException(exception);
 
     if (status >= 500) {
-      const msg = exception instanceof Error ? exception.message : 'Unexpected server error';
-      this.logger.error(`[${request.method} ${request.url}] ${status}: ${msg}`);
+      const safePath = (request.url ?? '').split('?')[0] || '/';
+      const safeMsg = sanitizeConnectionErrorMessage(exception);
+      this.logger.error(`[${request.method} ${safePath}] ${status}: ${safeMsg}`);
     }
 
     response.status(status).json(payload);

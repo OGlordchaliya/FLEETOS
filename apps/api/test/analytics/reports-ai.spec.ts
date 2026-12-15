@@ -1,11 +1,16 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ParseUUIDPipe } from '@nestjs/common';
 import { AuthContext, PermissionCode, ReportType, Role } from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 import { AiAssistantService } from '../../src/ai/ai-assistant.service';
 import { AuditService } from '../../src/audit/audit.service';
 import { EntitlementService } from '../../src/entitlements/entitlement.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
-import { escapeCsvCell, formatReportAsCsv } from '../../src/reports/reports.service';
+import {
+  escapeCsvCell,
+  formatReportAsCsv,
+  MAX_REPORT_RANGE_DAYS,
+  ReportsService,
+} from '../../src/reports/reports.service';
 
 describe('Reports CSV Security & AI Fleet Assistant RBAC', () => {
   it('neutralizes CSV spreadsheet formula injection payloads', () => {
@@ -78,5 +83,45 @@ describe('Reports CSV Security & AI Fleet Assistant RBAC', () => {
     const ambiguous = await aiService.answerQuery(dispatcherAuth, 'Tell me something useful');
     expect(ambiguous.requiresClarification).toBe(true);
     expect(ambiguous.dataSource).toBe('CLARIFICATION_REQUIRED');
+  });
+
+  it('rejects inverted or oversized report date ranges and invalid vehicleId UUIDs', async () => {
+    const runInTenantTransaction = vi.fn();
+    const service = new ReportsService(
+      { runInTenantTransaction } as unknown as PrismaService,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+    const auth: AuthContext = {
+      userId: 'u-1',
+      sessionId: 's-1',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      email: 'ops@acme.com',
+      role: Role.ORG_ADMIN,
+      permissions: [PermissionCode.REPORTS_READ],
+      isPlatformSuperAdmin: false,
+    };
+
+    await expect(
+      service.generateReport(auth, ReportType.FLEET_UTILIZATION, {
+        from: '2026-12-10T00:00:00.000Z',
+        to: '2026-12-01T00:00:00.000Z',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.generateReport(auth, ReportType.FLEET_UTILIZATION, {
+        from: '2024-01-01T00:00:00.000Z',
+        to: '2026-12-01T00:00:00.000Z',
+      }),
+    ).rejects.toThrow(`${MAX_REPORT_RANGE_DAYS} days`);
+    expect(runInTenantTransaction).not.toHaveBeenCalled();
+
+    const pipe = new ParseUUIDPipe({ optional: true });
+    await expect(pipe.transform('not-a-uuid', { type: 'query', data: 'vehicleId' })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(
+      await pipe.transform(undefined as unknown as string, { type: 'query', data: 'vehicleId' }),
+    ).toBeUndefined();
   });
 });

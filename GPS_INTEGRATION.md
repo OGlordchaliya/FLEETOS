@@ -17,9 +17,10 @@ Every normalized record contains:
 
 ## 3. Supported Integration Modes
 
-1. **Simulator (`SIMULATOR`)** — Development and demo only; strictly tagged `isSimulated: true` and surfaced with a visible simulation badge.
-2. **Generic Authorized Webhook (`GENERIC_WEBHOOK`)** — For third-party devices or telematics gateways pushing signed JSON payloads.
-3. **OEM / Third-Party API Connectors** — Added incrementally only after verifying official vendor API docs, OAuth/API credentials, and customer authorization.
+1. **Simulator (`SIMULATOR`)** — Development and demo only; strictly tagged `isSimulated: true`, surfaces an explicit Development Simulator warning in `/integrations` with zero secret input fields (submitting `{ mode: 'dev_simulator' }`), and is rejected in production unless `ENABLE_GPS_SIMULATOR=true`.
+2. **Generic Authorized Webhook (`GENERIC_WEBHOOK`)** — Signed JSON webhooks using `x-fleetos-timestamp`, `x-fleetos-signature` (`sha256=<HMAC-SHA256>`), and optional `x-fleetos-nonce` (`D-08` UI uses password-masked secret input, status verification via `POST /gps/integrations/:id/verify`, and secret rotation via `PATCH /gps/integrations/:id/credentials`).
+3. **Provider-Signed Third-Party Webhook (`THIRD_PARTY_WEBHOOK`)** — Seeded in `gps_providers` (`GpsIntegrationMode.THIRD_PARTY_HARDWARE`) with `x-webhook-timestamp`, `x-webhook-signature` (`v1=<hex>` or `sha256=<hex>`), optional `x-webhook-id`, and its own independent webhook secret onboarding workflow (`D-08`).
+4. **OEM / Physical Hardware Protocol Connectors (`D-04` Samsara, `D-05` Geotab, `D-06` Teltonika / TCP/UDP/MQTT)** — Currently **NOT IMPLEMENTED / `BLOCKED`** (`HTTP_POLL`, `TCP_GATEWAY`, `UDP_GATEWAY`, `MQTT_GATEWAY` exist in the `IngestProtocol` type contract only and are explicitly marked **Unsupported** in `/integrations`); added incrementally only after verifying official vendor API/hardware docs and explicit Stage 2 authorization.
 
 ## 4. 10-Step Customer Onboarding Flow
 

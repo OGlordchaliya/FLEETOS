@@ -36,9 +36,18 @@ async function bootstrap(): Promise<void> {
   app.use(json({ limit: '1mb', verify: captureRawRequestBody }));
   app.use(urlencoded({ extended: true, limit: '1mb' }));
 
-  const corsOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
+  const corsOrigin = process.env.CORS_ORIGIN?.trim() || 'http://localhost:3000';
+  const corsOrigins = corsOrigin
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (security.isProduction && corsOrigins.includes('*')) {
+    throw new Error(
+      'Security configuration error: CORS_ORIGIN cannot include "*" when credentials are enabled in production.',
+    );
+  }
   app.enableCors({
-    origin: corsOrigin.split(',').map((o) => o.trim()),
+    origin: corsOrigins,
     credentials: true,
   });
 

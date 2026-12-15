@@ -40,6 +40,12 @@ export class CreateIntegrationConfigDto {
   credentials!: Record<string, unknown>;
 }
 
+export class UpdateIntegrationCredentialsDto {
+  @ApiProperty({ type: Object, description: 'Updated provider credentials encrypted via AES-256-GCM' })
+  @IsObject()
+  credentials!: Record<string, unknown>;
+}
+
 export class RegisterGpsDeviceDto {
   @ApiProperty({ format: 'uuid' })
   @IsUUID()

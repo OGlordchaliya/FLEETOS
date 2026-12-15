@@ -5,6 +5,7 @@ import {
   GenericWebhookGpsAdapter,
   GpsAdapterRegistry,
   SimulatorGpsAdapter,
+  ThirdPartyWebhookGpsAdapter,
 } from '../../src/gps/adapters/gps-provider-adapter.interface';
 import {
   computeDeviceConnectionStatus,
@@ -39,6 +40,16 @@ describe('GPS Adapters & Telemetry Validation', () => {
     expect(readings[0]?.deviceIdentifier).toBe('HW-101');
     expect(readings[0]?.isSimulated).toBe(false);
     expect(readings[0]?.dataSource).toBe(TelemetryDataSource.WEBHOOK);
+  });
+
+  it('ThirdPartyWebhookGpsAdapter exposes credential schema, rejects simulator payloads, and normalizes trimmed secret', () => {
+    const adapter = new ThirdPartyWebhookGpsAdapter();
+    expect(adapter.credentialFields.map((f) => f.key)).toEqual(['webhookSecret']);
+    expect(() => adapter.validateCredentials({ mode: 'dev_simulator' })).toThrow(BadRequestException);
+    expect(() => adapter.validateCredentials({ webhookSecret: 'short' })).toThrow(BadRequestException);
+    expect(adapter.normalizeCredentials({ webhookSecret: '  valid-vendor-secret-key-99  ' })).toEqual({
+      webhookSecret: 'valid-vendor-secret-key-99',
+    });
   });
 
   it('GpsAdapterRegistry rejects unknown providers', () => {

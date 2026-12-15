@@ -58,9 +58,11 @@ export class OrganizationsService {
   ) {}
 
   async getCurrentOrganization(auth: AuthContext): Promise<OrganizationSummary> {
-    const org = await this.prisma.organization.findUnique({
-      where: { id: auth.organizationId },
-    });
+    const org = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
+      tx.organization.findUnique({
+        where: { id: auth.organizationId },
+      }),
+    );
     if (!org) {
       throw new NotFoundException('Organization not found.');
     }
@@ -141,16 +143,11 @@ export class OrganizationsService {
       }
 
       const roleCode = dto.role as unknown as RoleCode;
-      let role = await tx.role.findUnique({ where: { code: roleCode } });
+      const role = await tx.role.findUnique({ where: { code: roleCode } });
       if (!role) {
-        role = await tx.role.create({
-          data: {
-            code: roleCode,
-            name: dto.role,
-            description: `System role ${dto.role}`,
-            isSystem: true,
-          },
-        });
+        throw new BadRequestException(
+          `Role "${dto.role}" is not provisioned in the system catalog.`,
+        );
       }
 
       const invitation = await tx.organizationInvitation.create({

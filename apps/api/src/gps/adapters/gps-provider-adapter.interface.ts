@@ -1,10 +1,13 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  type GpsProviderCredentialFieldSchema,
+  type GpsProviderWebhookSpec,
   type HardwareVerificationStatus,
   IngestProtocol,
   TelemetryDataSource,
   type TelemetrySensorValue,
+  validateProviderCredentialValues,
 } from '@fleetos/shared-types';
 
 export const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
@@ -47,6 +50,10 @@ export interface ProviderCapabilitySummary {
   supportsPolling: boolean;
   supportedProtocols: readonly IngestProtocol[];
   hardwareVerificationStatus: HardwareVerificationStatus;
+  isSupported: boolean;
+  providerDescription: string;
+  credentialFields: readonly GpsProviderCredentialFieldSchema[];
+  webhookSpec: GpsProviderWebhookSpec | null;
 }
 
 export interface WebhookRequestHeaders {
@@ -76,11 +83,37 @@ export interface GpsProviderAdapter {
   readonly supportsPolling: boolean;
   readonly supportedProtocols: readonly IngestProtocol[];
   readonly hardwareVerificationStatus: HardwareVerificationStatus;
+  readonly providerDescription: string;
+  readonly credentialFields: readonly GpsProviderCredentialFieldSchema[];
+  readonly webhookSpec: GpsProviderWebhookSpec | null;
   validateCredentials(credentials: Record<string, unknown>): void;
+  normalizeCredentials?(credentials: Record<string, unknown>): Record<string, string>;
   verifyWebhookRequest?(input: VerifyWebhookInput): VerifiedWebhookMetadata;
   normalizePayload(rawPayload: unknown): RawTelemetryReading[];
   pollDevices?(context: PollAdapterContext): Promise<RawTelemetryReading[]>;
   healthCheck?(): Promise<AdapterHealthCheckResult>;
+}
+
+/**
+ * Parameterized credential validator shared across adapters so every provider
+ * enforces strict schema keys, non-blank secrets, and length limits uniformly.
+ */
+export function validateAndNormalizeAdapterCredentials(
+  adapter: Pick<GpsProviderAdapter, 'providerCode' | 'credentialFields'>,
+  credentials: Record<string, unknown>,
+): Record<string, string> {
+  const result = validateProviderCredentialValues(
+    adapter.providerCode,
+    adapter.credentialFields,
+    credentials,
+    { allowLegacySimulatorModeFlag: adapter.providerCode === 'SIMULATOR' },
+  );
+  if (!result.valid) {
+    throw new BadRequestException(
+      result.message ?? `Invalid ${adapter.providerCode} credentials.`,
+    );
+  }
+  return result.normalized;
 }
 
 function parseWebhookTimestamp(rawTimestamp: string | undefined, now: Date): Date {
@@ -228,9 +261,17 @@ export class SimulatorGpsAdapter implements GpsProviderAdapter {
   readonly supportsPolling = false;
   readonly supportedProtocols = [IngestProtocol.SIMULATOR] as const;
   readonly hardwareVerificationStatus = 'VERIFIED' as const;
+  readonly providerDescription =
+    'Development & staging synthetic GPS generator (tags telemetry isSimulated=true; never real production hardware).';
+  readonly credentialFields: readonly GpsProviderCredentialFieldSchema[] = [];
+  readonly webhookSpec = null;
 
-  validateCredentials(_credentials: Record<string, unknown>): void {
-    // Simulator requires no external hardware credentials.
+  validateCredentials(credentials: Record<string, unknown>): void {
+    validateAndNormalizeAdapterCredentials(this, credentials);
+  }
+
+  normalizeCredentials(credentials: Record<string, unknown>): Record<string, string> {
+    return validateAndNormalizeAdapterCredentials(this, credentials);
   }
 
   normalizePayload(rawPayload: unknown): RawTelemetryReading[] {
@@ -276,14 +317,38 @@ export class GenericWebhookGpsAdapter implements GpsProviderAdapter {
   readonly supportsPolling = false;
   readonly supportedProtocols = [IngestProtocol.WEBHOOK] as const;
   readonly hardwareVerificationStatus = 'GENERIC_CONTRACT' as const;
+  readonly providerDescription =
+    'Canonical FleetOS signed JSON webhook ingestion using x-fleetos-timestamp + x-fleetos-signature.';
+  readonly credentialFields: readonly GpsProviderCredentialFieldSchema[] = [
+    {
+      key: 'webhookSecret',
+      label: 'FleetOS Webhook HMAC Secret',
+      type: 'secret',
+      required: true,
+      minLength: 16,
+      maxLength: 256,
+      placeholder: 'Minimum 16-character shared HMAC secret',
+      description:
+        'Shared signing key used to verify x-fleetos-signature = sha256=HMAC-SHA256(secret, `${timestamp}.` + rawBodyBytes).',
+      autoComplete: 'new-password',
+    },
+  ];
+  readonly webhookSpec: GpsProviderWebhookSpec = {
+    timestampHeader: 'x-fleetos-timestamp',
+    signatureHeader: 'x-fleetos-signature',
+    signatureFormat: 'sha256=<64-hex-HMAC-SHA256>',
+    signingPayloadSpec: '${rawTimestamp}.<rawBodyBytes>',
+    replayNonceHeader: 'x-fleetos-nonce',
+    payloadShapeDescription:
+      'Single JSON object or array (max 500 items, 256 KB) with deviceId/deviceIdentifier/imei, lat/latitude, lng/lon/longitude, and recordedAt/timestamp.',
+  };
 
   validateCredentials(credentials: Record<string, unknown>): void {
-    const secret = credentials['webhookSecret'];
-    if (typeof secret !== 'string' || secret.trim().length < 16) {
-      throw new BadRequestException(
-        'GENERIC_WEBHOOK requires a webhookSecret string of at least 16 characters.',
-      );
-    }
+    validateAndNormalizeAdapterCredentials(this, credentials);
+  }
+
+  normalizeCredentials(credentials: Record<string, unknown>): Record<string, string> {
+    return validateAndNormalizeAdapterCredentials(this, credentials);
   }
 
   /**
@@ -363,14 +428,38 @@ export class ThirdPartyWebhookGpsAdapter implements GpsProviderAdapter {
   readonly supportsPolling = false;
   readonly supportedProtocols = [IngestProtocol.WEBHOOK] as const;
   readonly hardwareVerificationStatus = 'GENERIC_CONTRACT' as const;
+  readonly providerDescription =
+    'Provider-signed telematics gateway webhook adapter using x-webhook-timestamp + x-webhook-signature (supports events/records envelopes).';
+  readonly credentialFields: readonly GpsProviderCredentialFieldSchema[] = [
+    {
+      key: 'webhookSecret',
+      label: 'Third-Party Webhook Signing Secret',
+      type: 'secret',
+      required: true,
+      minLength: 16,
+      maxLength: 256,
+      placeholder: 'Minimum 16-character vendor signing secret',
+      description:
+        'Signing key used to verify x-webhook-signature (v1=<hex> or sha256=<hex>) over v1:${timestamp}: + rawBodyBytes.',
+      autoComplete: 'new-password',
+    },
+  ];
+  readonly webhookSpec: GpsProviderWebhookSpec = {
+    timestampHeader: 'x-webhook-timestamp',
+    signatureHeader: 'x-webhook-signature',
+    signatureFormat: 'v1=<64-hex-HMAC-SHA256> or sha256=<64-hex-HMAC-SHA256>',
+    signingPayloadSpec: 'v1:${rawTimestamp}:<rawBodyBytes>',
+    replayNonceHeader: 'x-webhook-id',
+    payloadShapeDescription:
+      'JSON array, object, or { events: [...] } / { records: [...] } envelope (max 500 items, 256 KB) with deviceId/deviceIdentifier/unitId and eventTime/recordedAt/timestamp.',
+  };
 
   validateCredentials(credentials: Record<string, unknown>): void {
-    const secret = credentials['webhookSecret'];
-    if (typeof secret !== 'string' || secret.trim().length < 16) {
-      throw new BadRequestException(
-        'THIRD_PARTY_WEBHOOK requires a webhookSecret string of at least 16 characters.',
-      );
-    }
+    validateAndNormalizeAdapterCredentials(this, credentials);
+  }
+
+  normalizeCredentials(credentials: Record<string, unknown>): Record<string, string> {
+    return validateAndNormalizeAdapterCredentials(this, credentials);
   }
 
   /**
@@ -491,6 +580,10 @@ export class GpsAdapterRegistry {
       supportsPolling: adapter.supportsPolling,
       supportedProtocols: adapter.supportedProtocols,
       hardwareVerificationStatus: adapter.hardwareVerificationStatus,
+      isSupported: adapter.hardwareVerificationStatus !== 'PENDING_HARDWARE_SPEC',
+      providerDescription: adapter.providerDescription,
+      credentialFields: adapter.credentialFields,
+      webhookSpec: adapter.webhookSpec,
     }));
   }
 }

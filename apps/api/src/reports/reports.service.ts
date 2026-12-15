@@ -10,6 +10,8 @@ import { AuditService } from '../audit/audit.service';
 import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
 import { PrismaService } from '../prisma/prisma.service';
 
+export const MAX_REPORT_RANGE_DAYS = 366;
+
 export interface ReportFilterOptions {
   from?: string;
   to?: string;
@@ -58,6 +60,11 @@ export class ReportsService {
 
     if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime()) || fromDate > toDate) {
       throw new BadRequestException('Invalid report date range.');
+    }
+    if (toDate.getTime() - fromDate.getTime() > MAX_REPORT_RANGE_DAYS * 86400 * 1000) {
+      throw new BadRequestException(
+        `Report date range cannot exceed ${MAX_REPORT_RANGE_DAYS} days.`,
+      );
     }
 
     const generatedAt = new Date().toISOString();

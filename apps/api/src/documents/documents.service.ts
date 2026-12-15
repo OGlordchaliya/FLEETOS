@@ -67,6 +67,48 @@ export class DocumentsService {
     const storageKey = `org/${auth.organizationId}/docs/${randomUUID()}`;
 
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      switch (dto.entityType) {
+        case DocumentEntityType.ORGANIZATION:
+          if (dto.entityId !== auth.organizationId) {
+            throw new NotFoundException('Organization not found.');
+          }
+          break;
+        case DocumentEntityType.VEHICLE: {
+          const vehicle = await tx.vehicle.findFirst({
+            where: { id: dto.entityId, organizationId: auth.organizationId },
+            select: { id: true },
+          });
+          if (!vehicle) throw new NotFoundException('Vehicle not found.');
+          break;
+        }
+        case DocumentEntityType.DRIVER: {
+          const driver = await tx.driver.findFirst({
+            where: { id: dto.entityId, organizationId: auth.organizationId },
+            select: { id: true },
+          });
+          if (!driver) throw new NotFoundException('Driver not found.');
+          break;
+        }
+        case DocumentEntityType.FUEL: {
+          const fuel = await tx.fuelRecord.findFirst({
+            where: { id: dto.entityId, organizationId: auth.organizationId },
+            select: { id: true },
+          });
+          if (!fuel) throw new NotFoundException('Fuel record not found.');
+          break;
+        }
+        case DocumentEntityType.MAINTENANCE: {
+          const maint = await tx.maintenanceRecord.findFirst({
+            where: { id: dto.entityId, organizationId: auth.organizationId },
+            select: { id: true },
+          });
+          if (!maint) throw new NotFoundException('Maintenance record not found.');
+          break;
+        }
+        default:
+          throw new BadRequestException(`Unsupported document entityType: ${String(dto.entityType)}`);
+      }
+
       const created = await tx.document.create({
         data: {
           organizationId: auth.organizationId,

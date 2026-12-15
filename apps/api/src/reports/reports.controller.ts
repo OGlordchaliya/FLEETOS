@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, ParseEnumPipe, Query, Res } from '@nestjs/common';
+import { Controller, Get, Header, Param, ParseEnumPipe, ParseUUIDPipe, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthContext, PermissionCode, ReportResponse, ReportType } from '@fleetos/shared-types';
 import type { Response } from 'express';
@@ -20,7 +20,7 @@ export class ReportsController {
     @Param('type', new ParseEnumPipe(ReportType)) type: ReportType,
     @Query('from') from?: string,
     @Query('to') to?: string,
-    @Query('vehicleId') vehicleId?: string,
+    @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId?: string,
   ): Promise<ReportResponse> {
     return this.reportsService.generateReport(auth, type, { from, to, vehicleId });
   }
@@ -34,7 +34,7 @@ export class ReportsController {
     @Param('type', new ParseEnumPipe(ReportType)) type: ReportType,
     @Query('from') from: string | undefined,
     @Query('to') to: string | undefined,
-    @Query('vehicleId') vehicleId: string | undefined,
+    @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ): Promise<string> {
     res.setHeader('Content-Disposition', `attachment; filename="fleetos-${type.toLowerCase()}.csv"`);

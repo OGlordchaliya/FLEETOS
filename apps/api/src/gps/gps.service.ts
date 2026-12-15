@@ -24,6 +24,8 @@ import {
   HardwareOwnershipMode,
   IngestProtocol,
   IntegrationConfigView,
+  type IntegrationConnectionStatus,
+  type IntegrationVerificationResult,
   LiveVehicleTrackingView,
   NormalizedTelemetry,
   TelemetryDataSource,
@@ -40,6 +42,7 @@ import {
 } from '../queues/telemetry-queue.service';
 import {
   GpsAdapterRegistry,
+  type GpsProviderAdapter,
   WEBHOOK_REPLAY_WINDOW_MS,
   type RawTelemetryReading,
   type WebhookRequestHeaders,
@@ -60,6 +63,7 @@ import {
   PairGpsDeviceDto,
   RegisterGpsDeviceDto,
   SimulatorTickDto,
+  UpdateIntegrationCredentialsDto,
 } from './dto/gps.dto';
 import { IngestOutcome, TelemetryProcessorService } from './telemetry-processor.service';
 import {
@@ -80,6 +84,150 @@ export class GpsService {
     @Optional() private readonly telemetryQueueService?: TelemetryQueueService,
   ) {}
 
+  private isSimulatorDisabledInProduction(mode: PrismaGpsIntegrationMode | string): boolean {
+    return (
+      mode === PrismaGpsIntegrationMode.SIMULATOR &&
+      process.env.NODE_ENV === 'production' &&
+      process.env.ENABLE_GPS_SIMULATOR !== 'true'
+    );
+  }
+
+  private normalizeAdapterCredentials(
+    adapter: GpsProviderAdapter,
+    rawCredentials: Record<string, unknown>,
+  ): Record<string, string> {
+    if (typeof adapter.normalizeCredentials === 'function') {
+      return adapter.normalizeCredentials(rawCredentials);
+    }
+    adapter.validateCredentials(rawCredentials);
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawCredentials)) {
+      if (typeof v === 'string') {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  }
+
+  private deriveIntegrationView(
+    row: {
+      id: string;
+      organizationId: string;
+      name: string;
+      ownershipMode: PrismaHardwareOwnershipMode | HardwareOwnershipMode;
+      status: string;
+      lastSyncedAt: Date | null;
+      createdAt: Date;
+      credentialsEncrypted?: string;
+      provider: {
+        code: string;
+        name: string;
+        integrationMode: PrismaGpsIntegrationMode | GpsIntegrationMode;
+        isActive?: boolean;
+      };
+      _count?: { devices?: number };
+    },
+    auditTrail: Array<{ action: string; createdAt: Date; metadataJson?: unknown }>,
+    credentialCheckError?: string | null,
+  ): IntegrationConfigView {
+    const adapter = this.adapterRegistry.find(row.provider.code);
+    const simulatorDisabled = this.isSimulatorDisabledInProduction(row.provider.integrationMode);
+    const isAdapterSupported =
+      Boolean(adapter) &&
+      row.provider.isActive !== false &&
+      adapter?.hardwareVerificationStatus !== 'PENDING_HARDWARE_SPEC' &&
+      !simulatorDisabled;
+
+    const latestFailure = auditTrail.find((entry) => entry.action === 'GPS_WEBHOOK_AUTH_FAILED');
+    const latestRotation = auditTrail.find(
+      (entry) => entry.action === 'GPS_INTEGRATION_CREDENTIALS_ROTATED',
+    );
+    const failureMeta =
+      latestFailure?.metadataJson && typeof latestFailure.metadataJson === 'object'
+        ? (latestFailure.metadataJson as { reason?: unknown })
+        : null;
+    const failureReason =
+      typeof failureMeta?.reason === 'string' && failureMeta.reason.trim().length > 0
+        ? failureMeta.reason.trim()
+        : null;
+
+    const lastSyncedAt = row.lastSyncedAt;
+    const rotatedAfterLastSync =
+      Boolean(latestRotation) && (!lastSyncedAt || latestRotation!.createdAt > lastSyncedAt);
+    const failedAfterLastSyncOrRotation =
+      Boolean(latestFailure) &&
+      (!lastSyncedAt || latestFailure!.createdAt > lastSyncedAt) &&
+      (!latestRotation || latestFailure!.createdAt > latestRotation.createdAt);
+
+    let connectionStatus: IntegrationConnectionStatus;
+    let connectionStatusDetail: string;
+
+    if (row.provider.integrationMode === PrismaGpsIntegrationMode.SIMULATOR) {
+      if (simulatorDisabled) {
+        connectionStatus = 'UNSUPPORTED';
+        connectionStatusDetail =
+          'Development GPS simulator is disabled in production (ENABLE_GPS_SIMULATOR is not true).';
+      } else {
+        connectionStatus = 'SIMULATOR_DEV';
+        connectionStatusDetail = lastSyncedAt
+          ? 'Development simulator active (simulated telemetry only — never production GPS hardware).'
+          : 'Development simulator configured (simulated telemetry only — not a live hardware connection).';
+      }
+    } else if (!isAdapterSupported || !adapter) {
+      connectionStatus = 'UNSUPPORTED';
+      connectionStatusDetail =
+        'Provider adapter is not implemented in runtime or awaits verified hardware/API documentation.';
+    } else if (row.status !== 'ACTIVE') {
+      connectionStatus = 'FAILED';
+      connectionStatusDetail = `Integration status is ${row.status}; activate integration to receive telemetry.`;
+    } else if (credentialCheckError) {
+      connectionStatus = 'FAILED';
+      connectionStatusDetail = credentialCheckError;
+    } else if (failedAfterLastSyncOrRotation) {
+      connectionStatus = 'FAILED';
+      connectionStatusDetail = failureReason
+        ? `Latest inbound webhook verification failed: ${failureReason}`
+        : 'Latest inbound webhook verification failed.';
+    } else if (lastSyncedAt && !rotatedAfterLastSync) {
+      connectionStatus = 'VERIFIED';
+      connectionStatusDetail = `Signed telemetry verified and synced at ${lastSyncedAt.toISOString()}.`;
+    } else if (rotatedAfterLastSync) {
+      connectionStatus = 'SAVED_UNVERIFIED';
+      connectionStatusDetail =
+        'Updated credentials saved with AES-256-GCM encryption; awaiting signed webhook delivery using the rotated secret.';
+    } else {
+      connectionStatus = 'SAVED_UNVERIFIED';
+      connectionStatusDetail = adapter.supportsWebhook
+        ? `Credentials saved with AES-256-GCM encryption; awaiting first signed webhook request at /api/v1/gps/webhooks/${row.id}.`
+        : 'Configuration saved with AES-256-GCM encryption; connection verification pending.';
+    }
+
+    const supportsWebhook = Boolean(adapter?.supportsWebhook);
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      providerCode: row.provider.code,
+      providerName: row.provider.name,
+      name: row.name,
+      ownershipMode: row.ownershipMode as unknown as HardwareOwnershipMode,
+      status: row.status,
+      lastSyncedAt: lastSyncedAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+      integrationMode: row.provider.integrationMode as unknown as GpsIntegrationMode,
+      connectionStatus,
+      connectionStatusDetail,
+      lastErrorAt: failedAfterLastSyncOrRotation ? latestFailure!.createdAt.toISOString() : null,
+      supportsWebhook,
+      supportsPolling: Boolean(adapter?.supportsPolling),
+      supportedProtocols: adapter ? [...adapter.supportedProtocols] : [],
+      hardwareVerificationStatus: adapter?.hardwareVerificationStatus ?? 'PENDING_HARDWARE_SPEC',
+      webhookIngestPath: supportsWebhook ? `/api/v1/gps/webhooks/${row.id}` : null,
+      webhookSpec: adapter?.webhookSpec ?? null,
+      hasCredentials: Boolean(row.credentialsEncrypted),
+      ...(row._count?.devices !== undefined ? { deviceCount: row._count.devices } : {}),
+    };
+  }
+
   async listProviders(): Promise<GpsProviderCatalogView[]> {
     const rows = await this.prisma.gpsProvider.findMany({
       where: { isActive: true },
@@ -87,6 +235,50 @@ export class GpsService {
     });
     return rows.map((r) => {
       const adapter = this.adapterRegistry.find(r.code);
+      const simulatorDisabled = this.isSimulatorDisabledInProduction(r.integrationMode);
+
+      if (!adapter || adapter.hardwareVerificationStatus === 'PENDING_HARDWARE_SPEC') {
+        return {
+          id: r.id,
+          code: r.code,
+          name: r.name,
+          integrationMode: r.integrationMode as unknown as GpsIntegrationMode,
+          requiresApproval: r.requiresApproval,
+          isActive: r.isActive,
+          isSupported: false,
+          unsupportedReason:
+            'Provider adapter is not implemented in runtime or awaits verified vendor/hardware specifications.',
+          supportsWebhook: false,
+          supportsPolling: false,
+          supportedProtocols: [],
+          hardwareVerificationStatus: 'PENDING_HARDWARE_SPEC' as const,
+          credentialFields: [],
+          webhookSpec: null,
+          providerDescription: r.name,
+        };
+      }
+
+      if (simulatorDisabled) {
+        return {
+          id: r.id,
+          code: r.code,
+          name: r.name,
+          integrationMode: r.integrationMode as unknown as GpsIntegrationMode,
+          requiresApproval: r.requiresApproval,
+          isActive: r.isActive,
+          isSupported: false,
+          unsupportedReason:
+            'Development GPS simulator is disabled in production environments (ENABLE_GPS_SIMULATOR is not enabled).',
+          supportsWebhook: false,
+          supportsPolling: false,
+          supportedProtocols: [...adapter.supportedProtocols],
+          hardwareVerificationStatus: adapter.hardwareVerificationStatus,
+          credentialFields: [],
+          webhookSpec: null,
+          providerDescription: adapter.providerDescription,
+        };
+      }
+
       return {
         id: r.id,
         code: r.code,
@@ -94,12 +286,15 @@ export class GpsService {
         integrationMode: r.integrationMode as unknown as GpsIntegrationMode,
         requiresApproval: r.requiresApproval,
         isActive: r.isActive,
-        ...(adapter
-          ? {
-              supportedProtocols: [...adapter.supportedProtocols],
-              hardwareVerificationStatus: adapter.hardwareVerificationStatus,
-            }
-          : { hardwareVerificationStatus: 'PENDING_HARDWARE_SPEC' as const }),
+        isSupported: true,
+        unsupportedReason: null,
+        supportsWebhook: adapter.supportsWebhook,
+        supportsPolling: adapter.supportsPolling,
+        supportedProtocols: [...adapter.supportedProtocols],
+        hardwareVerificationStatus: adapter.hardwareVerificationStatus,
+        credentialFields: [...adapter.credentialFields],
+        webhookSpec: adapter.webhookSpec,
+        providerDescription: adapter.providerDescription,
       };
     });
   }
@@ -108,22 +303,51 @@ export class GpsService {
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       const rows = await tx.integrationConfig.findMany({
         where: { organizationId: auth.organizationId },
-        include: { provider: true },
+        include: {
+          provider: true,
+          _count: { select: { devices: true } },
+        },
         orderBy: { createdAt: 'desc' },
       });
 
+      const configIds = rows.map((row) => row.id);
+      const audits =
+        configIds.length > 0 && typeof tx.auditLog?.findMany === 'function'
+          ? await tx.auditLog.findMany({
+              where: {
+                organizationId: auth.organizationId,
+                resourceType: 'IntegrationConfig',
+                resourceId: { in: configIds },
+                action: {
+                  in: ['GPS_WEBHOOK_AUTH_FAILED', 'GPS_INTEGRATION_CREDENTIALS_ROTATED'],
+                },
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 100,
+              select: {
+                resourceId: true,
+                action: true,
+                createdAt: true,
+                metadataJson: true,
+              },
+            })
+          : [];
+
+      const auditsByConfig = new Map<
+        string,
+        Array<{ action: string; createdAt: Date; metadataJson?: unknown }>
+      >();
+      for (const audit of audits) {
+        if (!audit.resourceId) continue;
+        const list = auditsByConfig.get(audit.resourceId) ?? [];
+        list.push(audit);
+        auditsByConfig.set(audit.resourceId, list);
+      }
+
       // Never return decrypted credentials or webhookSecretHash.
-      return rows.map((row) => ({
-        id: row.id,
-        organizationId: row.organizationId,
-        providerCode: row.provider.code,
-        providerName: row.provider.name,
-        name: row.name,
-        ownershipMode: row.ownershipMode as unknown as HardwareOwnershipMode,
-        status: row.status,
-        lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
-        createdAt: row.createdAt.toISOString(),
-      }));
+      return rows.map((row) =>
+        this.deriveIntegrationView(row, auditsByConfig.get(row.id) ?? []),
+      );
     });
   }
 
@@ -133,7 +357,11 @@ export class GpsService {
   ): Promise<IntegrationConfigView> {
     const providerCode = dto.providerCode.trim().toUpperCase();
     const adapter = this.adapterRegistry.get(providerCode);
-    adapter.validateCredentials(dto.credentials);
+    if (adapter.hardwareVerificationStatus === 'PENDING_HARDWARE_SPEC') {
+      throw new BadRequestException(
+        `GPS provider ${providerCode} is not yet supported for onboarding.`,
+      );
+    }
 
     const provider = await this.prisma.gpsProvider.findUnique({
       where: { code: providerCode },
@@ -142,9 +370,14 @@ export class GpsService {
       throw new NotFoundException(`GPS provider ${providerCode} is not available.`);
     }
 
+    if (this.isSimulatorDisabledInProduction(provider.integrationMode)) {
+      throw new ForbiddenException('GPS simulator is disabled in production environments.');
+    }
+
+    const normalizedCredentials = this.normalizeAdapterCredentials(adapter, dto.credentials);
     const webhookSecret =
-      typeof dto.credentials['webhookSecret'] === 'string'
-        ? dto.credentials['webhookSecret']
+      typeof normalizedCredentials['webhookSecret'] === 'string'
+        ? normalizedCredentials['webhookSecret']
         : null;
     const webhookSecretHash = webhookSecret
       ? this.encryptionService.hashOpaqueToken(webhookSecret)
@@ -158,7 +391,7 @@ export class GpsService {
           name: dto.name.trim(),
           ownershipMode: dto.ownershipMode as unknown as PrismaHardwareOwnershipMode,
           credentialsEncrypted: this.encryptionService.encryptSecret(
-            JSON.stringify(dto.credentials),
+            JSON.stringify(normalizedCredentials),
             `${auth.organizationId}:${providerCode}`,
           ),
           webhookSecretHash,
@@ -173,21 +406,202 @@ export class GpsService {
           action: 'GPS_INTEGRATION_CONFIGURED',
           resourceType: 'IntegrationConfig',
           resourceId: created.id,
-          metadata: { providerCode, ownershipMode: dto.ownershipMode },
+          metadata: {
+            providerCode,
+            ownershipMode: dto.ownershipMode,
+            credentialFieldKeys: Object.keys(normalizedCredentials),
+          },
+        },
+        tx,
+      );
+
+      return this.deriveIntegrationView(created, []);
+    });
+  }
+
+  async updateIntegrationCredentials(
+    auth: AuthContext,
+    integrationId: string,
+    dto: UpdateIntegrationCredentialsDto,
+  ): Promise<IntegrationConfigView> {
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const existing = await tx.integrationConfig.findFirst({
+        where: { id: integrationId, organizationId: auth.organizationId },
+        include: { provider: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('Integration configuration not found.');
+      }
+
+      const providerCode = existing.provider.code;
+      const adapter = this.adapterRegistry.get(providerCode);
+      if (
+        !existing.provider.isActive ||
+        adapter.hardwareVerificationStatus === 'PENDING_HARDWARE_SPEC'
+      ) {
+        throw new BadRequestException(
+          `GPS provider ${providerCode} is not supported for credential configuration.`,
+        );
+      }
+      if (this.isSimulatorDisabledInProduction(existing.provider.integrationMode)) {
+        throw new ForbiddenException('GPS simulator is disabled in production environments.');
+      }
+
+      const normalizedCredentials = this.normalizeAdapterCredentials(adapter, dto.credentials);
+      const webhookSecret =
+        typeof normalizedCredentials['webhookSecret'] === 'string'
+          ? normalizedCredentials['webhookSecret']
+          : null;
+      const webhookSecretHash = webhookSecret
+        ? this.encryptionService.hashOpaqueToken(webhookSecret)
+        : null;
+
+      const updated = await tx.integrationConfig.update({
+        where: { id: existing.id },
+        data: {
+          credentialsEncrypted: this.encryptionService.encryptSecret(
+            JSON.stringify(normalizedCredentials),
+            `${auth.organizationId}:${providerCode}`,
+          ),
+          webhookSecretHash,
+        },
+        include: { provider: true },
+      });
+
+      const rotatedAt = new Date();
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'GPS_INTEGRATION_CREDENTIALS_ROTATED',
+          resourceType: 'IntegrationConfig',
+          resourceId: updated.id,
+          metadata: {
+            providerCode,
+            credentialFieldKeys: Object.keys(normalizedCredentials),
+          },
+        },
+        tx,
+      );
+
+      return this.deriveIntegrationView(updated, [
+        {
+          action: 'GPS_INTEGRATION_CREDENTIALS_ROTATED',
+          createdAt: rotatedAt,
+          metadataJson: {},
+        },
+      ]);
+    });
+  }
+
+  async verifyIntegration(
+    auth: AuthContext,
+    integrationId: string,
+  ): Promise<IntegrationVerificationResult> {
+    const checkedAt = new Date().toISOString();
+
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const row = await tx.integrationConfig.findFirst({
+        where: { id: integrationId, organizationId: auth.organizationId },
+        include: { provider: true },
+      });
+      if (!row) {
+        throw new NotFoundException('Integration configuration not found.');
+      }
+
+      const adapter = this.adapterRegistry.find(row.provider.code);
+      let credentialCheckError: string | null = null;
+
+      if (
+        adapter &&
+        row.provider.isActive &&
+        adapter.hardwareVerificationStatus !== 'PENDING_HARDWARE_SPEC' &&
+        !this.isSimulatorDisabledInProduction(row.provider.integrationMode)
+      ) {
+        try {
+          const decryptedRaw = this.encryptionService.decryptSecret(
+            row.credentialsEncrypted,
+            `${auth.organizationId}:${row.provider.code}`,
+          );
+          const parsed = JSON.parse(decryptedRaw) as Record<string, unknown>;
+          const normalized = this.normalizeAdapterCredentials(adapter, parsed);
+
+          if (adapter.supportsWebhook) {
+            const secret = normalized['webhookSecret'];
+            const expectedHash = secret
+              ? this.encryptionService.hashOpaqueToken(secret)
+              : null;
+            const rawSecret = parsed['webhookSecret'];
+            const legacyRawHash =
+              typeof rawSecret === 'string'
+                ? this.encryptionService.hashOpaqueToken(rawSecret)
+                : null;
+            const hashMatches =
+              Boolean(expectedHash && row.webhookSecretHash === expectedHash) ||
+              Boolean(legacyRawHash && row.webhookSecretHash === legacyRawHash);
+            if (!hashMatches) {
+              credentialCheckError =
+                'Stored webhook secret hash mismatch; rotate webhook credentials to restore verification.';
+            }
+          }
+        } catch (err) {
+          credentialCheckError =
+            err instanceof BadRequestException
+              ? err.message
+              : 'Stored encrypted credentials could not be decrypted or failed provider validation.';
+        }
+      }
+
+      const auditTrail =
+        typeof tx.auditLog?.findMany === 'function'
+          ? await tx.auditLog.findMany({
+              where: {
+                organizationId: auth.organizationId,
+                resourceType: 'IntegrationConfig',
+                resourceId: row.id,
+                action: {
+                  in: ['GPS_WEBHOOK_AUTH_FAILED', 'GPS_INTEGRATION_CREDENTIALS_ROTATED'],
+                },
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 25,
+              select: {
+                action: true,
+                createdAt: true,
+                metadataJson: true,
+              },
+            })
+          : [];
+
+      const view = this.deriveIntegrationView(row, auditTrail, credentialCheckError);
+      const connectionStatus = view.connectionStatus ?? 'SAVED_UNVERIFIED';
+      const verified = connectionStatus === 'VERIFIED';
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'GPS_INTEGRATION_VERIFICATION_CHECKED',
+          resourceType: 'IntegrationConfig',
+          resourceId: row.id,
+          metadata: {
+            providerCode: row.provider.code,
+            connectionStatus,
+            verified,
+          },
         },
         tx,
       );
 
       return {
-        id: created.id,
-        organizationId: created.organizationId,
-        providerCode: created.provider.code,
-        providerName: created.provider.name,
-        name: created.name,
-        ownershipMode: created.ownershipMode as unknown as HardwareOwnershipMode,
-        status: created.status,
-        lastSyncedAt: created.lastSyncedAt?.toISOString() ?? null,
-        createdAt: created.createdAt.toISOString(),
+        integrationId: row.id,
+        providerCode: row.provider.code,
+        connectionStatus,
+        verified,
+        checkedAt,
+        detail: view.connectionStatusDetail ?? '',
+        webhookIngestPath: view.webhookIngestPath ?? null,
+        webhookSpec: view.webhookSpec ?? null,
       };
     });
   }

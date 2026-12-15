@@ -10,6 +10,7 @@ import {
   Param,
   ParseEnumPipe,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Req,
@@ -25,6 +26,7 @@ import {
   GpsDeviceView,
   GpsProviderCatalogView,
   IntegrationConfigView,
+  type IntegrationVerificationResult,
   LiveVehicleTrackingView,
   NormalizedTelemetry,
   PermissionCode,
@@ -42,6 +44,7 @@ import {
   PairGpsDeviceDto,
   RegisterGpsDeviceDto,
   SimulatorTickDto,
+  UpdateIntegrationCredentialsDto,
   VehiclePlaybackQueryDto,
   ViewportSpatialQueryDto,
 } from './dto/gps.dto';
@@ -113,6 +116,30 @@ export class GpsController {
     @Body() dto: CreateIntegrationConfigDto,
   ): Promise<IntegrationConfigView> {
     return this.gpsService.createIntegration(auth, dto);
+  }
+
+  @Patch('integrations/:id/credentials')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
+  @ApiOperation({ summary: 'Rotate or update encrypted credentials for an existing GPS integration' })
+  async updateIntegrationCredentials(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateIntegrationCredentialsDto,
+  ): Promise<IntegrationConfigView> {
+    return this.gpsService.updateIntegrationCredentials(auth, id, dto);
+  }
+
+  @Post('integrations/:id/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
+  @ApiOperation({ summary: 'Verify stored GPS integration configuration and live connection state' })
+  async verifyIntegration(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<IntegrationVerificationResult> {
+    return this.gpsService.verifyIntegration(auth, id);
   }
 
   @Get('devices')

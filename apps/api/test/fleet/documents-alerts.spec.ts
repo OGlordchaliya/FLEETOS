@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { AlertPriority, AlertType, AuthContext, DocumentEntityType, PermissionCode, Role } from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 import { AlertsService } from '../../src/alerts/alerts.service';
@@ -25,7 +25,10 @@ describe('Documents Validation & Alert Deduplication', () => {
     }));
     const prisma = {
       runInTenantTransaction: vi.fn((_orgId: string, fn: (t: unknown) => Promise<unknown>) =>
-        fn({ document: { create: createMock } }),
+        fn({
+          vehicle: { findFirst: vi.fn().mockResolvedValue({ id: '22222222-2222-2222-2222-222222222222' }) },
+          document: { create: createMock },
+        }),
       ),
     } as unknown as PrismaService;
 
@@ -56,6 +59,48 @@ describe('Documents Validation & Alert Deduplication', () => {
 
     const createdArg = createMock.mock.calls[0]?.[0]?.data as { storageKey: string };
     expect(createdArg.storageKey.startsWith(`org/${auth.organizationId}/docs/`)).toBe(true);
+  });
+
+  it('rejects missing or cross-tenant entityId references before creating document metadata', async () => {
+    const createMock = vi.fn();
+    const prisma = {
+      runInTenantTransaction: vi.fn((_orgId: string, fn: (t: unknown) => Promise<unknown>) =>
+        fn({
+          vehicle: { findFirst: vi.fn().mockResolvedValue(null) },
+          driver: { findFirst: vi.fn().mockResolvedValue(null) },
+          fuelRecord: { findFirst: vi.fn().mockResolvedValue(null) },
+          maintenanceRecord: { findFirst: vi.fn().mockResolvedValue(null) },
+          document: { create: createMock },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const documentsService = new DocumentsService(
+      prisma,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+
+    const foreignId = '99999999-9999-4999-8999-999999999999';
+    for (const entityType of [
+      DocumentEntityType.VEHICLE,
+      DocumentEntityType.DRIVER,
+      DocumentEntityType.FUEL,
+      DocumentEntityType.MAINTENANCE,
+      DocumentEntityType.ORGANIZATION,
+    ]) {
+      await expect(
+        documentsService.register(auth, {
+          entityType,
+          entityId: foreignId,
+          title: 'Cross-tenant Ref',
+          category: 'COMPLIANCE',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+        }),
+      ).rejects.toThrow(NotFoundException);
+    }
+
+    expect(createMock).not.toHaveBeenCalled();
   });
 
   it('deduplicates active alerts sharing the same dedupKey', async () => {
