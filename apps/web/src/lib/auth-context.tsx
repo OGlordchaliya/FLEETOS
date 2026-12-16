@@ -36,6 +36,19 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const AUTH_SYNC_CHANNEL = 'fleetos-auth-sync';
+
+function postAuthSyncEvent(type: 'org_switched' | 'logout'): void {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+  try {
+    const channel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
+    channel.postMessage({ type });
+    channel.close();
+  } catch {
+    // Non-fatal fallback when BroadcastChannel is unavailable/blocked
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<AuthSessionState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -80,6 +93,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
+      channel.onmessage = (event: MessageEvent<{ type?: string }>) => {
+        if (event.data?.type === 'logout') {
+          setSession(null);
+        } else if (event.data?.type === 'org_switched') {
+          // Re-hydrate from HTTP-only refresh cookie so sibling tabs never keep stale tenant state (zero tokens transmitted).
+          void refreshSession();
+        }
+      };
+    } catch {
+      channel = null;
+    }
+    return () => {
+      channel?.close();
+    };
   }, [refreshSession]);
 
   const applyLoginOutcome = useCallback(
@@ -127,6 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
     setSession(null);
+    postAuthSyncEvent('logout');
   }, [session]);
 
   const switchOrganization = useCallback(
@@ -139,6 +174,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       const next = await hydrateMe(res.accessToken);
       setSession(next);
+      postAuthSyncEvent('org_switched');
     },
     [hydrateMe, session],
   );

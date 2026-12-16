@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { PlanTier, PrismaClient, RoleCode } from '@prisma/client';
 import { AuthContext, DocumentEntityType, DocumentScanStatus, PermissionCode, Role } from '@fleetos/shared-types';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -249,6 +250,108 @@ describeStorage('M-03 Live MinIO / S3-Compatible Object Storage Integration Suit
       expect(rows.size).toBe(rowsBefore);
     } finally {
       process.env.S3_ENDPOINT = prevEndpoint;
+    }
+  });
+
+  it('F-01: persists Document metadata in real PostgreSQL (fleetos_app RLS) paired with live MinIO object upload, presigned GET & delete', async () => {
+    const adminUrl = process.env.FLEETOS_ADMIN_DATABASE_URL?.trim();
+    const appUrl = process.env.APP_DATABASE_URL?.trim();
+    if (!adminUrl || !appUrl) {
+      throw new Error('FLEETOS_ADMIN_DATABASE_URL and APP_DATABASE_URL are required for F-01 DB+MinIO test.');
+    }
+
+    const adminPrisma = new PrismaClient({ datasources: { db: { url: adminUrl } } });
+    const appPrisma = new PrismaService({ datasources: { db: { url: appUrl } } });
+    const pgOrgA = 'c1111111-1111-4111-8111-111111111111';
+    const pgOrgB = 'c2222222-2222-4222-8222-222222222222';
+    const pgUserA = 'ca111111-1111-4111-8111-111111111111';
+    const pgUserB = 'cb222222-2222-4222-8222-222222222222';
+    const pgVehA = 'c3333333-3333-4333-8333-333333333333';
+
+    await adminPrisma.$connect();
+    await appPrisma.$connect();
+    try {
+      await adminPrisma.organization.deleteMany({ where: { id: { in: [pgOrgA, pgOrgB] } } });
+      await adminPrisma.user.deleteMany({ where: { id: { in: [pgUserA, pgUserB] } } });
+      const ownerRole = await adminPrisma.role.findUniqueOrThrow({ where: { code: RoleCode.ORG_OWNER } });
+      await adminPrisma.organization.createMany({
+        data: [
+          { id: pgOrgA, name: 'Phase F Org A', slug: 'phase-f-org-a', status: 'ACTIVE' },
+          { id: pgOrgB, name: 'Phase F Org B', slug: 'phase-f-org-b', status: 'ACTIVE' },
+        ],
+      });
+      await adminPrisma.subscription.createMany({
+        data: [
+          { organizationId: pgOrgA, planTier: PlanTier.FREE_TRIAL, status: 'ACTIVE', maxVehicles: 5, maxUsers: 5, maxGpsDevices: 5 },
+          { organizationId: pgOrgB, planTier: PlanTier.FREE_TRIAL, status: 'ACTIVE', maxVehicles: 5, maxUsers: 5, maxGpsDevices: 5 },
+        ],
+      });
+      await adminPrisma.user.createMany({
+        data: [
+          { id: pgUserA, email: 'owner-a@phase-f.test', passwordHash: 'argon2-test', fullName: 'Owner A', status: 'ACTIVE' },
+          { id: pgUserB, email: 'owner-b@phase-f.test', passwordHash: 'argon2-test', fullName: 'Owner B', status: 'ACTIVE' },
+        ],
+      });
+      await adminPrisma.organizationMembership.createMany({
+        data: [
+          { organizationId: pgOrgA, userId: pgUserA, roleId: ownerRole.id, status: 'ACTIVE' },
+          { organizationId: pgOrgB, userId: pgUserB, roleId: ownerRole.id, status: 'ACTIVE' },
+        ],
+      });
+      await adminPrisma.vehicle.create({
+        data: {
+          id: pgVehA,
+          organizationId: pgOrgA,
+          registrationNumber: 'DL-01-F001',
+          name: 'Doc Vehicle',
+          vehicleType: 'Truck',
+          manufacturer: 'Tata',
+          model: 'Ultra',
+          year: 2025,
+        },
+      });
+
+      const scanner = new VirusScannerService();
+      scanner.setAdapter({
+        engineName: 'ci-clean-stub',
+        scanBuffer: async () => ({ status: DocumentScanStatus.CLEAN, engine: 'ci-clean-stub', detail: 'OK' }),
+      });
+      const realService = new DocumentsService(appPrisma, new AuditService(appPrisma), storage, scanner);
+      const pgAuthA: AuthContext = { ...authA, userId: pgUserA, organizationId: pgOrgA };
+      const pgAuthB: AuthContext = { ...authB, userId: pgUserB, organizationId: pgOrgB };
+      const bytes = Buffer.from(`%PDF-1.7\nPhase F real DB+MinIO ${Date.now()}\n%%EOF`);
+
+      const doc = await realService.upload(pgAuthA, {
+        entityType: DocumentEntityType.VEHICLE,
+        entityId: pgVehA,
+        title: 'RC Certificate.pdf',
+        category: 'REGISTRATION',
+        mimeType: 'application/pdf',
+        contentBase64: bytes.toString('base64'),
+      });
+      expect(doc.sha256Hex).toBe(createHash('sha256').update(bytes).digest('hex'));
+
+      // Tenant B RLS blocks listing, download URL, and delete
+      expect(await realService.list(pgAuthB)).toHaveLength(0);
+      await expect(realService.getDownloadUrl(pgAuthB, doc.id)).rejects.toThrow(NotFoundException);
+      await expect(realService.remove(pgAuthB, doc.id)).rejects.toThrow(NotFoundException);
+
+      // Tenant A retrieves real bytes via presigned URL & deletes both MinIO object and DB row
+      const dl = await realService.getDownloadUrl(pgAuthA, doc.id, 120);
+      const res = await fetch(dl.url);
+      expect(res.status).toBe(200);
+      expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+
+      const dbRow = await adminPrisma.document.findUniqueOrThrow({ where: { id: doc.id } });
+      expect(dbRow.storageBucket).toBe(process.env.S3_BUCKET);
+      expect(await realService.remove(pgAuthA, doc.id)).toEqual({ deleted: true });
+      expect(await adminPrisma.document.findUnique({ where: { id: doc.id } })).toBeNull();
+      expect((await storage.headObject(pgOrgA, dbRow.storageKey)).exists).toBe(false);
+    } finally {
+      await adminPrisma.organization.deleteMany({ where: { id: { in: [pgOrgA, pgOrgB] } } });
+      await adminPrisma.user.deleteMany({ where: { id: { in: [pgUserA, pgUserB] } } });
+      await adminPrisma.$disconnect();
+      await appPrisma.$disconnect();
     }
   });
 });

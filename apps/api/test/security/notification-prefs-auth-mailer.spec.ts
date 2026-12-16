@@ -7,7 +7,7 @@ import { AuthService } from '../../src/auth/auth.service';
 import { PasswordService } from '../../src/auth/password.service';
 import { EncryptionService } from '../../src/common/crypto/encryption.service';
 import { MailerService } from '../../src/notifications/mailer.service';
-import { NotificationPreferencesService } from '../../src/notifications/notification-preferences.service';
+import { meetsMinimumPriority, NotificationPreferencesService } from '../../src/notifications/notification-preferences.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 
 describe('Wave 3: Notification Preferences & Auth Mailer Wiring (K-01 / K-02)', () => {
@@ -208,5 +208,13 @@ describe('Wave 3: Notification Preferences & Auth Mailer Wiring (K-01 / K-02)', 
     const res = await service.requestEmailVerification(auth, meta);
     expect(res).toEqual({ issued: true });
     expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('K-02: meetsMinimumPriority enforces alert priority thresholds deterministically', () => {
+    expect(meetsMinimumPriority(AlertPriority.LOW, AlertPriority.MEDIUM)).toBe(false);
+    expect(meetsMinimumPriority(AlertPriority.MEDIUM, AlertPriority.MEDIUM)).toBe(true);
+    expect(meetsMinimumPriority(AlertPriority.HIGH, AlertPriority.MEDIUM)).toBe(true);
+    expect(meetsMinimumPriority(AlertPriority.CRITICAL, AlertPriority.HIGH)).toBe(true);
+    expect(meetsMinimumPriority(AlertPriority.HIGH, AlertPriority.CRITICAL)).toBe(false);
   });
 });

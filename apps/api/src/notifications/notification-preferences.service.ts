@@ -12,6 +12,20 @@ export interface NotificationPreferenceView {
   updatedAt: string | null;
 }
 
+const PRIORITY_RANK: Record<AlertPriority, number> = {
+  [AlertPriority.LOW]: 1,
+  [AlertPriority.MEDIUM]: 2,
+  [AlertPriority.HIGH]: 3,
+  [AlertPriority.CRITICAL]: 4,
+};
+
+/**
+ * Pure policy check used by alert/email/push dispatchers to honor stored user minimum priority thresholds.
+ */
+export function meetsMinimumPriority(alertPriority: AlertPriority, minPriority: AlertPriority): boolean {
+  return (PRIORITY_RANK[alertPriority] ?? 0) >= (PRIORITY_RANK[minPriority] ?? 0);
+}
+
 @Injectable()
 export class NotificationPreferencesService {
   constructor(

@@ -241,7 +241,7 @@ jobs:
                 ].join("\n") + "\n",
               );
             }
-            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 24) {
+            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 27) {
               console.error(`Integration gate failed: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
               process.exit(1);
             }
@@ -260,15 +260,23 @@ jobs:
           mkdir -p "$BACKUP_DIR"
           ADMIN_PG_URL="$(printf '%s' "${FLEETOS_ADMIN_DATABASE_URL}" | sed -E 's/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//g; s/[?&]$//')"
           RESTORE_URL="$(printf '%s' "${ADMIN_PG_URL}" | sed 's|/fleetos_test|/fleetos_restore_check|')"
-          {
+          (
+            set -euo pipefail
             DATABASE_URL="${ADMIN_PG_URL}" bash infra/scripts/backup-postgres.sh
             DUMP_FILE="$(ls -1t "${BACKUP_DIR}"/fleetos_*.dump | head -n 1)"
             psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
             psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE "fleetos_restore_check";'
             TARGET_DATABASE_URL="${RESTORE_URL}" CONFIRM_RESTORE=YES_RESTORE_TARGET_DB bash infra/scripts/restore-postgres.sh "${DUMP_FILE}"
-            psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -c "SELECT PostGIS_Version(); SELECT count(*) AS rls_table_count FROM pg_tables WHERE schemaname='public' AND rowsecurity=true;"
+            VERIFY_OUT="$(psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -tA -c "SELECT 'postgis=' || PostGIS_Version() || ' rls_tables=' || (SELECT count(*) FROM pg_tables WHERE schemaname='public' AND rowsecurity=true) || ' force_rls=' || (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relforcerowsecurity=true) || ' roles=' || (SELECT count(*) FROM roles);")"
+            echo "M-01 verified: ${VERIFY_OUT}"
+            echo "::notice title=M-01 Restore Drill::${VERIFY_OUT}"
+            RLS_COUNT="$(printf '%s' "${VERIFY_OUT}" | sed -E 's/.*rls_tables=([0-9]+).*/\1/')"
+            if [ "${RLS_COUNT:-0}" -lt 29 ]; then
+              echo "ERROR: Expected >=29 RLS tables after restore, got ${RLS_COUNT:-0}" >&2
+              exit 1
+            fi
             psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
-          } > /tmp/m01.log 2>&1 || {
+          ) > /tmp/m01.log 2>&1 || {
             cat /tmp/m01.log
             ERR_MSG="$(tail -c 700 /tmp/m01.log | tr '\r\n' '  ' | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
             echo "::error title=M-01 Restore Drill Failed::${ERR_MSG}"
