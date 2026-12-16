@@ -1,6 +1,6 @@
 # FleetOS — Complete Codebase Audit
 
-> **Archival Snapshot Notice (2026-12-06):** Phase B audit snapshot prior to Phase C implementation. Current issue-by-issue verification (`A-01`–`M-06`, including technically complete `C-01`–`C-21` on CI Run `48230297702` — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**) is maintained in [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), [PROJECT_STATUS.md](./PROJECT_STATUS.md), and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md).
+> **Archival Snapshot Notice (Updated 2026-12-17):** Historical Phase B snapshot (2026-12-06). Superseded by [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), [PROJECT_STATUS.md](./PROJECT_STATUS.md), [CROSS_PHASE_REMEDIATION_REPORT.md](./CROSS_PHASE_REMEDIATION_REPORT.md), and [REMAINING_QUALIFICATIONS.md](./REMAINING_QUALIFICATIONS.md) — latest verified commit `8e2c73e` / CI Run `49883347111` (`completed / success`, `27/27` live specs + `M-01` restore drill `postgis=3.4 rls_tables=29 force_rls=29 roles=10`).
 
 **Audit Date:** 2026-12-06  
 **Verified Baseline CI Revision:** `6cf0d97` (GitHub Actions Run `47532646302`, 25-table PostgreSQL RLS PASS across Steps 1–12; `47531384409` / `a416d13` earlier baseline PASS) + local Phase B final hardening (`migration 0006`, `fleetos_auth`, ephemeral CI secrets, atomic `webhook_receipts` transaction)  

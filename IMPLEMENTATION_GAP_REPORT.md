@@ -1,6 +1,6 @@
 # FleetOS — Implementation Gap Report
 
-> **Archival Snapshot Notice (2026-12-06):** Pre-Phase C gap snapshot. Phase B (`47751458291`) and Phase C (`C-01`–`C-21`, CI Run `48230297702` — **`PHASE C READY FOR PROJECT OWNER ACCEPTANCE — AWAITING EXPLICIT APPROVAL.`**) technical remediation are complete; see [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md) and [PROJECT_STATUS.md](./PROJECT_STATUS.md) for current Phase D–M tracking.
+> **Archival Snapshot Notice (Updated 2026-12-17):** Historical pre-Phase C gap snapshot (2026-12-06). Current remaining gaps and prioritized P0–P3 qualifications are tracked in [REMAINING_QUALIFICATIONS.md](./REMAINING_QUALIFICATIONS.md), [CROSS_PHASE_REMEDIATION_REPORT.md](./CROSS_PHASE_REMEDIATION_REPORT.md), and [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md) (latest verified commit `8e2c73e` / CI Run `49883347111`).
 
 **Date:** 2026-12-06
 
