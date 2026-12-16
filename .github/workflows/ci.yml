@@ -96,7 +96,14 @@ jobs:
         run: npm test
 
       - name: Run real-browser MapLibre WebGL smoke test
-        run: FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre
+        run: |
+          FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre > /tmp/smoke.log 2>&1 || {
+            cat /tmp/smoke.log
+            ERR_MSG="$(tail -c 600 /tmp/smoke.log | tr '\r\n' '  ')"
+            echo "::error title=MapLibre Smoke Failed::${ERR_MSG}"
+            exit 1
+          }
+          cat /tmp/smoke.log
 
       - name: Provision ephemeral restricted DB roles, MinIO bucket and run live RLS, PostGIS, Redis & MinIO suite
         run: |
