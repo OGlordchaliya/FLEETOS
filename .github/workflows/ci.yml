@@ -258,10 +258,12 @@ jobs:
         run: |
           export BACKUP_DIR=/tmp/fleetos-backups
           mkdir -p "$BACKUP_DIR"
-          DATABASE_URL="${FLEETOS_ADMIN_DATABASE_URL}" bash infra/scripts/backup-postgres.sh
+          ADMIN_PG_URL="$(printf '%s' "${FLEETOS_ADMIN_DATABASE_URL}" | sed -E 's/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//g; s/[?&]$//')"
+          DATABASE_URL="${ADMIN_PG_URL}" bash infra/scripts/backup-postgres.sh
           DUMP_FILE="$(ls -1t "${BACKUP_DIR}"/fleetos_*.dump | head -n 1)"
-          RESTORE_URL="$(echo "${FLEETOS_ADMIN_DATABASE_URL}" | sed 's|/fleetos_test|/fleetos_restore_check|')"
-          psql "${FLEETOS_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check"; CREATE DATABASE "fleetos_restore_check";'
+          RESTORE_URL="$(printf '%s' "${ADMIN_PG_URL}" | sed 's|/fleetos_test|/fleetos_restore_check|')"
+          psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
+          psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE "fleetos_restore_check";'
           TARGET_DATABASE_URL="${RESTORE_URL}" CONFIRM_RESTORE=YES_RESTORE_TARGET_DB bash infra/scripts/restore-postgres.sh "${DUMP_FILE}"
-          psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -c "SELECT PostGIS_Version(); SELECT count(*) FROM pg_tables WHERE schemaname='public' AND rowsecurity=true;"
-          psql "${FLEETOS_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
+          psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -c "SELECT PostGIS_Version(); SELECT count(*) AS rls_table_count FROM pg_tables WHERE schemaname='public' AND rowsecurity=true;"
+          psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
