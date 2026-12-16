@@ -109,12 +109,14 @@ jobs:
           echo "::add-mask::${MINIO_USER}"
           echo "::add-mask::${MINIO_PASS}"
           FLEETOS_APP_DB_PASSWORD="${APP_PW}" FLEETOS_AUTH_DB_PASSWORD="${AUTH_PW}" bash infra/scripts/provision-db-roles.sh
+          mkdir -p /tmp/minio-ci-data && chmod 777 /tmp/minio-ci-data
           docker run -d --name fleetos-minio-ci \
             -p 127.0.0.1:9000:9000 \
+            -v /tmp/minio-ci-data:/data \
             -e MINIO_ROOT_USER="${MINIO_USER}" \
             -e MINIO_ROOT_PASSWORD="${MINIO_PASS}" \
-            minio/minio:latest server /data
-          trap 'docker rm -f fleetos-minio-ci >/dev/null 2>&1 || true' EXIT
+            chainguard/minio:latest server /data
+          trap 'docker rm -f fleetos-minio-ci >/dev/null 2>&1 || true; rm -rf /tmp/minio-ci-data >/dev/null 2>&1 || true' EXIT
           export S3_ENDPOINT="http://127.0.0.1:9000"
           export S3_BUCKET="fleetos-test-docs"
           export S3_REGION="us-east-1"
@@ -129,12 +131,16 @@ jobs:
               const key = process.env.S3_ACCESS_KEY_ID;
               const secret = process.env.S3_SECRET_ACCESS_KEY;
               const region = process.env.S3_REGION;
+              let ready = false;
               for (let i = 0; i < 30; i++) {
                 try {
                   const health = await fetch(`${endpoint}/minio/health/live`);
-                  if (health.ok) break;
+                  if (health.ok) { ready = true; break; }
                 } catch {}
                 await new Promise((r) => setTimeout(r, 1000));
+              }
+              if (!ready) {
+                throw new Error("MinIO health endpoint did not become ready within 30s");
               }
               const now = new Date();
               const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");

@@ -42,7 +42,7 @@ services:
       - '127.0.0.1:8025:8025'
 
   minio:
-    image: minio/minio:latest
+    image: chainguard/minio:latest
     container_name: fleetos-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -54,11 +54,6 @@ services:
       - '127.0.0.1:9001:9001'
     volumes:
       - fleetos_miniodata:/data
-    healthcheck:
-      test: ['CMD', 'mc', 'ready', 'local']
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
 volumes:
   fleetos_pgdata:
