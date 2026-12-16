@@ -183,59 +183,70 @@ jobs:
           export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
           export AUTH_DATABASE_URL="postgresql://fleetos_auth:${AUTH_PW}@localhost:5432/fleetos_test?schema=public"
           export DATABASE_URL="${APP_DATABASE_URL}"
-          TEST_EXIT=0
-          npm run test:rls --workspace @fleetos/api -- --reporter=default --reporter=json --outputFile=/tmp/integration-results.json > /tmp/test-rls.log 2>&1 || TEST_EXIT=$?
-          cat /tmp/test-rls.log
-          if [ ! -f /tmp/integration-results.json ]; then
-            HEAD_ERR="$(grep -E 'FAIL|Error:|ERR_|× |Test Files|Tests ' /tmp/test-rls.log | head -n 12 | tr '\r\n' '  ' | cut -c 1-700 | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
-            TAIL_MSG="$(tail -c 400 /tmp/test-rls.log | tr '\r\n' '  ' | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
-            echo "::error title=Vitest Exited Without JSON (exit=${TEST_EXIT})::${HEAD_ERR} || TAIL: ${TAIL_MSG}"
-            exit 1
-          fi
+          OVERALL_EXIT=0
           node -e '
             const fs = require("node:fs");
-            const report = JSON.parse(fs.readFileSync("/tmp/integration-results.json", "utf8"));
-            const total = report.numTotalTests ?? 0;
-            const passed = report.numPassedTests ?? 0;
-            const failed = report.numFailedTests ?? 0;
-            const pending = report.numPendingTests ?? 0;
-            const todo = report.numTodoTests ?? 0;
-            console.log(`Live integration summary: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
-            const suiteSummary = (report.testResults || []).map((suite) => {
-              const rel = (suite.name || "").split("/apps/api/")[1] || suite.name;
-              const passCount = (suite.assertionResults || []).filter((a) => a.status === "passed").length;
-              const nonPassCount = (suite.assertionResults || []).filter((a) => a.status !== "passed").length;
-              if (suite.status === "failed") {
-                const msg = String(suite.message || "").replace(/[\r\n]+/g, " ").slice(0, 300);
-                if (msg) console.log(`::error title=Suite Failed (${rel})::${msg}`);
-                for (const a of (suite.assertionResults || []).filter((x) => x.status === "failed")) {
-                  const fm = String((a.failureMessages || [])[0] || "failed").replace(/[\r\n]+/g, " ").slice(0, 380);
-                  console.log(`::error title=Spec Failed (${rel})::${a.fullName} :: ${fm}`);
+            const path = require("node:path");
+            const { spawnSync } = require("node:child_process");
+            const dir = "apps/api/test/integration";
+            const files = fs.readdirSync(dir).filter((f) => f.endsWith(".spec.ts")).sort();
+            let total = 0, passed = 0, failed = 0, pending = 0, todo = 0;
+            const summary = [];
+            const mdRows = [];
+            let anyFail = false;
+            files.forEach((file, idx) => {
+              const outFile = `/tmp/int-res-${idx}.json`;
+              const rel = `test/integration/${file}`;
+              const r = spawnSync("npx", ["vitest", "run", rel, "--pool=forks", "--reporter=default", "--reporter=json", `--outputFile=${outFile}`], {
+                cwd: "apps/api",
+                encoding: "utf8",
+                env: process.env,
+              });
+              process.stdout.write(`\n=== ${rel} (exit=${r.status}) ===\n${r.stdout || ""}${r.stderr || ""}\n`);
+              if (!fs.existsSync(outFile)) {
+                anyFail = true;
+                const combined = `${r.stdout || ""}\n${r.stderr || ""}`.replace(/(?:\/\/[^:@\/\s]+:)[^@\/\s]+@/g, "//***:***@").replace(/[\r\n]+/g, " ").slice(0, 500);
+                console.log(`::error title=Suite Crash (${rel} exit=${r.status})::${combined}`);
+                summary.push(`${rel}: CRASH(exit=${r.status})`);
+                mdRows.push(`- \`${rel}\`: CRASH (exit=${r.status})`);
+                return;
+              }
+              const rep = JSON.parse(fs.readFileSync(outFile, "utf8"));
+              const t = rep.numTotalTests ?? 0;
+              const p = rep.numPassedTests ?? 0;
+              const f = rep.numFailedTests ?? 0;
+              const s = rep.numPendingTests ?? 0;
+              const td = rep.numTodoTests ?? 0;
+              total += t; passed += p; failed += f; pending += s; todo += td;
+              if (!rep.success || f > 0 || s > 0 || td > 0 || r.status !== 0) {
+                anyFail = true;
+                for (const suite of (rep.testResults || [])) {
+                  for (const a of (suite.assertionResults || []).filter((x) => x.status === "failed")) {
+                    const fm = String((a.failureMessages || [])[0] || "failed").replace(/[\r\n]+/g, " ").slice(0, 380);
+                    console.log(`::error title=Spec Failed (${rel})::${a.fullName} :: ${fm}`);
+                  }
                 }
               }
-              return `${rel}: ${passCount} passed, ${nonPassCount} non-passed`;
+              summary.push(`${rel}: ${p} passed, ${t - p} non-passed`);
+              mdRows.push(`- \`${rel}\`: ${rep.success && r.status === 0 ? "passed" : "failed"} (${p}/${t} passed)`);
             });
-            console.log(`::notice title=Live Integration Suite::total=${total} passed=${passed} failed=${failed} skipped=${pending} todo=${todo} | ${suiteSummary.join(" | ")}`);
+            console.log(`::notice title=Live Integration Suite::total=${total} passed=${passed} failed=${failed} skipped=${pending} todo=${todo} | ${summary.join(" | ")}`);
             if (process.env.GITHUB_STEP_SUMMARY) {
-              const rows = (report.testResults || []).map((suite) => {
-                const rel = (suite.name || "").split("/apps/api/")[1] || suite.name;
-                return `- \`${rel}\`: ${suite.status} (${(suite.assertionResults || []).length} specs)`;
-              });
               fs.appendFileSync(
                 process.env.GITHUB_STEP_SUMMARY,
                 [
                   "### Live PostgreSQL + PostGIS + Redis + MinIO Integration Results",
                   `- Total: ${total} | Passed: ${passed} | Failed: ${failed} | Skipped: ${pending} | Todo: ${todo}`,
-                  ...rows,
+                  ...mdRows,
                 ].join("\n") + "\n",
               );
             }
-            if (!report.success || failed > 0 || pending > 0 || todo > 0 || passed < 24) {
-              console.error("Integration gate failed: expected >=24 passed specs and 0 skipped/pending/failed.");
+            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 24) {
+              console.error(`Integration gate failed: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
               process.exit(1);
             }
-          '
-          exit "$TEST_EXIT"
+          ' || OVERALL_EXIT=$?
+          exit "$OVERALL_EXIT"
 
       - name: Verify non-root Dockerfiles and run dependency vulnerability audit (M-05)
         run: |
