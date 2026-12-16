@@ -169,7 +169,12 @@ jobs:
               }
               console.log(`MinIO bucket ${bucket} ready (HTTP ${res.status}).`);
             }
-            waitAndCreateBucket().catch((e) => { console.error(e); process.exit(1); });
+            waitAndCreateBucket().catch((e) => {
+              const msg = String(e && e.message || e).replace(/[\r\n]+/g, " ");
+              console.log(`::error title=MinIO Setup Failed::${msg}`);
+              console.error(e);
+              process.exit(1);
+            });
           '
           export RUN_DB_INTEGRATION_TESTS=true
           export RUN_REDIS_INTEGRATION_TESTS=true
@@ -178,9 +183,14 @@ jobs:
           export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
           export AUTH_DATABASE_URL="postgresql://fleetos_auth:${AUTH_PW}@localhost:5432/fleetos_test?schema=public"
           export DATABASE_URL="${APP_DATABASE_URL}"
-          npm run test:rls --workspace @fleetos/api -- --reporter=default --reporter=json --outputFile=/tmp/integration-results.json
+          TEST_EXIT=0
+          npm run test:rls --workspace @fleetos/api -- --reporter=default --reporter=json --outputFile=/tmp/integration-results.json || TEST_EXIT=$?
           node -e '
             const fs = require("node:fs");
+            if (!fs.existsSync("/tmp/integration-results.json")) {
+              console.log("::error title=Integration Results Missing::Vitest exited before writing JSON report.");
+              process.exit(1);
+            }
             const report = JSON.parse(fs.readFileSync("/tmp/integration-results.json", "utf8"));
             const total = report.numTotalTests ?? 0;
             const passed = report.numPassedTests ?? 0;
@@ -192,6 +202,14 @@ jobs:
               const rel = (suite.name || "").split("/apps/api/")[1] || suite.name;
               const passCount = (suite.assertionResults || []).filter((a) => a.status === "passed").length;
               const nonPassCount = (suite.assertionResults || []).filter((a) => a.status !== "passed").length;
+              if (suite.status === "failed") {
+                const msg = String(suite.message || "").replace(/[\r\n]+/g, " ").slice(0, 300);
+                if (msg) console.log(`::error title=Suite Failed (${rel})::${msg}`);
+                for (const a of (suite.assertionResults || []).filter((x) => x.status === "failed")) {
+                  const fm = String((a.failureMessages || [])[0] || "failed").replace(/[\r\n]+/g, " ").slice(0, 380);
+                  console.log(`::error title=Spec Failed (${rel})::${a.fullName} :: ${fm}`);
+                }
+              }
               return `${rel}: ${passCount} passed, ${nonPassCount} non-passed`;
             });
             console.log(`::notice title=Live Integration Suite::total=${total} passed=${passed} failed=${failed} skipped=${pending} todo=${todo} | ${suiteSummary.join(" | ")}`);
@@ -214,6 +232,7 @@ jobs:
               process.exit(1);
             }
           '
+          exit "$TEST_EXIT"
 
       - name: Verify non-root Dockerfiles and run dependency vulnerability audit (M-05)
         run: |
