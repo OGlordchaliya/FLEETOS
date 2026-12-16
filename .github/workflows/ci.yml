@@ -259,11 +259,19 @@ jobs:
           export BACKUP_DIR=/tmp/fleetos-backups
           mkdir -p "$BACKUP_DIR"
           ADMIN_PG_URL="$(printf '%s' "${FLEETOS_ADMIN_DATABASE_URL}" | sed -E 's/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//g; s/[?&]$//')"
-          DATABASE_URL="${ADMIN_PG_URL}" bash infra/scripts/backup-postgres.sh
-          DUMP_FILE="$(ls -1t "${BACKUP_DIR}"/fleetos_*.dump | head -n 1)"
           RESTORE_URL="$(printf '%s' "${ADMIN_PG_URL}" | sed 's|/fleetos_test|/fleetos_restore_check|')"
-          psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
-          psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE "fleetos_restore_check";'
-          TARGET_DATABASE_URL="${RESTORE_URL}" CONFIRM_RESTORE=YES_RESTORE_TARGET_DB bash infra/scripts/restore-postgres.sh "${DUMP_FILE}"
-          psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -c "SELECT PostGIS_Version(); SELECT count(*) AS rls_table_count FROM pg_tables WHERE schemaname='public' AND rowsecurity=true;"
-          psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
+          {
+            DATABASE_URL="${ADMIN_PG_URL}" bash infra/scripts/backup-postgres.sh
+            DUMP_FILE="$(ls -1t "${BACKUP_DIR}"/fleetos_*.dump | head -n 1)"
+            psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
+            psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE "fleetos_restore_check";'
+            TARGET_DATABASE_URL="${RESTORE_URL}" CONFIRM_RESTORE=YES_RESTORE_TARGET_DB bash infra/scripts/restore-postgres.sh "${DUMP_FILE}"
+            psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -c "SELECT PostGIS_Version(); SELECT count(*) AS rls_table_count FROM pg_tables WHERE schemaname='public' AND rowsecurity=true;"
+            psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
+          } > /tmp/m01.log 2>&1 || {
+            cat /tmp/m01.log
+            ERR_MSG="$(tail -c 700 /tmp/m01.log | tr '\r\n' '  ' | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
+            echo "::error title=M-01 Restore Drill Failed::${ERR_MSG}"
+            exit 1
+          }
+          cat /tmp/m01.log
