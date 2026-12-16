@@ -1,11 +1,14 @@
 import {
+  Controller,
   ExecutionContext,
   ForbiddenException,
+  Get,
+  Module,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
-import { ThrottlerException } from '@nestjs/throttler';
+import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
+import { ThrottlerException, ThrottlerModule } from '@nestjs/throttler';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FleetOsThrottlerGuard } from '../../src/common/throttle/fleetos-throttler.guard';
@@ -140,6 +143,10 @@ describe('Phase M Observability, S3 Health Readiness & Distributed Throttler (M-
     );
     expect(signed.url).toContain('response-content-disposition=attachment');
     expect(signed.url).not.toContain('..');
+    // Verify AWS SigV4 strict ASCII code-point order: 'X-Amz-Algorithm' must precede 'response-content-disposition'
+    expect(signed.url.indexOf('X-Amz-Algorithm=')).toBeLessThan(
+      signed.url.indexOf('response-content-disposition='),
+    );
   });
 
   it('M-04: executes atomic Lua eval on Redis, degrades default traffic locally, and fails closed on auth routes when Redis is configured and down', async () => {
@@ -234,5 +241,33 @@ describe('Phase M Observability, S3 Health Readiness & Distributed Throttler (M-
     // Distinct user in same org and distinct tenant remain unaffected
     expect(await tenantGuard.canActivate(makeCtx('org-a', 'user-2'))).toBe(true);
     expect(await tenantGuard.canActivate(makeCtx('org-b', 'user-1'))).toBe(true);
+  });
+
+  it('M-04: boots NestJS DI container cleanly with FleetOsThrottlerGuard and TenantRateLimitGuard under Vitest', async () => {
+    @Controller('di-probe')
+    class DiProbeController {
+      @Get()
+      ping() {
+        return { ok: true };
+      }
+    }
+    @Module({
+      imports: [
+        ThrottlerModule.forRoot({
+          throttlers: [{ name: 'default', ttl: 60_000, limit: 10 }],
+          storage: new RedisThrottlerStorage(undefined, { authOutagePolicy: 'local_fallback' }),
+        }),
+      ],
+      controllers: [DiProbeController],
+      providers: [
+        { provide: APP_GUARD, useClass: FleetOsThrottlerGuard },
+        { provide: APP_GUARD, useClass: TenantRateLimitGuard },
+      ],
+    })
+    class DiProbeModule {}
+
+    const app = await NestFactory.create(DiProbeModule, { logger: false, abortOnError: false });
+    await app.init();
+    await app.close();
   });
 });

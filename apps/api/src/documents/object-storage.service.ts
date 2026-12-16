@@ -377,7 +377,8 @@ export class ObjectStorageService {
         `attachment; filename="${sanitizeDownloadFilename(downloadFilename)}"`,
       ]);
     }
-    queryPairs.sort(([a], [b]) => a.localeCompare(b));
+    // AWS SigV4 requires strict ASCII code-point sort order (uppercase 'X' < lowercase 'r'), NOT localeCompare.
+    queryPairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const canonicalQuery = queryPairs
       .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
       .join('&');

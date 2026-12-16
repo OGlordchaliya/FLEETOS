@@ -133,7 +133,7 @@ describeDb('Phase E Complete Live PostgreSQL Fleet Operations Suite (E-01 to E-0
     const aCtx = authA(allPerms);
     const bCtx = authB(allPerms);
 
-    // E-01: Vehicles CRUD, uniqueness, quota enforcement (maxVehicles=2), archive, cross-tenant block
+    // E-01: Vehicles CRUD, uniqueness (tested BEFORE quota fills), quota enforcement (maxVehicles=2), cross-tenant block
     const v1 = await vehiclesService.create(aCtx, {
       registrationNumber: 'MH-01-E001',
       name: 'Truck One',
@@ -143,6 +143,16 @@ describeDb('Phase E Complete Live PostgreSQL Fleet Operations Suite (E-01 to E-0
       year: 2025,
       odometerKm: 1000,
     });
+    await expect(
+      vehiclesService.create(aCtx, {
+        registrationNumber: 'MH-01-E001',
+        name: 'Duplicate Reg',
+        vehicleType: 'Van',
+        manufacturer: 'Ford',
+        model: 'Transit',
+        year: 2024,
+      }),
+    ).rejects.toThrow(ConflictException);
     const v2 = await vehiclesService.create(aCtx, {
       registrationNumber: 'MH-01-E002',
       name: 'Van Two',
@@ -162,16 +172,6 @@ describeDb('Phase E Complete Live PostgreSQL Fleet Operations Suite (E-01 to E-0
         year: 2024,
       }),
     ).rejects.toThrow();
-    await expect(
-      vehiclesService.create(aCtx, {
-        registrationNumber: 'MH-01-E001',
-        name: 'Duplicate Reg',
-        vehicleType: 'Van',
-        manufacturer: 'Ford',
-        model: 'Transit',
-        year: 2024,
-      }),
-    ).rejects.toThrow(ConflictException);
     await expect(vehiclesService.getById(bCtx, v1.id)).rejects.toThrow(NotFoundException);
 
     const v1Updated = await vehiclesService.update(aCtx, v1.id, {

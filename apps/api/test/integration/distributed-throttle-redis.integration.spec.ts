@@ -113,8 +113,8 @@ describeRedis('M-04 Live Multi-Instance Redis Distributed Rate Limiting Integrat
     redisA = modA.redisService;
     redisB = modB.redisService;
 
-    appA = await NestFactory.create(modA.ProbeModule, { logger: false });
-    appB = await NestFactory.create(modB.ProbeModule, { logger: false });
+    appA = await NestFactory.create(modA.ProbeModule, { logger: false, abortOnError: false });
+    appB = await NestFactory.create(modB.ProbeModule, { logger: false, abortOnError: false });
     await appA.listen(0, '127.0.0.1');
     await appB.listen(0, '127.0.0.1');
     urlA = await appA.getUrl();
@@ -212,7 +212,7 @@ describeRedis('M-04 Live Multi-Instance Redis Distributed Rate Limiting Integrat
 
     // Outage policy verification against unreachable Redis port
     const deadMod = createProbeModule('redis://default:supersecret@127.0.0.1:1/0', `${prefix}-dead`, 'closed');
-    const deadApp = await NestFactory.create(deadMod.ProbeModule, { logger: false });
+    const deadApp = await NestFactory.create(deadMod.ProbeModule, { logger: false, abortOnError: false });
     await deadApp.listen(0, '127.0.0.1');
     try {
       const deadUrl = await deadApp.getUrl();
