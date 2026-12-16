@@ -187,8 +187,9 @@ jobs:
           npm run test:rls --workspace @fleetos/api -- --reporter=default --reporter=json --outputFile=/tmp/integration-results.json > /tmp/test-rls.log 2>&1 || TEST_EXIT=$?
           cat /tmp/test-rls.log
           if [ ! -f /tmp/integration-results.json ]; then
-            TAIL_MSG="$(tail -c 700 /tmp/test-rls.log | tr '\r\n' '  ' | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
-            echo "::error title=Vitest Exited Without JSON (exit=${TEST_EXIT})::${TAIL_MSG}"
+            HEAD_ERR="$(grep -E 'FAIL|Error:|ERR_|× |Test Files|Tests ' /tmp/test-rls.log | head -n 12 | tr '\r\n' '  ' | cut -c 1-700 | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
+            TAIL_MSG="$(tail -c 400 /tmp/test-rls.log | tr '\r\n' '  ' | sed -E 's|(://[^:@/]+:)[^@/]+@|\1***@|g')"
+            echo "::error title=Vitest Exited Without JSON (exit=${TEST_EXIT})::${HEAD_ERR} || TAIL: ${TAIL_MSG}"
             exit 1
           fi
           node -e '
