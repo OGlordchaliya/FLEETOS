@@ -16,8 +16,15 @@ export class HealthController {
   }
 
   @Public()
+  @Get('live')
+  @ApiOperation({ summary: 'Kubernetes/container liveness probe (process alive, independent of external deps)' })
+  getLiveness(): HealthStatus {
+    return this.healthService.getStatus();
+  }
+
+  @Public()
   @Get('ready')
-  @ApiOperation({ summary: 'Check database readiness for production probes' })
+  @ApiOperation({ summary: 'Check database, Redis, worker, and optional S3/MinIO readiness for production probes' })
   async getReadiness(): Promise<ReadinessStatus> {
     const readiness = await this.healthService.getReadiness();
     if (readiness.status !== 'ready') {

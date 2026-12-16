@@ -60,3 +60,41 @@ export class RegisterDocumentDto {
   @IsDateString()
   expiresAt?: string;
 }
+
+export class UploadDocumentDto {
+  @ApiProperty({ enum: DocumentEntityType })
+  @IsEnum(DocumentEntityType)
+  entityType!: DocumentEntityType;
+
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  entityId!: string;
+
+  @ApiProperty({ example: 'Commercial Vehicle Insurance Policy 2026' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title!: string;
+
+  @ApiProperty({ example: 'INSURANCE' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(80)
+  category!: string;
+
+  @ApiProperty({ enum: ALLOWED_DOCUMENT_MIME_TYPES, example: 'application/pdf' })
+  @IsString()
+  @MaxLength(120)
+  mimeType!: string;
+
+  @ApiProperty({ description: 'Base64-encoded document bytes (validated by binary magic bytes server-side).' })
+  @IsString()
+  @MinLength(4)
+  @MaxLength(15_000_000)
+  contentBase64!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  expiresAt?: string;
+}

@@ -62,15 +62,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const visibleNav = useMemo(() => {
     const query = globalSearch.trim().toLowerCase();
     return FLEETOS_NAVIGATION.filter((item) => {
+      if (item.superAdminOnly && session?.user.isPlatformSuperAdmin !== true) {
+        return false;
+      }
       if (item.requiredPermission && !hasPermission(item.requiredPermission)) {
         return false;
       }
       if (!query) return true;
       return item.label.toLowerCase().includes(query);
     });
-  }, [globalSearch, hasPermission]);
+  }, [globalSearch, hasPermission, session?.user.isPlatformSuperAdmin]);
 
-  if (pathname === '/login' || pathname === '/register') {
+  if (
+    pathname === '/login' ||
+    pathname === '/register' ||
+    pathname === '/reset-password' ||
+    pathname === '/verify-email'
+  ) {
     return <>{children}</>;
   }
 

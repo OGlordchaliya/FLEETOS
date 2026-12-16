@@ -1,6 +1,6 @@
 # FleetOS — Testing and Verification Report
 
-**Report Date:** 2026-12-09
+**Report Date:** 2026-12-16
 
 ## 1. Local Host Checks (`d:\antigravity\upgrade convoy fleet`)
 
@@ -8,9 +8,9 @@
 |---|---|---|---|---|
 | TypeScript Typecheck | `npm.cmd run typecheck` | `0` | **PASS** | All 5 workspaces (`@fleetos/api`, `@fleetos/mobile`, `@fleetos/web`, `@fleetos/map-core`, `@fleetos/shared-types`). |
 | ESLint | `npm.cmd run lint` | `0` | **PASS** | `@fleetos/api` & `@fleetos/web` (`0` warnings/errors). |
-| Prisma Schema Validation | `npm.cmd run prisma:validate --workspace @fleetos/api` | `0` | **PASS** | Validated PostGIS `Unsupported("geometry(...)")` + core schema cleanly. |
-| Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (`prebuild` -> `sync:maplibre-worker`, `22/22` routes), `map-core`, `shared-types`. |
-| Monorepo Vitest Suite | `npm.cmd test` | `0` | **PASS (`25 passed \| 3 skipped`, `87 passed \| 13 skipped`)** | `@fleetos/api`: `20 passed \| 3 skipped` (`66 passed \| 13 skipped`, including Stage 1 `queues-and-sweepers.spec.ts` `6/6` + `telemetry-processor-and-security.spec.ts` `5/5`, `testTimeout: 15000`); `@fleetos/web`: `4 passed` (`18 passed`); `@fleetos/map-core`: `1 passed` (`3 passed`). Live DB/Redis specs (`tenant-rls` 8, `postgis-spatial` 3, `queue-redis` 2) skip locally (**NOT VERIFIED locally**; `RUN_DB_INTEGRATION_TESTS` & `RUN_REDIS_INTEGRATION_TESTS` unset). |
+| Prisma Schema Validation & Generate (`task-5075`) | `prisma validate` & `prisma generate` | `0` | **PASS** | Validated PostGIS `Unsupported("geometry(...)")`, Phase F/G/H/I, and `NotificationPreference` schema cleanly (placeholder `DATABASE_URL`). |
+| Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (`prebuild` -> `sync:maplibre-worker`, `25/25` routes incl. `/admin`, `/reset-password`, `/verify-email`), `map-core`, `shared-types`. |
+| Monorepo Vitest Suite (`task-5209`) | `npm.cmd test` | `0` | **PASS (`38 passed \| 8 skipped`, `148 passed \| 24 skipped`)** | `@fleetos/api`: `30 passed \| 8 skipped` (`114 passed \| 24 skipped`); `@fleetos/web`: `7 passed` (`31 passed`); `@fleetos/map-core`: `1 passed` (`3 passed`). All `24` live DB/Redis/MinIO specs skip locally (**NOT VERIFIED locally** without Docker/PG/Redis/MinIO). |
 | Reproducible Browser MapLibre Smoke | `FLEETOS_SMOKE_LOCAL_TILES=true npm.cmd run smoke:maplibre` | `0` | **PASS (Fixture PNG Regression)** | Headless Edge WebGL verification against production `next start`: fixture PNG mode (`72/72` tiles HTTP `200`, WebGL 2.0, `centerMovedDelta: 0.001975`, `0` uncaught/non-tile errors) post Stage 1 build; prior Phase C external OSM (`68/68` tiles HTTP `200`) also documented in [docs/MAPLIBRE_BROWSER_TESTING.md](./docs/MAPLIBRE_BROWSER_TESTING.md). |
 
 ## 2. GitHub Actions CI Verification History (`postgis/postgis:16-3.4`)
@@ -34,7 +34,13 @@
 | `48230297702` | `69bc6477494c83840732917c2dbc6a44d795cdad` | 2026-12-09T04:40:54Z–04:43:31Z | **`success`** | **Phase C Final Code/Test Verification (`C-19`–`C-21`):** All 18 Steps (`1`–`14` & `26`–`29`, Job `148052152986`) passed on `ubuntu-latest` + `postgis/postgis:16-3.4`, verifying pure-LRU telemetry cache hard caps (`500`/`2,000`), removal of global cross-vehicle `retiredFloorMs` watermark, O(1) `exitRevision`/`organizationEpoch` pre-exit snapshot resurrection protection, strict WS `organizationId` & playback isolation, Step `13` (`smoke:maplibre`), and Step `14` (`test:rls` across all 10 live PostGIS specs). |
 | `48231635852` | `75ba447afc3e5ebb31ec91612aac4d108e29149d` | 2026-12-09T04:51:41Z–04:54:16Z | **`success`** | **Phase C Docs Reconciliation Verification (`C-21`):** All 18 Steps (`1`–`14` & `26`–`29`, Job `148056654965`) passed on `ubuntu-latest` + `postgis/postgis:16-3.4` against `75ba447`. |
 | `48235066648` | `aa27287e4989a49a41482870e772481f97091d26` | 2026-12-09T05:18:57Z | **`success`** | **Phase C Owner Acceptance Prep Commit:** Verified all 18 steps against final Phase C audit docs prior to Phase D approval. |
-| `48241060281` | `544c264edc08c9233f1f7856cbce7bc945a251ed` | 2026-12-09T06:06:07Z–06:09:06Z | **`success`** | **Phase D Stage 1 Infrastructure Verification (`D-01`–`D-03`, `D-07`):** All 18 Steps (`1`–`14` & `26`–`29`, Job `148087952708`) passed on `ubuntu-latest` + `postgis/postgis:16-3.4` + `redis:7-alpine`, verifying migration `20261209000001`, 26-table RLS + `D-03`/`D-07` dual-role execution (`RUN_DB_INTEGRATION_TESTS=true`), and live BullMQ worker + `RedisIoAdapter` integration (`RUN_REDIS_INTEGRATION_TESTS=true`). |
+| `48241060281` | `544c264edc08c9233f1f7856cbce7bc945a251ed` | 2026-12-09T06:06:07Z–06:09:06Z | **`success`** | **Phase D Stage 1 Infrastructure Verification (`D-01`–`D-03`, `D-07`):** All 18 Steps (`1`–`14` & `26`–`29`, Job `148087952708`) passed on `ubuntu-latest` + `postgis/postgis:16-3.4` + `redis:7-alpine`. |
+| `48356403898` | `af2710a` | 2026-12-11 | **`success`** | Phase D Stage 1 Remediation (`ST1-01`–`ST1-06`) live PG/PostGIS/Redis verification. |
+| `48624932344` | `789f877` | 2026-12-11 | **`success`** | Emitted live integration counts (`17 passed / 0 failed / 0 skipped`) via `::notice::` annotations. |
+| `48626124414` | `8e88d4b` | 2026-12-11 | **`success`** | Stage 1 final verification & acceptance docs sync (`17/17` live specs). |
+| `48818130371` | `236258c` | 2026-12-11 | **`success`** | `D1-AUDIT-01` worker readiness probes (`18 passed / 0 failed / 0 skipped`). |
+| `48819150116` | `d5eba27` | 2026-12-11 | **`success`** | Audit closure docs sync (`18/18` live specs). |
+| `49600185830` | `8c7e52bebf22bd33387576793f315063c970e3d3` | 2026-12-15T17:19:19Z | **`success`** | **`D-08` + Master Remediation (`SEC-REM-01`–`03`, `API-REM-01`, `DB-REM-01`, `WEB-REM-01`, `INFRA-REM-01`):** All 18 steps `success`; `/check-runs/152741025996/annotations`: `total=18 passed=18 failed=0 skipped=0 todo=0` (`postgis-spatial` 3, `queue-redis` 3, `telemetry-pipeline-e2e` 4, `tenant-rls` 8). |
 
 - **Raw Log Access Constraint:** Unauthenticated GitHub REST `/actions/runs/{id}/logs` returns `HTTP 403 Must have admin rights to Repository.` and `artifacts_count` is `0`, so CI evidence uses step conclusions via `/actions/runs/{id}/jobs` combined with direct local Vitest stdout execution.
 

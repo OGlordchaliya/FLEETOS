@@ -1,21 +1,133 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { DocumentEntityType as PrismaDocumentEntityType } from '@prisma/client';
-import { AuthContext, DocumentEntityType, DocumentView } from '@fleetos/shared-types';
+import {
+  DocumentEntityType as PrismaDocumentEntityType,
+  DocumentScanStatus as PrismaDocumentScanStatus,
+  Prisma,
+} from '@prisma/client';
+import {
+  AuthContext,
+  DocumentEntityType,
+  DocumentScanStatus,
+  DocumentView,
+} from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   ALLOWED_DOCUMENT_MIME_TYPES,
   MAX_DOCUMENT_BYTES,
   RegisterDocumentDto,
+  UploadDocumentDto,
 } from './dto/document.dto';
+import { validateDocumentSignature } from './file-signature';
+import { ObjectStorageService } from './object-storage.service';
+import { VirusScannerService } from './virus-scanner.interface';
+
+function mapDocumentView(row: {
+  id: string;
+  organizationId: string;
+  entityType: PrismaDocumentEntityType;
+  entityId: string;
+  title: string;
+  category: string;
+  mimeType: string;
+  sizeBytes: number;
+  expiresAt: Date | null;
+  scanStatus?: PrismaDocumentScanStatus | null;
+  scanEngine?: string | null;
+  scannedAt?: Date | null;
+  quarantinedAt?: Date | null;
+  sha256Hex?: string | null;
+  createdAt: Date;
+}): DocumentView {
+  const scanStatus = (row.scanStatus ?? DocumentScanStatus.PENDING_SCAN) as DocumentScanStatus;
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    entityType: row.entityType as unknown as DocumentEntityType,
+    entityId: row.entityId,
+    title: row.title,
+    category: row.category,
+    mimeType: row.mimeType,
+    sizeBytes: row.sizeBytes,
+    expiresAt: row.expiresAt?.toISOString() ?? null,
+    scanStatus,
+    scanEngine: row.scanEngine ?? null,
+    scannedAt: row.scannedAt?.toISOString() ?? null,
+    quarantinedAt: row.quarantinedAt?.toISOString() ?? null,
+    sha256Hex: row.sha256Hex ?? null,
+    downloadAllowed: scanStatus === DocumentScanStatus.CLEAN,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
 
 @Injectable()
 export class DocumentsService {
+  private readonly logger = new Logger(DocumentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
+    @Optional() private readonly objectStorage?: ObjectStorageService,
+    @Optional() private readonly virusScanner?: VirusScannerService,
   ) {}
+
+  private async assertTenantEntityExists(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    entityType: DocumentEntityType,
+    entityId: string,
+  ): Promise<void> {
+    switch (entityType) {
+      case DocumentEntityType.ORGANIZATION:
+        if (entityId !== organizationId) {
+          throw new NotFoundException('Organization not found.');
+        }
+        return;
+      case DocumentEntityType.VEHICLE: {
+        const vehicle = await tx.vehicle.findFirst({
+          where: { id: entityId, organizationId },
+          select: { id: true },
+        });
+        if (!vehicle) throw new NotFoundException('Vehicle not found.');
+        return;
+      }
+      case DocumentEntityType.DRIVER: {
+        const driver = await tx.driver.findFirst({
+          where: { id: entityId, organizationId },
+          select: { id: true },
+        });
+        if (!driver) throw new NotFoundException('Driver not found.');
+        return;
+      }
+      case DocumentEntityType.FUEL: {
+        const fuel = await tx.fuelRecord.findFirst({
+          where: { id: entityId, organizationId },
+          select: { id: true },
+        });
+        if (!fuel) throw new NotFoundException('Fuel record not found.');
+        return;
+      }
+      case DocumentEntityType.MAINTENANCE: {
+        const maint = await tx.maintenanceRecord.findFirst({
+          where: { id: entityId, organizationId },
+          select: { id: true },
+        });
+        if (!maint) throw new NotFoundException('Maintenance record not found.');
+        return;
+      }
+      default:
+        throw new BadRequestException(`Unsupported document entityType: ${String(entityType)}`);
+    }
+  }
 
   async list(
     auth: AuthContext,
@@ -34,18 +146,7 @@ export class DocumentsService {
         orderBy: { createdAt: 'desc' },
       });
 
-      return rows.map((row) => ({
-        id: row.id,
-        organizationId: row.organizationId,
-        entityType: row.entityType as unknown as DocumentEntityType,
-        entityId: row.entityId,
-        title: row.title,
-        category: row.category,
-        mimeType: row.mimeType,
-        sizeBytes: row.sizeBytes,
-        expiresAt: row.expiresAt?.toISOString() ?? null,
-        createdAt: row.createdAt.toISOString(),
-      }));
+      return rows.map((row) => mapDocumentView(row));
     });
   }
 
@@ -67,47 +168,7 @@ export class DocumentsService {
     const storageKey = `org/${auth.organizationId}/docs/${randomUUID()}`;
 
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      switch (dto.entityType) {
-        case DocumentEntityType.ORGANIZATION:
-          if (dto.entityId !== auth.organizationId) {
-            throw new NotFoundException('Organization not found.');
-          }
-          break;
-        case DocumentEntityType.VEHICLE: {
-          const vehicle = await tx.vehicle.findFirst({
-            where: { id: dto.entityId, organizationId: auth.organizationId },
-            select: { id: true },
-          });
-          if (!vehicle) throw new NotFoundException('Vehicle not found.');
-          break;
-        }
-        case DocumentEntityType.DRIVER: {
-          const driver = await tx.driver.findFirst({
-            where: { id: dto.entityId, organizationId: auth.organizationId },
-            select: { id: true },
-          });
-          if (!driver) throw new NotFoundException('Driver not found.');
-          break;
-        }
-        case DocumentEntityType.FUEL: {
-          const fuel = await tx.fuelRecord.findFirst({
-            where: { id: dto.entityId, organizationId: auth.organizationId },
-            select: { id: true },
-          });
-          if (!fuel) throw new NotFoundException('Fuel record not found.');
-          break;
-        }
-        case DocumentEntityType.MAINTENANCE: {
-          const maint = await tx.maintenanceRecord.findFirst({
-            where: { id: dto.entityId, organizationId: auth.organizationId },
-            select: { id: true },
-          });
-          if (!maint) throw new NotFoundException('Maintenance record not found.');
-          break;
-        }
-        default:
-          throw new BadRequestException(`Unsupported document entityType: ${String(dto.entityType)}`);
-      }
+      await this.assertTenantEntityExists(tx, auth.organizationId, dto.entityType, dto.entityId);
 
       const created = await tx.document.create({
         data: {
@@ -136,29 +197,186 @@ export class DocumentsService {
         tx,
       );
 
-      return {
-        id: created.id,
-        organizationId: created.organizationId,
-        entityType: created.entityType as unknown as DocumentEntityType,
-        entityId: created.entityId,
-        title: created.title,
-        category: created.category,
-        mimeType: created.mimeType,
-        sizeBytes: created.sizeBytes,
-        expiresAt: created.expiresAt?.toISOString() ?? null,
-        createdAt: created.createdAt.toISOString(),
-      };
+      return mapDocumentView(created);
     });
   }
 
-  async remove(auth: AuthContext, documentId: string): Promise<{ deleted: boolean }> {
-    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      const existing = await tx.document.findFirst({
-        where: { id: documentId, organizationId: auth.organizationId },
-      });
-      if (!existing) throw new NotFoundException('Document not found.');
+  /**
+   * Uploads binary content to private tenant-scoped S3/MinIO storage after magic-byte validation
+   * and fail-closed antivirus scanning.
+   */
+  async upload(auth: AuthContext, dto: UploadDocumentDto): Promise<DocumentView> {
+    if (!this.objectStorage || !this.objectStorage.isConfigured()) {
+      throw new ServiceUnavailableException('Object storage (S3/MinIO) is not configured.');
+    }
 
-      await tx.document.delete({ where: { id: existing.id } });
+    const buffer = Buffer.from(dto.contentBase64, 'base64');
+    const validated = validateDocumentSignature(buffer, dto.mimeType);
+
+    // Pre-check tenant entity existence before storing any object bytes.
+    await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
+      this.assertTenantEntityExists(tx, auth.organizationId, dto.entityType, dto.entityId),
+    );
+
+    const storageKey = `org/${auth.organizationId}/documents/${randomUUID()}`;
+    const stored = await this.objectStorage.putObject(
+      auth.organizationId,
+      storageKey,
+      buffer,
+      validated.detectedMimeType,
+    );
+
+    try {
+      const scanResult = this.virusScanner
+        ? await this.virusScanner.scan(buffer, dto.title)
+        : {
+            status: DocumentScanStatus.QUARANTINED,
+            engine: 'none-fail-closed',
+            detail: 'Virus scanner service not attached; file quarantined (fail-closed).',
+          };
+      const isQuarantined = scanResult.status !== DocumentScanStatus.CLEAN;
+      const now = new Date();
+
+      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        const created = await tx.document.create({
+          data: {
+            organizationId: auth.organizationId,
+            entityType: dto.entityType as unknown as PrismaDocumentEntityType,
+            entityId: dto.entityId,
+            title: dto.title.trim(),
+            category: dto.category.trim().toUpperCase(),
+            storageBucket: stored.bucket,
+            storageKey: stored.storageKey,
+            sha256Hex: stored.sha256Hex,
+            mimeType: validated.detectedMimeType,
+            sizeBytes: stored.sizeBytes,
+            scanStatus: scanResult.status as unknown as PrismaDocumentScanStatus,
+            scanEngine: scanResult.engine,
+            scanDetail: scanResult.detail.slice(0, 500),
+            scannedAt: now,
+            quarantinedAt: isQuarantined ? now : null,
+            expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+            uploadedById: auth.userId,
+          },
+        });
+
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: isQuarantined ? 'DOCUMENT_QUARANTINED' : 'DOCUMENT_UPLOADED_CLEAN',
+            resourceType: 'Document',
+            resourceId: created.id,
+            metadata: {
+              entityType: dto.entityType,
+              mimeType: validated.detectedMimeType,
+              sizeBytes: stored.sizeBytes,
+              scanStatus: scanResult.status,
+              scanEngine: scanResult.engine,
+            },
+          },
+          tx,
+        );
+
+        return mapDocumentView(created);
+      });
+    } catch (err) {
+      // Compensating cleanup prevents orphaned objects when scanning or DB persistence fails after PUT.
+      await this.objectStorage.deleteObject(auth.organizationId, stored.storageKey).catch((cleanupErr) => {
+        this.logger.warn(
+          `Failed to clean up orphaned object after upload rollback for org=${auth.organizationId}: ${String(
+            cleanupErr instanceof Error ? cleanupErr.message : 'unknown error',
+          )}`,
+        );
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * Issues a short-lived pre-signed download URL strictly for tenant-owned CLEAN scanned documents.
+   * Fails closed on PENDING_SCAN, INFECTED, SCAN_FAILED, and QUARANTINED records.
+   */
+  async getDownloadUrl(
+    auth: AuthContext,
+    documentId: string,
+    expiresInSeconds = 300,
+  ): Promise<{ url: string; expiresAt: string; mimeType: string; title: string }> {
+    if (!this.objectStorage || !this.objectStorage.isConfigured()) {
+      throw new ServiceUnavailableException('Object storage (S3/MinIO) is not configured.');
+    }
+
+    const doc = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
+      tx.document.findFirst({
+        where: { id: documentId, organizationId: auth.organizationId },
+      }),
+    );
+    if (!doc) {
+      throw new NotFoundException('Document not found.');
+    }
+
+    const scanStatus = (doc.scanStatus ?? DocumentScanStatus.PENDING_SCAN) as DocumentScanStatus;
+    if (scanStatus !== DocumentScanStatus.CLEAN) {
+      throw new ForbiddenException(
+        `Document download blocked: scan status is ${scanStatus} (fail-closed policy).`,
+      );
+    }
+
+    if (doc.storageBucket) {
+      const head = await this.objectStorage.headObject(auth.organizationId, doc.storageKey);
+      if (!head.exists) {
+        throw new NotFoundException('Stored document object was not found.');
+      }
+    }
+
+    const signed = this.objectStorage.createPresignedGetUrl(
+      auth.organizationId,
+      doc.storageKey,
+      expiresInSeconds,
+      new Date(),
+      doc.title,
+    );
+
+    await this.auditService.record({
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action: 'DOCUMENT_DOWNLOAD_URL_ISSUED',
+      resourceType: 'Document',
+      resourceId: doc.id,
+    });
+
+    return {
+      url: signed.url,
+      expiresAt: signed.expiresAt,
+      mimeType: doc.mimeType,
+      title: doc.title,
+    };
+  }
+
+  async remove(auth: AuthContext, documentId: string): Promise<{ deleted: boolean }> {
+    const existing = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
+      tx.document.findFirst({
+        where: { id: documentId, organizationId: auth.organizationId },
+      }),
+    );
+    if (!existing) throw new NotFoundException('Document not found.');
+
+    // Delete backing object BEFORE removing DB row so storage outages never leave silent orphaned objects.
+    if (existing.storageBucket) {
+      if (!this.objectStorage || !this.objectStorage.isConfigured()) {
+        throw new ServiceUnavailableException(
+          'Object storage (S3/MinIO) is not configured; cannot delete stored document safely.',
+        );
+      }
+      await this.objectStorage.deleteObject(auth.organizationId, existing.storageKey);
+    }
+
+    await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const deleted = await tx.document.deleteMany({
+        where: { id: existing.id, organizationId: auth.organizationId },
+      });
+      if (deleted.count === 0) throw new NotFoundException('Document not found.');
+
       await this.auditService.record(
         {
           organizationId: auth.organizationId,
@@ -169,8 +387,8 @@ export class DocumentsService {
         },
         tx,
       );
-
-      return { deleted: true };
     });
+
+    return { deleted: true };
   }
 }

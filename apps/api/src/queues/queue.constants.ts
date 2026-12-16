@@ -8,6 +8,9 @@ export const JOB_INGEST_BATCH = 'ingest-telemetry-batch';
 export const JOB_DEAD_LETTER_EVENT = 'dead-letter-telemetry-batch';
 export const JOB_SWEEP_OFFLINE_DEVICES = 'sweep-offline-devices';
 export const JOB_PURGE_EXPIRED_RECEIPTS = 'purge-expired-webhook-receipts';
+export const JOB_SCAN_EXPIRING_DOCUMENTS = 'scan-expiring-documents';
+export const REPORT_EXPORT_QUEUE = 'report-exports';
+export const JOB_GENERATE_REPORT_EXPORT = 'generate-report-export';
 
 export const DEFAULT_JOB_ATTEMPTS = 5;
 export const DEFAULT_BACKOFF_DELAY_MS = 2_000;
@@ -52,4 +55,10 @@ export interface SweepOfflineOutcome {
 export interface PurgeReceiptsOutcome {
   organizationsScanned: number;
   deletedReceipts: number;
+}
+
+export interface SweepExpiringDocumentsOutcome {
+  organizationsScanned: number;
+  alertsRaised: number;
+  alertsDeduplicated: number;
 }

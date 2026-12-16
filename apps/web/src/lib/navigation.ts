@@ -5,6 +5,7 @@ export interface NavItem {
   label: string;
   href: string;
   requiredPermission?: PermissionCode;
+  superAdminOnly?: boolean;
   group: 'operations' | 'fleet' | 'intelligence' | 'admin';
 }
 
@@ -120,6 +121,13 @@ export const FLEETOS_NAVIGATION: readonly NavItem[] = [
     label: 'Settings',
     href: '/settings',
     requiredPermission: PermissionCode.ORG_READ,
+    group: 'admin',
+  },
+  {
+    id: 'admin',
+    label: 'Super Admin',
+    href: '/admin',
+    superAdminOnly: true,
     group: 'admin',
   },
 ];

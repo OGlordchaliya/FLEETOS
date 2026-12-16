@@ -69,13 +69,16 @@ export default function ReportsPage() {
     void load();
   }, [load]);
 
-  const handleDownloadCsv = async () => {
+  const downloadReportAsset = async (
+    endpointSuffix: 'export.csv' | 'stream.csv' | 'export.pdf',
+    ext: 'csv' | 'pdf',
+  ) => {
     if (!session?.accessToken) return;
     setError(null);
     try {
       const qs = buildReportQueryString(from, to);
       const executeDownload = (token: string) =>
-        fetch(`${API_BASE_URL}/reports/${reportType}/export.csv${qs}`, {
+        fetch(`${API_BASE_URL}/reports/${reportType}/${endpointSuffix}${qs}`, {
           headers: { Authorization: `Bearer ${token}` },
           credentials: 'include',
         });
@@ -113,11 +116,11 @@ export default function ReportsPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `fleetos-${reportType.toLowerCase()}.csv`;
+      a.download = `fleetos-${reportType.toLowerCase()}.${ext}`;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'CSV export failed.');
+      setError(err instanceof Error ? err.message : `${ext.toUpperCase()} export failed.`);
     }
   };
 
@@ -128,7 +131,23 @@ export default function ReportsPage() {
         description="Authorized, database-backed fleet operational and financial reports."
         actions={
           hasPermission(PermissionCode.REPORTS_EXPORT) ? (
-            <Button onClick={() => void handleDownloadCsv()}>Export CSV</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => void downloadReportAsset('export.csv', 'csv')}>
+                Export CSV
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void downloadReportAsset('stream.csv', 'csv')}
+              >
+                Stream CSV
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void downloadReportAsset('export.pdf', 'pdf')}
+              >
+                Export PDF
+              </Button>
+            </div>
           ) : undefined
         }
       />

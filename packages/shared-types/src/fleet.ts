@@ -189,6 +189,25 @@ export interface MaintenanceRecordView {
   servicedAt: string;
 }
 
+export enum DocumentScanStatus {
+  PENDING_SCAN = 'PENDING_SCAN',
+  CLEAN = 'CLEAN',
+  INFECTED = 'INFECTED',
+  SCAN_FAILED = 'SCAN_FAILED',
+  QUARANTINED = 'QUARANTINED',
+}
+
+export interface UserSessionView {
+  id: string;
+  activeOrganizationId: string;
+  organizationName: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
 export interface DocumentView {
   id: string;
   organizationId: string;
@@ -199,6 +218,12 @@ export interface DocumentView {
   mimeType: string;
   sizeBytes: number;
   expiresAt: string | null;
+  scanStatus?: DocumentScanStatus;
+  scanEngine?: string | null;
+  scannedAt?: string | null;
+  quarantinedAt?: string | null;
+  sha256Hex?: string | null;
+  downloadAllowed?: boolean;
   createdAt: string;
 }
 

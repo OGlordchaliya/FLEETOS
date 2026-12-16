@@ -268,6 +268,9 @@ model Organization {
   geofenceVehicles     GeofenceVehicle[]
   geofenceEvents       GeofenceEvent[]
   telemetryDeadLetters TelemetryDeadLetter[]
+  aiUsageRecords       AiUsageRecord[]
+  reportExportJobs     ReportExportJob[]
+  notificationPrefs    NotificationPreference[]
 
   @@index([status])
   @@map("organizations")
@@ -677,6 +680,14 @@ model Document {
   sizeBytes      Int                @map("size_bytes")
   expiresAt      DateTime?          @map("expires_at") @db.Timestamptz(6)
   uploadedById   String?            @map("uploaded_by_id") @db.Uuid
+  storageBucket  String?            @map("storage_bucket") @db.VarChar(120)
+  sha256Hex      String?            @map("sha256_hex") @db.VarChar(64)
+  scanStatus     DocumentScanStatus @default(PENDING_SCAN) @map("scan_status")
+  scanEngine     String?            @map("scan_engine") @db.VarChar(64)
+  scanDetail     String?            @map("scan_detail") @db.VarChar(500)
+  scannedAt      DateTime?          @map("scanned_at") @db.Timestamptz(6)
+  quarantinedAt  DateTime?          @map("quarantined_at") @db.Timestamptz(6)
+  expiryAlertedAt DateTime?         @map("expiry_alerted_at") @db.Timestamptz(6)
   createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -685,6 +696,7 @@ model Document {
 
   @@index([organizationId, entityType, entityId])
   @@index([organizationId, expiresAt])
+  @@index([organizationId, scanStatus])
   @@map("documents")
 }
 
@@ -953,4 +965,80 @@ model TelemetryDeadLetter {
   @@index([organizationId, status, createdAt(sort: Desc)])
   @@index([integrationConfigId, createdAt(sort: Desc)])
   @@map("telemetry_dead_letters")
+}
+
+enum DocumentScanStatus {
+  PENDING_SCAN
+  CLEAN
+  INFECTED
+  SCAN_FAILED
+  QUARANTINED
+}
+
+enum ReportExportStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model AiUsageRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  periodMonth    String   @map("period_month") @db.VarChar(7)
+  provider       String   @db.VarChar(32)
+  toolName       String?  @map("tool_name") @db.VarChar(80)
+  tokensUsed     Int      @default(0) @map("tokens_used")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, periodMonth])
+  @@index([organizationId, userId, periodMonth])
+  @@map("ai_usage_records")
+}
+
+model ReportExportJob {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  requestedById  String?            @map("requested_by_id") @db.Uuid
+  reportType     String             @map("report_type") @db.VarChar(64)
+  format         String             @db.VarChar(16)
+  status         ReportExportStatus @default(PENDING)
+  filtersJson    Json?              @map("filters_json")
+  storageBucket  String?            @map("storage_bucket") @db.VarChar(120)
+  storageKey     String?            @map("storage_key") @db.VarChar(300)
+  rowCount       Int?               @map("row_count")
+  sizeBytes      Int?               @map("size_bytes")
+  errorMessage   String?            @map("error_message") @db.VarChar(500)
+  expiresAt      DateTime?          @map("expires_at") @db.Timestamptz(6)
+  completedAt    DateTime?          @map("completed_at") @db.Timestamptz(6)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([organizationId, status])
+  @@map("report_export_jobs")
+}
+
+model NotificationPreference {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  userId         String        @map("user_id") @db.Uuid
+  inAppEnabled   Boolean       @default(true) @map("in_app_enabled")
+  emailEnabled   Boolean       @default(true) @map("email_enabled")
+  pushEnabled    Boolean       @default(false) @map("push_enabled")
+  minPriority    AlertPriority @default(MEDIUM) @map("min_priority")
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, userId])
+  @@map("notification_preferences")
 }

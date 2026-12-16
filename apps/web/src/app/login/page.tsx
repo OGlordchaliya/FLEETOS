@@ -104,7 +104,16 @@ export default function LoginPage() {
           </Button>
         </form>
 
-        <p className="mt-6 text-center text-xs text-slate-600">
+        <div className="mt-4 flex items-center justify-between text-xs text-slate-600">
+          <Link href="/reset-password" className="font-medium text-sky-700 hover:underline">
+            Forgot password?
+          </Link>
+          <Link href="/verify-email" className="font-medium text-slate-600 hover:underline">
+            Verify email
+          </Link>
+        </div>
+
+        <p className="mt-4 text-center text-xs text-slate-600">
           New organization?{' '}
           <Link href="/register" className="font-semibold text-sky-700 hover:underline">
             Create FleetOS workspace

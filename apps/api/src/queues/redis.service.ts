@@ -75,10 +75,15 @@ export class RedisService implements OnModuleDestroy {
   }
 
   getOrCreateSharedClient(): Redis | null {
+    // Recreate automatically after a terminal disconnect so Redis restarts recover without restarting the API process.
+    if (this.sharedClient && this.sharedClient.status === 'end') {
+      this.managedClients.delete(this.sharedClient);
+      this.sharedClient = null;
+    }
     if (!this.sharedClient) {
       this.sharedClient = this.createClient('shared', {
         commandTimeout: 2_500,
-        retryStrategy: (times) => (times <= 1 ? 100 : null),
+        retryStrategy: (times) => (times <= 2 ? 150 : null),
       });
     }
     return this.sharedClient;

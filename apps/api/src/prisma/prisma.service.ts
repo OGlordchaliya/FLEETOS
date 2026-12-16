@@ -508,4 +508,48 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     return rows.map((row) => row.id);
   }
+
+  /**
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: lists active sessions belonging ONLY to userId.
+   * Never exposes refresh_token_hash.
+   */
+  async listUserActiveSessions(
+    userId: string,
+  ): Promise<
+    Array<{
+      id: string;
+      activeOrganizationId: string;
+      organizationName: string;
+      ipAddress: string | null;
+      userAgent: string | null;
+      createdAt: Date;
+      expiresAt: Date;
+    }>
+  > {
+    if (!UUID_REGEX.test(userId)) {
+      return [];
+    }
+
+    const rows = await this.authClient.$queryRaw<
+      Array<{
+        id: string;
+        active_organization_id: string;
+        organization_name: string;
+        ip_address: string | null;
+        user_agent: string | null;
+        created_at: Date;
+        expires_at: Date;
+      }>
+    >`SELECT * FROM "public"."fn_auth_list_user_sessions"(CAST(${userId} AS uuid))`;
+
+    return rows.map((r) => ({
+      id: r.id,
+      activeOrganizationId: r.active_organization_id,
+      organizationName: r.organization_name,
+      ipAddress: r.ip_address,
+      userAgent: r.user_agent,
+      createdAt: r.created_at,
+      expiresAt: r.expires_at,
+    }));
+  }
 }

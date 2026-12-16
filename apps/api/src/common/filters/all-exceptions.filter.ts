@@ -21,21 +21,27 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request>();
+    const request = ctx.getRequest<Request & { requestId?: string }>();
+    const requestId = typeof request.requestId === 'string' ? request.requestId : undefined;
 
-    const { status, payload } = this.normalizeException(exception);
+    const { status, payload } = this.normalizeException(exception, requestId);
 
     if (status >= 500) {
-      const safePath = (request.url ?? '').split('?')[0] || '/';
+      const safePath = (request.url ?? '').split(/[?#]/)[0] || '/';
       const safeMsg = sanitizeConnectionErrorMessage(exception);
-      this.logger.error(`[${request.method} ${safePath}] ${status}: ${safeMsg}`);
+      const reqTag = requestId ? `[${requestId}] ` : '';
+      this.logger.error(`${reqTag}[${request.method} ${safePath}] ${status}: ${safeMsg}`);
     }
 
     response.status(status).json(payload);
   }
 
-  private normalizeException(exception: unknown): { status: number; payload: ApiError } {
+  private normalizeException(
+    exception: unknown,
+    requestId?: string,
+  ): { status: number; payload: ApiError & { requestId?: string } } {
     const timestamp = new Date().toISOString();
+    const reqMeta = requestId ? { requestId } : {};
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
@@ -66,6 +72,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
           code,
           message,
           ...(details ? { details } : {}),
+          ...reqMeta,
           timestamp,
         },
       };
@@ -78,6 +85,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         payload: {
           code: 'CONFLICT',
           message: 'A record with that unique value already exists.',
+          ...reqMeta,
           timestamp,
         },
       };
@@ -88,6 +96,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         payload: {
           code: 'NOT_FOUND',
           message: 'Requested record was not found.',
+          ...reqMeta,
           timestamp,
         },
       };
@@ -99,6 +108,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       payload: {
         code: 'INTERNAL_ERROR',
         message: 'An internal error occurred while processing your request.',
+        ...reqMeta,
         timestamp,
       },
     };

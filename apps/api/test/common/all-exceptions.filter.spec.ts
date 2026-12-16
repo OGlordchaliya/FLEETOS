@@ -6,11 +6,12 @@ function createHost(
   statusSpy: ReturnType<typeof vi.fn>,
   jsonSpy: ReturnType<typeof vi.fn>,
   url = '/api/v1/auth/login',
+  requestId?: string,
 ): ArgumentsHost {
   return {
     switchToHttp: () => ({
       getResponse: () => ({ status: statusSpy }),
-      getRequest: () => ({ method: 'POST', url }),
+      getRequest: () => ({ method: 'POST', url, ...(requestId ? { requestId } : {}) }),
     }),
   } as unknown as ArgumentsHost;
 }
@@ -26,7 +27,7 @@ describe('AllExceptionsFilter', () => {
     try {
       filter.catch(
         new Error('FATAL: password authentication failed for postgresql://fleetos:top-secret-pw@db.internal:5432/fleetos'),
-        createHost(statusSpy, jsonSpy, '/api/v1/auth/login?token=leak-me-not'),
+        createHost(statusSpy, jsonSpy, '/api/v1/auth/login?token=leak-me-not', 'req-corr-12345678'),
       );
 
       expect(statusSpy).toHaveBeenCalledWith(500);
@@ -34,11 +35,12 @@ describe('AllExceptionsFilter', () => {
         expect.objectContaining({
           code: 'INTERNAL_ERROR',
           message: 'An internal error occurred while processing your request.',
+          requestId: 'req-corr-12345678',
         }),
       );
       expect(JSON.stringify(jsonSpy.mock.calls[0])).not.toContain('top-secret-pw');
       const logged = String(loggerErrorSpy.mock.calls[0]?.[0] ?? '');
-      expect(logged).toContain('[POST /api/v1/auth/login] 500:');
+      expect(logged).toContain('[req-corr-12345678] [POST /api/v1/auth/login] 500:');
       expect(logged).not.toContain('top-secret-pw');
       expect(logged).not.toContain('leak-me-not');
       expect(logged).toContain('***');

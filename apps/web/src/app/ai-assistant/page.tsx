@@ -99,11 +99,34 @@ export default function AiAssistantPage() {
             rightAction={<StatusBadge label={item.res.dataSource} />}
           >
             <p className="text-sm text-slate-800">{item.res.answer}</p>
+            <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-500">
+              {item.res.providerUsed ? (
+                <StatusBadge label={`PROVIDER: ${item.res.providerUsed}`} tone="neutral" />
+              ) : null}
+              {item.res.dataFreshness ? (
+                <StatusBadge
+                  label={item.res.dataFreshness}
+                  tone={item.res.dataFreshness === 'LIVE_DB' ? 'success' : item.res.dataFreshness === 'BLOCKED' ? 'danger' : 'warning'}
+                />
+              ) : null}
+              <span>Queried: {new Date(item.res.generatedAt).toLocaleString()}</span>
+            </div>
+            {item.res.metrics && Object.keys(item.res.metrics).length > 0 ? (
+              <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                {Object.entries(item.res.metrics).map(([k, v]) => (
+                  <div key={k} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                    <p className="text-slate-500">{k}</p>
+                    <p className="font-semibold text-slate-900">{String(v)}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {item.res.citations.length > 0 ? (
               <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-500">
                 {item.res.citations.map((c, ci) => (
                   <span key={ci} className="rounded bg-slate-100 px-2 py-0.5">
                     Source: {c.label} {c.count !== undefined ? `(${c.count})` : ''}
+                    {c.toolName ? ` · tool: ${c.toolName}` : ''}
                   </span>
                 ))}
               </div>

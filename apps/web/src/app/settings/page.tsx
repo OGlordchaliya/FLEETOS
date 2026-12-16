@@ -2,10 +2,12 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertPriority,
   PermissionCode,
   type AuditLogSummary,
   type MfaSetupResponse,
   type SubscriptionEntitlementsView,
+  type UserSessionView,
 } from '@fleetos/shared-types';
 import {
   Button,
@@ -19,10 +21,25 @@ import {
 import { ApiClientError } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 
+interface NotificationPreferencesState {
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  pushEnabled: boolean;
+  minPriority: AlertPriority;
+}
+
 export default function SettingsPage() {
   const { apiCall, hasPermission, refreshSession, session } = useAuth();
   const [entitlements, setEntitlements] = useState<SubscriptionEntitlementsView | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogSummary[]>([]);
+  const [sessions, setSessions] = useState<UserSessionView[]>([]);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferencesState>({
+    inAppEnabled: true,
+    emailEnabled: true,
+    pushEnabled: false,
+    minPriority: AlertPriority.MEDIUM,
+  });
+  const [savingPrefs, setSavingPrefs] = useState(false);
   const [mfaSetup, setMfaSetup] = useState<MfaSetupResponse | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [loading, setLoading] = useState(true);
@@ -33,14 +50,18 @@ export default function SettingsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ent, logs] = await Promise.all([
+      const [ent, logs, activeSessions, prefs] = await Promise.all([
         apiCall<SubscriptionEntitlementsView>('/organizations/entitlements'),
         hasPermission(PermissionCode.AUDIT_READ)
           ? apiCall<AuditLogSummary[]>('/organizations/audit-logs?limit=25').catch(() => [])
           : Promise.resolve([]),
+        apiCall<UserSessionView[]>('/auth/sessions').catch(() => []),
+        apiCall<NotificationPreferencesState>('/notifications/preferences').catch(() => null),
       ]);
       setEntitlements(ent);
       setAuditLogs(logs);
+      setSessions(activeSessions);
+      if (prefs) setNotifPrefs(prefs);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load settings.');
     } finally {
@@ -76,6 +97,53 @@ export default function SettingsPage() {
       await refreshSession();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Invalid TOTP code.');
+    }
+  };
+
+  const handleRevokeSession = async (target: UserSessionView) => {
+    setError(null);
+    setNotice(null);
+    try {
+      await apiCall<{ revoked: boolean }>(`/auth/sessions/${target.id}`, { method: 'DELETE' });
+      if (target.isCurrent) {
+        await refreshSession();
+        return;
+      }
+      setNotice('Session revoked.');
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to revoke session.');
+    }
+  };
+
+  const handleLogoutAll = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await apiCall<{ revokedCount: number }>('/auth/logout-all', { method: 'POST' });
+      setNotice(`Signed out from ${result.revokedCount} active session(s).`);
+      await refreshSession();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to sign out all devices.');
+    }
+  };
+
+  const handleSaveNotifPrefs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setSavingPrefs(true);
+    try {
+      const updated = await apiCall<NotificationPreferencesState>('/notifications/preferences', {
+        method: 'PUT',
+        body: notifPrefs,
+      });
+      setNotifPrefs(updated);
+      setNotice('Notification preferences saved.');
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to save notification preferences.');
+    } finally {
+      setSavingPrefs(false);
     }
   };
 
@@ -150,6 +218,94 @@ export default function SettingsPage() {
           </div>
         </Panel>
       </div>
+
+      <Panel
+        title="Notification Channel Preferences"
+        subtitle="Control alert channels and minimum severity threshold for your account in this organization."
+      >
+        <form onSubmit={handleSaveNotifPrefs} className="grid gap-3 sm:grid-cols-5 sm:items-end">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={notifPrefs.inAppEnabled}
+              onChange={(e) => setNotifPrefs((prev) => ({ ...prev, inAppEnabled: e.target.checked }))}
+            />
+            In-App
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={notifPrefs.emailEnabled}
+              onChange={(e) => setNotifPrefs((prev) => ({ ...prev, emailEnabled: e.target.checked }))}
+            />
+            Email
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={notifPrefs.pushEnabled}
+              onChange={(e) => setNotifPrefs((prev) => ({ ...prev, pushEnabled: e.target.checked }))}
+            />
+            Push
+          </label>
+          <div>
+            <label htmlFor="notif-min-priority" className="mb-1 block text-xs font-medium text-slate-700">
+              Minimum Priority
+            </label>
+            <select
+              id="notif-min-priority"
+              value={notifPrefs.minPriority}
+              onChange={(e) =>
+                setNotifPrefs((prev) => ({ ...prev, minPriority: e.target.value as AlertPriority }))
+              }
+              className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+            >
+              {Object.values(AlertPriority).map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button type="submit" disabled={savingPrefs}>
+            {savingPrefs ? 'Saving...' : 'Save Preferences'}
+          </Button>
+        </form>
+      </Panel>
+
+      <Panel
+        title={`Active Sessions (${sessions.length})`}
+        subtitle="Manage signed-in devices across your account and revoke compromised sessions."
+        rightAction={
+          <Button variant="secondary" onClick={() => void handleLogoutAll()}>
+            Sign Out All Devices
+          </Button>
+        }
+      >
+        {sessions.length === 0 ? (
+          <p className="text-sm text-slate-500">No active sessions reported.</p>
+        ) : (
+          <ul className="divide-y divide-slate-100 text-xs">
+            {sessions.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div>
+                  <p className="font-semibold text-slate-900">
+                    {s.organizationName}{' '}
+                    {s.isCurrent ? <StatusBadge label="CURRENT" tone="info" /> : null}
+                  </p>
+                  <p className="text-slate-500">
+                    IP: {s.ipAddress ?? 'Unknown'} | Agent: {s.userAgent?.slice(0, 60) ?? 'Unknown'} | Expires:{' '}
+                    {new Date(s.expiresAt).toLocaleString()}
+                  </p>
+                </div>
+                <Button variant="secondary" onClick={() => void handleRevokeSession(s)}>
+                  {s.isCurrent ? 'Sign Out' : 'Revoke'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
 
       {hasPermission(PermissionCode.AUDIT_READ) ? (
         <Panel title={`Recent Organization Audit Logs (${auditLogs.length})`}>

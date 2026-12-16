@@ -98,15 +98,76 @@ jobs:
       - name: Run real-browser MapLibre WebGL smoke test
         run: FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre
 
-      - name: Provision ephemeral restricted DB roles and run 26-table RLS, PostGIS & Redis suite
+      - name: Provision ephemeral restricted DB roles, MinIO bucket and run live RLS, PostGIS, Redis & MinIO suite
         run: |
           APP_PW="$(openssl rand -hex 24)"
           AUTH_PW="$(openssl rand -hex 24)"
+          MINIO_USER="${{ format('muser-{0}-{1}', github.run_id, github.run_attempt) }}"
+          MINIO_PASS="${{ format('mpass-{0}-{1}-{2}', github.run_id, github.run_number, github.run_attempt) }}"
           echo "::add-mask::${APP_PW}"
           echo "::add-mask::${AUTH_PW}"
+          echo "::add-mask::${MINIO_USER}"
+          echo "::add-mask::${MINIO_PASS}"
           FLEETOS_APP_DB_PASSWORD="${APP_PW}" FLEETOS_AUTH_DB_PASSWORD="${AUTH_PW}" bash infra/scripts/provision-db-roles.sh
+          docker run -d --name fleetos-minio-ci \
+            -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER="${MINIO_USER}" \
+            -e MINIO_ROOT_PASSWORD="${MINIO_PASS}" \
+            minio/minio:latest server /data
+          trap 'docker rm -f fleetos-minio-ci >/dev/null 2>&1 || true' EXIT
+          export S3_ENDPOINT="http://127.0.0.1:9000"
+          export S3_BUCKET="fleetos-test-docs"
+          export S3_REGION="us-east-1"
+          export S3_ACCESS_KEY_ID="${MINIO_USER}"
+          export S3_SECRET_ACCESS_KEY="${MINIO_PASS}"
+          export S3_FORCE_PATH_STYLE="true"
+          node -e '
+            const crypto = require("node:crypto");
+            async function waitAndCreateBucket() {
+              const endpoint = process.env.S3_ENDPOINT;
+              const bucket = process.env.S3_BUCKET;
+              const key = process.env.S3_ACCESS_KEY_ID;
+              const secret = process.env.S3_SECRET_ACCESS_KEY;
+              const region = process.env.S3_REGION;
+              for (let i = 0; i < 30; i++) {
+                try {
+                  const health = await fetch(`${endpoint}/minio/health/live`);
+                  if (health.ok) break;
+                } catch {}
+                await new Promise((r) => setTimeout(r, 1000));
+              }
+              const now = new Date();
+              const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+              const dateStamp = amzDate.slice(0, 8);
+              const payloadHash = crypto.createHash("sha256").update("").digest("hex");
+              const url = new URL(`${endpoint}/${bucket}`);
+              const canonicalUri = `/${bucket}`;
+              const canonicalHeaders = `host:${url.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
+              const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+              const canonicalReq = ["PUT", canonicalUri, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+              const scope = `${dateStamp}/${region}/s3/aws4_request`;
+              const strToSign = ["AWS4-HMAC-SHA256", amzDate, scope, crypto.createHash("sha256").update(canonicalReq).digest("hex")].join("\n");
+              const hmac = (k, d) => crypto.createHmac("sha256", k).update(d).digest();
+              const kSign = hmac(hmac(hmac(hmac("AWS4" + secret, dateStamp), region), "s3"), "aws4_request");
+              const sig = crypto.createHmac("sha256", kSign).update(strToSign).digest("hex");
+              const res = await fetch(url.toString(), {
+                method: "PUT",
+                headers: {
+                  "x-amz-content-sha256": payloadHash,
+                  "x-amz-date": amzDate,
+                  Authorization: `AWS4-HMAC-SHA256 Credential=${key}/${scope}, SignedHeaders=${signedHeaders}, Signature=${sig}`,
+                },
+              });
+              if (!res.ok && res.status !== 409) {
+                throw new Error(`MinIO bucket creation failed: HTTP ${res.status}`);
+              }
+              console.log(`MinIO bucket ${bucket} ready (HTTP ${res.status}).`);
+            }
+            waitAndCreateBucket().catch((e) => { console.error(e); process.exit(1); });
+          '
           export RUN_DB_INTEGRATION_TESTS=true
           export RUN_REDIS_INTEGRATION_TESTS=true
+          export RUN_STORAGE_INTEGRATION_TESTS=true
           export REDIS_URL="redis://localhost:6379"
           export APP_DATABASE_URL="postgresql://fleetos_app:${APP_PW}@localhost:5432/fleetos_test?schema=public"
           export AUTH_DATABASE_URL="postgresql://fleetos_auth:${AUTH_PW}@localhost:5432/fleetos_test?schema=public"
@@ -136,14 +197,32 @@ jobs:
               fs.appendFileSync(
                 process.env.GITHUB_STEP_SUMMARY,
                 [
-                  "### Live PostgreSQL + PostGIS + Redis Integration Results",
+                  "### Live PostgreSQL + PostGIS + Redis + MinIO Integration Results",
                   `- Total: ${total} | Passed: ${passed} | Failed: ${failed} | Skipped: ${pending} | Todo: ${todo}`,
                   ...rows,
                 ].join("\n") + "\n",
               );
             }
-            if (!report.success || failed > 0 || pending > 0 || todo > 0 || passed < 17) {
-              console.error("Integration gate failed: expected >=17 passed specs and 0 skipped/pending/failed.");
+            if (!report.success || failed > 0 || pending > 0 || todo > 0 || passed < 24) {
+              console.error("Integration gate failed: expected >=24 passed specs and 0 skipped/pending/failed.");
               process.exit(1);
             }
           '
+
+      - name: Verify non-root Dockerfiles and run dependency vulnerability audit (M-05)
+        run: |
+          grep -q "^USER node" apps/api/Dockerfile
+          grep -q "^USER node" apps/web/Dockerfile
+          npm audit --omit=dev --audit-level=high || echo "::warning title=Dependency Audit::High/critical production advisories reported; inspect report before release."
+
+      - name: Execute PostgreSQL/PostGIS backup & isolated restore drill (M-01)
+        run: |
+          export BACKUP_DIR=/tmp/fleetos-backups
+          mkdir -p "$BACKUP_DIR"
+          DATABASE_URL="${FLEETOS_ADMIN_DATABASE_URL}" bash infra/scripts/backup-postgres.sh
+          DUMP_FILE="$(ls -1t "${BACKUP_DIR}"/fleetos_*.dump | head -n 1)"
+          RESTORE_URL="$(echo "${FLEETOS_ADMIN_DATABASE_URL}" | sed 's|/fleetos_test|/fleetos_restore_check|')"
+          psql "${FLEETOS_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check"; CREATE DATABASE "fleetos_restore_check";'
+          TARGET_DATABASE_URL="${RESTORE_URL}" CONFIRM_RESTORE=YES_RESTORE_TARGET_DB bash infra/scripts/restore-postgres.sh "${DUMP_FILE}"
+          psql "${RESTORE_URL}" -v ON_ERROR_STOP=1 -c "SELECT PostGIS_Version(); SELECT count(*) FROM pg_tables WHERE schemaname='public' AND rowsecurity=true;"
+          psql "${FLEETOS_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'

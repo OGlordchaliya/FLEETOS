@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseEnumPipe,
   ParseUUIDPipe,
   Post,
   Query,
@@ -17,7 +18,7 @@ import {
 } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
-import { RegisterDocumentDto } from './dto/document.dto';
+import { RegisterDocumentDto, UploadDocumentDto } from './dto/document.dto';
 import { DocumentsService } from './documents.service';
 
 @ApiTags('Documents')
@@ -31,8 +32,9 @@ export class DocumentsController {
   @ApiOperation({ summary: 'List tenant documents (never exposes public storage keys)' })
   async list(
     @CurrentAuth() auth: AuthContext,
-    @Query('entityType') entityType?: DocumentEntityType,
-    @Query('entityId') entityId?: string,
+    @Query('entityType', new ParseEnumPipe(DocumentEntityType, { optional: true }))
+    entityType?: DocumentEntityType,
+    @Query('entityId', new ParseUUIDPipe({ optional: true })) entityId?: string,
   ): Promise<DocumentView[]> {
     return this.documentsService.list(auth, entityType, entityId);
   }
@@ -45,6 +47,26 @@ export class DocumentsController {
     @Body() dto: RegisterDocumentDto,
   ): Promise<DocumentView> {
     return this.documentsService.register(auth, dto);
+  }
+
+  @Post('upload')
+  @RequirePermissions(PermissionCode.DOCUMENTS_WRITE)
+  @ApiOperation({ summary: 'Upload binary document with magic-byte check, private S3/MinIO storage, and fail-closed AV scan' })
+  async upload(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: UploadDocumentDto,
+  ): Promise<DocumentView> {
+    return this.documentsService.upload(auth, dto);
+  }
+
+  @Get(':id/download-url')
+  @RequirePermissions(PermissionCode.DOCUMENTS_READ)
+  @ApiOperation({ summary: 'Issue short-lived pre-signed download URL strictly for CLEAN scanned tenant documents' })
+  async getDownloadUrl(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<{ url: string; expiresAt: string; mimeType: string; title: string }> {
+    return this.documentsService.getDownloadUrl(auth, id);
   }
 
   @Delete(':id')

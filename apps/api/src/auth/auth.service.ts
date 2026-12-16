@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -22,12 +23,14 @@ import {
   OrganizationSummary,
   PermissionCode,
   Role,
+  UserSessionView,
   UserSummary,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { getSecurityConfig } from '../common/config/security.config';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
+import { MailerService } from '../notifications/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { VerifiedJwtClaims } from '../security/types/authenticated-request.type';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
@@ -67,6 +70,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly auditService: AuditService,
     private readonly entitlementService?: EntitlementService,
+    @Optional() private readonly mailerService?: MailerService,
   ) {}
 
   private get authDb() {
@@ -485,6 +489,61 @@ export class AuthService {
     });
   }
 
+  async logoutAll(
+    auth: AuthContext,
+    meta: RequestClientMeta,
+  ): Promise<{ revokedCount: number }> {
+    const revokedCount = await this.prisma.revokeAllUserSessions(auth.userId);
+
+    await this.auditService.record({
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action: 'AUTH_LOGOUT_ALL',
+      resourceType: 'User',
+      resourceId: auth.userId,
+      metadata: { revokedCount },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return { revokedCount };
+  }
+
+  async listSessions(auth: AuthContext): Promise<UserSessionView[]> {
+    const rows = await this.prisma.listUserActiveSessions(auth.userId);
+    return rows.map((row) => ({
+      id: row.id,
+      activeOrganizationId: row.activeOrganizationId,
+      organizationName: row.organizationName,
+      ipAddress: row.ipAddress,
+      userAgent: row.userAgent,
+      createdAt: row.createdAt.toISOString(),
+      expiresAt: row.expiresAt.toISOString(),
+      isCurrent: row.id === auth.sessionId,
+    }));
+  }
+
+  async revokeSessionById(
+    auth: AuthContext,
+    targetSessionId: string,
+    meta: RequestClientMeta,
+  ): Promise<{ revoked: boolean }> {
+    // SQL function enforces WHERE id = targetSessionId AND user_id = auth.userId (cannot revoke other users' sessions).
+    const revokedCount = await this.prisma.revokeUserSession(targetSessionId, auth.userId);
+    if (revokedCount > 0) {
+      await this.auditService.record({
+        organizationId: auth.organizationId,
+        actorUserId: auth.userId,
+        action: 'AUTH_SESSION_REVOKED',
+        resourceType: 'UserSession',
+        resourceId: targetSessionId,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+    }
+    return { revoked: revokedCount > 0 };
+  }
+
   async setupMfa(auth: AuthContext): Promise<MfaSetupResponse> {
     const secret = this.encryptionService.generateTotpSecret();
     const encrypted = this.encryptionService.encryptSecret(secret, auth.userId);
@@ -557,6 +616,13 @@ export class AuthService {
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
     });
+    if (this.mailerService?.isConfigured()) {
+      await this.mailerService.sendTransactionalEmail({
+        to: auth.email,
+        subject: 'Verify your FleetOS email address',
+        textBody: `Use this single-use token to verify your email address (valid 24 hours): ${rawToken}`,
+      });
+    }
     return { issued: true };
   }
 
@@ -632,6 +698,14 @@ export class AuthService {
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
     });
+
+    if (this.mailerService?.isConfigured()) {
+      await this.mailerService.sendTransactionalEmail({
+        to: normalizedEmail,
+        subject: 'FleetOS password reset request',
+        textBody: `Use this single-use token to reset your password (valid 1 hour): ${rawToken}`,
+      });
+    }
 
     return { accepted: true };
   }

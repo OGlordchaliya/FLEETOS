@@ -1,11 +1,15 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { AdminModule } from './admin/admin.module';
 import { AiModule } from './ai/ai.module';
 import { AlertsModule } from './alerts/alerts.module';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
+import { FleetOsThrottlerGuard } from './common/throttle/fleetos-throttler.guard';
+import { RedisThrottlerStorage } from './common/throttle/redis-throttler.storage';
+import { TenantRateLimitGuard } from './common/throttle/tenant-rate-limit.guard';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { DocumentsModule } from './documents/documents.module';
 import { DriversModule } from './drivers/drivers.module';
@@ -15,9 +19,15 @@ import { GeofencesModule } from './geofences/geofences.module';
 import { GpsModule } from './gps/gps.module';
 import { HealthModule } from './health/health.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { CorrelationMiddleware } from './observability/correlation.middleware';
+import { MetricsService } from './observability/metrics.service';
+import { ObservabilityModule } from './observability/observability.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { QueuesCoreModule } from './queues/queues-core.module';
 import { QueuesModule } from './queues/queues.module';
+import { RedisService } from './queues/redis.service';
 import { ReportsModule } from './reports/reports.module';
 import { JwtAuthGuard } from './security/guards/jwt-auth.guard';
 import { PermissionsGuard } from './security/guards/permissions.guard';
@@ -32,14 +42,29 @@ import { VehiclesModule } from './vehicles/vehicles.module';
       isGlobal: true,
       envFilePath: ['.env', '../../.env'],
     }),
-    ThrottlerModule.forRoot([
-      {
-        ttl: 60_000,
-        limit: 120,
+    ObservabilityModule,
+    ThrottlerModule.forRootAsync({
+      imports: [QueuesCoreModule, ObservabilityModule],
+      inject: [RedisService, MetricsService],
+      useFactory: (redisService: RedisService, metricsService: MetricsService) => {
+        const defaultLimit = Number(process.env.THROTTLE_DEFAULT_LIMIT_PER_MIN ?? 120);
+        const windowMs = Number(process.env.THROTTLE_WINDOW_MS ?? 60_000);
+        return {
+          throttlers: [
+            {
+              name: 'default',
+              ttl: Number.isFinite(windowMs) && windowMs >= 100 ? Math.trunc(windowMs) : 60_000,
+              limit: Number.isFinite(defaultLimit) && defaultLimit >= 1 ? Math.trunc(defaultLimit) : 120,
+            },
+          ],
+          storage: new RedisThrottlerStorage(redisService, { metricsService }),
+        };
       },
-    ]),
+    }),
     PrismaModule,
     AuditModule,
+    NotificationsModule,
+    AdminModule,
     EntitlementsModule,
     SecurityModule,
     HealthModule,
@@ -62,7 +87,7 @@ import { VehiclesModule } from './vehicles/vehicles.module';
   providers: [
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: FleetOsThrottlerGuard,
     },
     {
       provide: APP_GUARD,
@@ -74,8 +99,16 @@ import { VehiclesModule } from './vehicles/vehicles.module';
     },
     {
       provide: APP_GUARD,
+      useClass: TenantRateLimitGuard,
+    },
+    {
+      provide: APP_GUARD,
       useClass: PermissionsGuard,
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(CorrelationMiddleware).forRoutes('*');
+  }
+}

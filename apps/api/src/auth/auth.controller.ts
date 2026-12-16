@@ -1,8 +1,26 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import type { AuthContext, LoginOutcome, MfaSetupResponse } from '@fleetos/shared-types';
+import type {
+  AuthContext,
+  LoginOutcome,
+  MfaSetupResponse,
+  UserSessionView,
+} from '@fleetos/shared-types';
 import type { Request, Response } from 'express';
+import { SensitiveAuthThrottle } from '../common/throttle/fleetos-throttler.guard';
 import { getSecurityConfig } from '../common/config/security.config';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { Public } from '../security/decorators/public.decorator';
@@ -33,7 +51,8 @@ export class AuthController {
 
   @Public()
   @Post('register')
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 5, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Register a new user and initial organization' })
   async register(
     @Body() dto: RegisterDto,
@@ -50,7 +69,8 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 10, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Authenticate user and issue tenant-scoped session tokens' })
   async login(
     @Body() dto: LoginDto,
@@ -67,7 +87,8 @@ export class AuthController {
   @Public()
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 20, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Rotate refresh token and issue a fresh access token' })
   async refresh(
     @Body() dto: RefreshDto,
@@ -99,6 +120,43 @@ export class AuthController {
     res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
   }
 
+  @Post('logout-all')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Revoke all active sessions for the authenticated user across all devices' })
+  async logoutAll(
+    @CurrentAuth() auth: AuthContext,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ revokedCount: number }> {
+    const result = await this.authService.logoutAll(auth, extractClientMeta(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+    return result;
+  }
+
+  @Get('sessions')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List active sessions belonging strictly to the authenticated user' })
+  async listSessions(@CurrentAuth() auth: AuthContext): Promise<UserSessionView[]> {
+    return this.authService.listSessions(auth);
+  }
+
+  @Delete('sessions/:sessionId')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Revoke a single active session belonging to the authenticated user' })
+  async revokeSession(
+    @CurrentAuth() auth: AuthContext,
+    @Param('sessionId', ParseUUIDPipe) sessionId: string,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ revoked: boolean }> {
+    const result = await this.authService.revokeSessionById(auth, sessionId, extractClientMeta(req));
+    if (result.revoked && sessionId === auth.sessionId) {
+      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+    }
+    return result;
+  }
+
   @Post('mfa/setup')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Generate encrypted TOTP secret for multi-factor authentication' })
@@ -128,7 +186,8 @@ export class AuthController {
   @Post('email/verify/request')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 5, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Request email verification token for current user' })
   async requestEmailVerification(
     @CurrentAuth() auth: AuthContext,
@@ -140,7 +199,8 @@ export class AuthController {
   @Public()
   @Post('email/verify/confirm')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 10, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Confirm email address using single-use verification token' })
   async confirmEmailVerification(
     @Body() dto: VerifyEmailConfirmDto,
@@ -152,7 +212,8 @@ export class AuthController {
   @Public()
   @Post('password-reset/request')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 5, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Request password reset token (non-enumerating)' })
   async requestPasswordReset(
     @Body() dto: PasswordResetRequestDto,
@@ -164,7 +225,8 @@ export class AuthController {
   @Public()
   @Post('password-reset/confirm')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @SensitiveAuthThrottle()
+  @Throttle({ default: { limit: 5, ttl: 60_000, blockDuration: 60_000 } })
   @ApiOperation({ summary: 'Reset password using single-use token and revoke active sessions' })
   async confirmPasswordReset(
     @Body() dto: PasswordResetConfirmDto,

@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { sanitizeConnectionErrorMessage } from './queue.config';
 import {
   JOB_PURGE_EXPIRED_RECEIPTS,
+  JOB_SCAN_EXPIRING_DOCUMENTS,
   JOB_SWEEP_OFFLINE_DEVICES,
   MAINTENANCE_SWEEPER_QUEUE,
   MAX_REAPER_BATCHES_PER_ORG,
@@ -19,6 +20,7 @@ import {
   REAPER_BATCH_LIMIT,
   type MaintenanceSweeperJobPayload,
   type PurgeReceiptsOutcome,
+  type SweepExpiringDocumentsOutcome,
   type SweepOfflineOutcome,
 } from './queue.constants';
 import { RedisService } from './redis.service';
@@ -102,12 +104,15 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
 
   async handleJob(
     job: MaintenanceSweeperJobLike,
-  ): Promise<SweepOfflineOutcome | PurgeReceiptsOutcome> {
+  ): Promise<SweepOfflineOutcome | PurgeReceiptsOutcome | SweepExpiringDocumentsOutcome> {
     if (job.name === JOB_SWEEP_OFFLINE_DEVICES) {
       return this.sweepOfflineDevices();
     }
     if (job.name === JOB_PURGE_EXPIRED_RECEIPTS) {
       return this.purgeExpiredWebhookReceipts();
+    }
+    if (job.name === JOB_SCAN_EXPIRING_DOCUMENTS) {
+      return this.sweepExpiringDocuments();
     }
     throw new Error(`Unsupported maintenance sweeper job: ${job.name}`);
   }
@@ -334,5 +339,70 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
       organizationsScanned,
       deletedReceipts,
     };
+  }
+
+  /**
+   * Scans compliance documents expiring within 30 days per tenant under FORCE RLS
+   * and raises idempotent deduplicated DOCUMENT_EXPIRY alerts transactionally.
+   */
+  async sweepExpiringDocuments(
+    now = new Date(),
+    daysAhead = 30,
+    targetOrganizationIds?: readonly string[],
+  ): Promise<SweepExpiringDocumentsOutcome> {
+    const threshold = new Date(now.getTime() + daysAhead * 86400 * 1000);
+    let alertsRaised = 0;
+    let alertsDeduplicated = 0;
+
+    const organizationsScanned = await this.forEachActiveOrganization(
+      targetOrganizationIds,
+      async (organizationId) => {
+        const outcome = await this.prisma.runInTenantTransaction(organizationId, async (tx) => {
+          const expiring = await tx.document.findMany({
+            where: {
+              organizationId,
+              expiresAt: { not: null, lte: threshold },
+              expiryAlertedAt: null,
+            },
+            orderBy: { expiresAt: 'asc' },
+            take: REAPER_BATCH_LIMIT,
+            select: { id: true, title: true, category: true, entityType: true, entityId: true, expiresAt: true },
+          });
+
+          let orgRaised = 0;
+          let orgDedup = 0;
+          for (const doc of expiring) {
+            const alertRes = await this.alertsService.createOrDeduplicate(
+              {
+                organizationId,
+                vehicleId: doc.entityType === 'VEHICLE' ? doc.entityId : undefined,
+                driverId: doc.entityType === 'DRIVER' ? doc.entityId : undefined,
+                type: AlertType.DOCUMENT_EXPIRY,
+                priority: doc.expiresAt && doc.expiresAt <= now ? AlertPriority.CRITICAL : AlertPriority.HIGH,
+                dedupKey: `doc-expiry:${doc.id}`,
+                description: `Document "${doc.title}" (${doc.category}) expires on ${doc.expiresAt?.toISOString().slice(0, 10) ?? 'unknown'}.`,
+              },
+              tx,
+            );
+            if (alertRes.deduplicated) {
+              orgDedup++;
+            } else {
+              orgRaised++;
+            }
+            await tx.document.update({
+              where: { id: doc.id },
+              data: { expiryAlertedAt: now },
+            });
+          }
+
+          return { orgRaised, orgDedup };
+        });
+
+        alertsRaised += outcome.orgRaised;
+        alertsDeduplicated += outcome.orgDedup;
+      },
+    );
+
+    return { organizationsScanned, alertsRaised, alertsDeduplicated };
   }
 }

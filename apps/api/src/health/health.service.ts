@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { ObjectStorageService } from '../documents/object-storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../queues/maintenance-sweeper.worker';
 import type { QueueDriver } from '../queues/queue.constants';
@@ -24,6 +25,7 @@ export interface ReadinessStatus {
   database: 'connected' | 'disconnected';
   queueDriver: QueueDriver;
   redis: 'connected' | 'disconnected' | 'not_configured';
+  storage: 'connected' | 'disconnected' | 'not_configured';
   workers: WorkersReadiness;
   timestamp: string;
 }
@@ -62,6 +64,7 @@ export class HealthService {
     @Optional() private readonly redisService?: RedisService,
     @Optional() private readonly telemetryIngestWorker?: TelemetryIngestWorker,
     @Optional() private readonly maintenanceSweeperWorker?: MaintenanceSweeperWorker,
+    @Optional() private readonly objectStorage?: ObjectStorageService,
   ) {}
 
   getStatus(): HealthStatus {
@@ -111,11 +114,17 @@ export class HealthService {
     const workersStatus = aggregateWorkerStatus(workersEnabled, telemetryIngest, maintenanceSweeper);
     const workersReady = !workersEnabled || workersStatus === 'running';
 
+    const storageReport = this.objectStorage
+      ? await this.objectStorage.checkHealth()
+      : { configured: false, healthy: false, status: 'not_configured' as const, bucket: null };
+    const storageReady = !storageReport.configured || storageReport.healthy;
+
     return {
-      status: dbReady && queueReady && workersReady ? 'ready' : 'degraded',
+      status: dbReady && queueReady && workersReady && storageReady ? 'ready' : 'degraded',
       database: dbReady ? 'connected' : 'disconnected',
       queueDriver,
       redis: redisStatus,
+      storage: storageReport.status,
       workers: {
         status: workersStatus,
         enabled: workersEnabled,
