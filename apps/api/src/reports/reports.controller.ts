@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Header,
@@ -137,7 +138,10 @@ export class ReportsController {
     @Query('to') to: string | undefined,
     @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId: string | undefined,
   ): Promise<ReportExportJobView> {
-    const normalizedFormat = (format ?? 'CSV').trim().toUpperCase() === 'PDF' ? 'PDF' : 'CSV';
-    return this.exportJobsService.createJob(auth, type, normalizedFormat, { from, to, vehicleId });
+    const rawFormat = (format ?? 'CSV').trim().toUpperCase();
+    if (rawFormat !== 'CSV' && rawFormat !== 'PDF') {
+      throw new BadRequestException('Export format must be CSV or PDF.');
+    }
+    return this.exportJobsService.createJob(auth, type, rawFormat, { from, to, vehicleId });
   }
 }

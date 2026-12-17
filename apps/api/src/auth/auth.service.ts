@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -32,6 +33,7 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { MailerService } from '../notifications/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 import type { VerifiedJwtClaims } from '../security/types/authenticated-request.type';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { PasswordService } from './password.service';
@@ -63,6 +65,8 @@ function slugifyOrganizationName(name: string): string {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly passwordService: PasswordService,
@@ -642,10 +646,19 @@ export class AuthService {
     }
 
     await this.authDb.$transaction(async (tx) => {
-      await tx.authToken.update({
-        where: { id: record.id },
+      // Atomic single-use token claim prevents concurrent email-verification replay (AUDIT-NEW-01).
+      const consumed = await tx.authToken.updateMany({
+        where: {
+          id: record.id,
+          type: AuthTokenType.EMAIL_VERIFICATION,
+          usedAt: null,
+          expiresAt: { gt: new Date() },
+        },
         data: { usedAt: new Date() },
       });
+      if (consumed.count !== 1) {
+        throw new BadRequestException('Invalid or expired verification token.');
+      }
       await tx.user.update({
         where: { id: record.userId },
         data: { emailVerifiedAt: new Date() },
@@ -699,12 +712,20 @@ export class AuthService {
       userAgent: meta.userAgent,
     });
 
+    // Decouple SMTP latency from HTTP response path to prevent timing-based account enumeration (AUDIT-NEW-05).
     if (this.mailerService?.isConfigured()) {
-      await this.mailerService.sendTransactionalEmail({
-        to: normalizedEmail,
-        subject: 'FleetOS password reset request',
-        textBody: `Use this single-use token to reset your password (valid 1 hour): ${rawToken}`,
-      });
+      const mailer = this.mailerService;
+      void mailer
+        .sendTransactionalEmail({
+          to: normalizedEmail,
+          subject: 'FleetOS password reset request',
+          textBody: `Use this single-use token to reset your password (valid 1 hour): ${rawToken}`,
+        })
+        .catch((err) => {
+          this.logger.warn(
+            `Password reset email dispatch failed: ${sanitizeConnectionErrorMessage(err)}`,
+          );
+        });
     }
 
     return { accepted: true };
@@ -732,10 +753,19 @@ export class AuthService {
     const newHash = await this.passwordService.hash(newPassword);
 
     await this.authDb.$transaction(async (tx) => {
-      await tx.authToken.update({
-        where: { id: record.id },
+      // Atomic single-use token claim prevents concurrent password-reset replay (AUDIT-NEW-01).
+      const consumed = await tx.authToken.updateMany({
+        where: {
+          id: record.id,
+          type: AuthTokenType.PASSWORD_RESET,
+          usedAt: null,
+          expiresAt: { gt: new Date() },
+        },
         data: { usedAt: new Date() },
       });
+      if (consumed.count !== 1) {
+        throw new BadRequestException('Invalid or expired password reset token.');
+      }
       await tx.user.update({
         where: { id: record.userId },
         data: {

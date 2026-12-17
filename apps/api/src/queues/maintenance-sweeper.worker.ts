@@ -362,25 +362,43 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
             where: {
               organizationId,
               expiresAt: { not: null, lte: threshold },
-              expiryAlertedAt: null,
+              OR: [
+                { expiryAlertedAt: null },
+                { expiresAt: { lte: now } },
+              ],
             },
             orderBy: { expiresAt: 'asc' },
             take: REAPER_BATCH_LIMIT,
-            select: { id: true, title: true, category: true, entityType: true, entityId: true, expiresAt: true },
+            select: {
+              id: true,
+              title: true,
+              category: true,
+              entityType: true,
+              entityId: true,
+              expiresAt: true,
+              expiryAlertedAt: true,
+            },
           });
 
           let orgRaised = 0;
           let orgDedup = 0;
           for (const doc of expiring) {
+            const isExpired = Boolean(doc.expiresAt && doc.expiresAt <= now);
+            // Escalate from `doc-expiry:<id>` (HIGH warning) to distinct `doc-expired:<id>` (CRITICAL) once expired (AUDIT-NEW-13).
+            if (doc.expiryAlertedAt != null && !isExpired) {
+              continue;
+            }
             const alertRes = await this.alertsService.createOrDeduplicate(
               {
                 organizationId,
                 vehicleId: doc.entityType === 'VEHICLE' ? doc.entityId : undefined,
                 driverId: doc.entityType === 'DRIVER' ? doc.entityId : undefined,
                 type: AlertType.DOCUMENT_EXPIRY,
-                priority: doc.expiresAt && doc.expiresAt <= now ? AlertPriority.CRITICAL : AlertPriority.HIGH,
-                dedupKey: `doc-expiry:${doc.id}`,
-                description: `Document "${doc.title}" (${doc.category}) expires on ${doc.expiresAt?.toISOString().slice(0, 10) ?? 'unknown'}.`,
+                priority: isExpired ? AlertPriority.CRITICAL : AlertPriority.HIGH,
+                dedupKey: isExpired ? `doc-expired:${doc.id}` : `doc-expiry:${doc.id}`,
+                description: isExpired
+                  ? `Document "${doc.title}" (${doc.category}) expired on ${doc.expiresAt?.toISOString().slice(0, 10) ?? 'unknown'}.`
+                  : `Document "${doc.title}" (${doc.category}) expires on ${doc.expiresAt?.toISOString().slice(0, 10) ?? 'unknown'}.`,
               },
               tx,
             );
@@ -389,10 +407,12 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
             } else {
               orgRaised++;
             }
-            await tx.document.update({
-              where: { id: doc.id },
-              data: { expiryAlertedAt: now },
-            });
+            if (doc.expiryAlertedAt == null) {
+              await tx.document.update({
+                where: { id: doc.id },
+                data: { expiryAlertedAt: now },
+              });
+            }
           }
 
           return { orgRaised, orgDedup };

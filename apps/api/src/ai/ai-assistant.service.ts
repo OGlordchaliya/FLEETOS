@@ -99,6 +99,17 @@ export class AiAssistantService {
     });
 
     if (!selectedTool) {
+      // Charge consumed LLM tokens even when no tool was selected (AUDIT-NEW-15).
+      if (this.quotaService && tokensUsed > 0) {
+        await this.quotaService.recordUsage(
+          auth.organizationId,
+          auth.userId,
+          providerUsed ?? 'none',
+          'no_tool_selected',
+          tokensUsed,
+        );
+      }
+
       if (providerError) {
         return {
           intent: 'PROVIDER_UNAVAILABLE',

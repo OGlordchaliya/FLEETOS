@@ -111,6 +111,30 @@ export class EntitlementService {
     });
   }
 
+  private assertSubscriptionActive(
+    subscription: { status: SubscriptionStatus; trialEndsAt: Date | null } | null,
+    now = new Date(),
+  ): void {
+    if (!subscription) return;
+    if (
+      subscription.status === SubscriptionStatus.PAST_DUE ||
+      subscription.status === SubscriptionStatus.CANCELLED
+    ) {
+      throw new ForbiddenException(
+        `Organization subscription is ${subscription.status}. Reactivate your plan to add resources.`,
+      );
+    }
+    if (
+      subscription.status === SubscriptionStatus.TRIALING &&
+      subscription.trialEndsAt !== null &&
+      subscription.trialEndsAt <= now
+    ) {
+      throw new ForbiddenException(
+        'Organization free trial has expired. Upgrade your plan to add more resources.',
+      );
+    }
+  }
+
   async assertVehicleQuota(organizationId: string, tx?: Prisma.TransactionClient): Promise<void> {
     const client = tx ?? this.prisma;
     const [subscription, currentCount] = await Promise.all([
@@ -119,6 +143,7 @@ export class EntitlementService {
         where: { organizationId, status: { not: VehicleStatus.ARCHIVED } },
       }),
     ]);
+    this.assertSubscriptionActive(subscription);
 
     const maxVehicles =
       subscription?.maxVehicles ?? PLAN_LIMITS_TABLE[PlanTier.FREE_TRIAL].maxVehicles;
@@ -140,6 +165,7 @@ export class EntitlementService {
         where: { organizationId, acceptedAt: null, expiresAt: { gt: new Date() } },
       }),
     ]);
+    this.assertSubscriptionActive(subscription);
 
     const maxUsers = subscription?.maxUsers ?? PLAN_LIMITS_TABLE[PlanTier.FREE_TRIAL].maxUsers;
     if (activeMembers + pendingInvites >= maxUsers) {
@@ -155,6 +181,7 @@ export class EntitlementService {
       client.subscription.findUnique({ where: { organizationId } }),
       client.gpsDevice.count({ where: { organizationId } }),
     ]);
+    this.assertSubscriptionActive(subscription);
 
     const maxDevices =
       subscription?.maxGpsDevices ?? PLAN_LIMITS_TABLE[PlanTier.FREE_TRIAL].maxGpsDevices;

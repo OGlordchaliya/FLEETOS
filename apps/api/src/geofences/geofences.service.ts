@@ -338,22 +338,24 @@ export class GeofencesService {
           geofenceName: row.geofence_name,
           eventType,
         });
+
+        // Commit geofence alert atomically inside the same tenant transaction (AUDIT-NEW-17).
+        await this.alertsService.createOrDeduplicate(
+          {
+            organizationId,
+            vehicleId,
+            type:
+              eventType === GeofenceEventType.ENTER
+                ? AlertType.GEOFENCE_ENTER
+                : AlertType.GEOFENCE_EXIT,
+            priority: AlertPriority.MEDIUM,
+            dedupKey: `geofence:${row.geofence_id}:${vehicleId}:${eventType}:${occurredAt.toISOString().slice(0, 16)}`,
+            description: `Vehicle ${eventType === GeofenceEventType.ENTER ? 'entered' : 'exited'} geofence "${row.geofence_name}".`,
+          },
+          tx,
+        );
       }
     });
-
-    for (const ev of triggered) {
-      await this.alertsService.createOrDeduplicate({
-        organizationId,
-        vehicleId,
-        type:
-          ev.eventType === GeofenceEventType.ENTER
-            ? AlertType.GEOFENCE_ENTER
-            : AlertType.GEOFENCE_EXIT,
-        priority: AlertPriority.MEDIUM,
-        dedupKey: `geofence:${ev.geofenceId}:${vehicleId}:${ev.eventType}:${occurredAt.toISOString().slice(0, 16)}`,
-        description: `Vehicle ${ev.eventType === GeofenceEventType.ENTER ? 'entered' : 'exited'} geofence "${ev.geofenceName}".`,
-      });
-    }
 
     return triggered.map((t) => t.eventType);
   }

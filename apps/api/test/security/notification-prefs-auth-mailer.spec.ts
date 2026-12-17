@@ -162,6 +162,8 @@ describe('Wave 3: Notification Preferences & Auth Mailer Wiring (K-01 / K-02)', 
     const resetRes = await service.requestPasswordReset('  OWNER@acme.test ', meta);
     expect(resetRes).toEqual({ accepted: true });
     expect(JSON.stringify(resetRes)).not.toContain(rawToken);
+    // Allow decoupled async SMTP handoff (AUDIT-NEW-05) to invoke mock mailer.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'owner@acme.test',

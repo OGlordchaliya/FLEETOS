@@ -26,3 +26,9 @@ export class AcceptInvitationDto {
   @MaxLength(512)
   token!: string;
 }
+
+export class UpdateMemberRoleDto {
+  @ApiProperty({ enum: Role, example: Role.FLEET_MANAGER })
+  @IsEnum(Role)
+  role!: Role;
+}

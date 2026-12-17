@@ -41,7 +41,10 @@ export class DocumentsController {
 
   @Post()
   @RequirePermissions(PermissionCode.DOCUMENTS_WRITE)
-  @ApiOperation({ summary: 'Register validated private document metadata' })
+  @ApiOperation({
+    summary: 'Legacy metadata-only document registration (deprecated — use POST /documents/upload)',
+    deprecated: true,
+  })
   async register(
     @CurrentAuth() auth: AuthContext,
     @Body() dto: RegisterDocumentDto,

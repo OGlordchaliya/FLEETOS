@@ -122,6 +122,14 @@ describe('PrismaService SECURITY DEFINER Boundary, AuditService & Secret Config 
       process.env.INTEGRATION_ENCRYPTION_KEY =
         '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
       expect(() => getSecurityConfig()).toThrow(/distinct secrets/i);
+
+      process.env.JWT_REFRESH_SECRET = 'different-secret-over-32-characters-long-7890';
+      delete process.env.CORS_ORIGIN;
+      expect(() => getSecurityConfig()).toThrow(/CORS_ORIGIN/i);
+      process.env.CORS_ORIGIN = '*';
+      expect(() => getSecurityConfig()).toThrow(/CORS_ORIGIN/i);
+      process.env.CORS_ORIGIN = 'https://app.fleetos.example';
+      expect(getSecurityConfig().requiresStrictSecrets).toBe(true);
     } finally {
       process.env = snapshot;
     }

@@ -1,4 +1,16 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuditLogSummary,
@@ -13,6 +25,7 @@ import {
   AcceptInvitationDto,
   CreateInvitationDto,
   SwitchOrganizationDto,
+  UpdateMemberRoleDto,
 } from './dto/organization.dto';
 import {
   OrganizationInvitationView,
@@ -46,6 +59,27 @@ export class OrganizationsController {
   @ApiOperation({ summary: 'List members within the active tenant organization' })
   async listMembers(@CurrentAuth() auth: AuthContext): Promise<OrganizationMemberView[]> {
     return this.organizationsService.listMembers(auth);
+  }
+
+  @Patch('members/:membershipId/role')
+  @RequirePermissions(PermissionCode.USERS_MANAGE)
+  @ApiOperation({ summary: 'Update a tenant member role (blocks demoting last active ORG_OWNER)' })
+  async updateMemberRole(
+    @CurrentAuth() auth: AuthContext,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
+    @Body() dto: UpdateMemberRoleDto,
+  ): Promise<OrganizationMemberView> {
+    return this.organizationsService.updateMemberRole(auth, membershipId, dto.role);
+  }
+
+  @Delete('members/:membershipId')
+  @RequirePermissions(PermissionCode.USERS_MANAGE)
+  @ApiOperation({ summary: 'Suspend an organization member (blocks suspending last active ORG_OWNER)' })
+  async suspendMember(
+    @CurrentAuth() auth: AuthContext,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
+  ): Promise<{ membershipId: string; status: string }> {
+    return this.organizationsService.suspendMember(auth, membershipId);
   }
 
   @Get('invitations')

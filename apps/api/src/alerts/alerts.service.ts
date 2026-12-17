@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import {
   AlertPriority as PrismaAlertPriority,
   AlertStatus as PrismaAlertStatus,
   AlertType as PrismaAlertType,
+  MembershipStatus,
   Prisma,
 } from '@prisma/client';
 import {
@@ -11,9 +12,13 @@ import {
   AlertType,
   AlertView,
   AuthContext,
+  PermissionCode,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
+import { MailerService } from '../notifications/mailer.service';
+import { meetsMinimumPriority } from '../notifications/notification-preferences.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 
 export interface RaiseAlertInput {
   organizationId: string;
@@ -28,9 +33,12 @@ export interface RaiseAlertInput {
 
 @Injectable()
 export class AlertsService {
+  private readonly logger = new Logger(AlertsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
+    @Optional() private readonly mailerService?: MailerService,
   ) {}
 
   async listAlerts(auth: AuthContext, statusFilter?: AlertStatus): Promise<AlertView[]> {
@@ -103,7 +111,71 @@ export class AlertsService {
     if (tx) {
       return run(tx);
     }
-    return this.prisma.runInTenantTransaction(input.organizationId, run);
+    const outcome = await this.prisma.runInTenantTransaction(input.organizationId, run);
+    if (!outcome.deduplicated && this.mailerService?.isConfigured()) {
+      void this.dispatchAlertEmails(input, outcome.id).catch((err) => {
+        this.logger.warn(
+          `Alert email dispatch skipped for org=${input.organizationId}: ${sanitizeConnectionErrorMessage(err)}`,
+        );
+      });
+    }
+    return outcome;
+  }
+
+  /**
+   * Dispatches alert notifications strictly to authorized active tenant recipients whose saved
+   * NotificationPreference enables email and meets the configured minimum priority threshold (AUDIT-NEW-07).
+   */
+  async dispatchAlertEmails(input: RaiseAlertInput, alertId: string): Promise<number> {
+    if (!this.mailerService?.isConfigured()) return 0;
+
+    const recipients = await this.prisma.runInTenantTransaction(input.organizationId, async (tx) => {
+      const members = await tx.organizationMembership.findMany({
+        where: {
+          organizationId: input.organizationId,
+          status: MembershipStatus.ACTIVE,
+          role: {
+            permissions: {
+              some: { permission: { code: PermissionCode.ALERTS_READ } },
+            },
+          },
+        },
+        select: {
+          userId: true,
+          user: { select: { email: true } },
+        },
+        take: 100,
+      });
+      if (members.length === 0) return [];
+
+      const prefs = await tx.notificationPreference.findMany({
+        where: {
+          organizationId: input.organizationId,
+          userId: { in: members.map((m) => m.userId) },
+        },
+      });
+      const prefByUser = new Map(prefs.map((p) => [p.userId, p]));
+
+      return members
+        .filter((member) => {
+          const pref = prefByUser.get(member.userId);
+          const emailEnabled = pref?.emailEnabled ?? true;
+          const minPriority = (pref?.minPriority as unknown as AlertPriority | undefined) ?? AlertPriority.MEDIUM;
+          return emailEnabled && meetsMinimumPriority(input.priority, minPriority);
+        })
+        .map((member) => member.user.email);
+    });
+
+    let sentCount = 0;
+    for (const email of recipients) {
+      const res = await this.mailerService.sendTransactionalEmail({
+        to: email,
+        subject: `[FleetOS ${input.priority}] ${input.type}`,
+        textBody: `Alert ID: ${alertId}\nType: ${input.type}\nPriority: ${input.priority}\n\n${input.description}`,
+      });
+      if (res.sent) sentCount += 1;
+    }
+    return sentCount;
   }
 
   async resolveAlert(auth: AuthContext, alertId: string): Promise<AlertView> {

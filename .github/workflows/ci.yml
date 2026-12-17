@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Typecheck, Lint, Build, Test & DB Migration Check
@@ -255,10 +258,12 @@ jobs:
           ' || OVERALL_EXIT=$?
           exit "$OVERALL_EXIT"
 
-      - name: Verify non-root Dockerfiles and run dependency vulnerability audit (M-05)
+      - name: Verify non-root Dockerfiles, compose config, API image build, and dependency audit (M-05)
         run: |
           grep -q "^USER node" apps/api/Dockerfile
           grep -q "^USER node" apps/web/Dockerfile
+          docker compose config --quiet
+          docker build -f apps/api/Dockerfile -t fleetos-api:ci-check .
           npm audit --omit=dev --audit-level=high || echo "::warning title=Dependency Audit::High/critical production advisories reported; inspect report before release."
 
       - name: Execute PostgreSQL/PostGIS backup & isolated restore drill (M-01)

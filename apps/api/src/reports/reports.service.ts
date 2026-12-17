@@ -14,6 +14,11 @@ import { renderReportAsPdf } from './pdf-renderer';
 
 export const MAX_REPORT_RANGE_DAYS = 366;
 
+export function resolveMaxReportRows(): number {
+  const raw = Number(process.env.REPORT_MAX_ROWS ?? 10_000);
+  return Number.isFinite(raw) && raw >= 10 ? Math.min(Math.trunc(raw), 50_000) : 10_000;
+}
+
 export interface ReportFilterOptions {
   from?: string;
   to?: string;
@@ -100,6 +105,7 @@ export class ReportsService {
 
     const generatedAt = new Date().toISOString();
     const dateRange = { from: fromDate.toISOString(), to: toDate.toISOString() };
+    const maxRows = resolveMaxReportRows();
 
     return this.prisma.runInTenantTransaction(
       auth.organizationId,
@@ -118,6 +124,7 @@ export class ReportsService {
                 select: { distanceTravelledKm: true, status: true },
               },
             },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = vehicles.map((v) => ({
@@ -163,6 +170,7 @@ export class ReportsService {
               driver: { select: { fullName: true } },
             },
             orderBy: { plannedDeparture: 'desc' },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = trips.map((t) => ({
@@ -212,6 +220,7 @@ export class ReportsService {
             },
             include: { vehicle: { select: { registrationNumber: true } } },
             orderBy: { recordedAt: 'desc' },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = entries.map((e) => ({
@@ -259,6 +268,7 @@ export class ReportsService {
             },
             include: { vehicle: { select: { registrationNumber: true } } },
             orderBy: { servicedAt: 'desc' },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = records.map((r) => ({
@@ -308,6 +318,7 @@ export class ReportsService {
                 select: { status: true, distanceTravelledKm: true },
               },
             },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = drivers.map((d) => ({
@@ -353,6 +364,7 @@ export class ReportsService {
               vehicle: { select: { registrationNumber: true } },
             },
             orderBy: { occurredAt: 'desc' },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = events.map((ev) => ({
@@ -397,6 +409,7 @@ export class ReportsService {
                 select: { totalCost: true },
               },
             },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = vehicles.map((v) => {
@@ -455,6 +468,7 @@ export class ReportsService {
                 select: { distanceTravelledKm: true },
               },
             },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = drivers.map((d) => {
@@ -505,6 +519,7 @@ export class ReportsService {
               ...(filters.vehicleId ? { vehicleId: filters.vehicleId } : {}),
             },
             include: { vehicle: { select: { registrationNumber: true } } },
+            take: maxRows,
           });
 
           const rows: ReportRow[] = devices.map((d) => ({

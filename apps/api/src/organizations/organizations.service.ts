@@ -3,7 +3,9 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { MembershipStatus, OrganizationStatus, RoleCode } from '@prisma/client';
 import {
@@ -18,7 +20,9 @@ import { AuthService } from '../auth/auth.service';
 import { getSecurityConfig } from '../common/config/security.config';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
+import { MailerService } from '../notifications/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 import { CreateInvitationDto } from './dto/organization.dto';
 
 export interface OrganizationMemberView {
@@ -38,6 +42,7 @@ export interface OrganizationInvitationView {
   expiresAt: string;
   acceptedAt: string | null;
   createdAt: string;
+  emailDeliveryStatus?: 'sent' | 'not_configured' | 'failed';
 }
 
 export interface SwitchOrganizationResult {
@@ -49,12 +54,15 @@ export interface SwitchOrganizationResult {
 
 @Injectable()
 export class OrganizationsService {
+  private readonly logger = new Logger(OrganizationsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly authService: AuthService,
     private readonly auditService: AuditService,
     private readonly entitlementService: EntitlementService,
     private readonly encryptionService: EncryptionService,
+    @Optional() private readonly mailerService?: MailerService,
   ) {}
 
   async getCurrentOrganization(auth: AuthContext): Promise<OrganizationSummary> {
@@ -128,7 +136,7 @@ export class OrganizationsService {
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
     const expiresAt = new Date(Date.now() + 72 * 3600 * 1000);
 
-    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+    const created = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       await this.entitlementService.assertUserQuota(auth.organizationId, tx);
 
       const existingMember = await tx.organizationMembership.findFirst({
@@ -182,6 +190,29 @@ export class OrganizationsService {
         createdAt: invitation.createdAt.toISOString(),
       };
     });
+
+    // Deliver single-use token strictly post-commit via MailerService (never logged or returned in plaintext).
+    let emailDeliveryStatus: 'sent' | 'not_configured' | 'failed' = 'not_configured';
+    if (this.mailerService?.isConfigured()) {
+      try {
+        const result = await this.mailerService.sendTransactionalEmail({
+          to: created.email,
+          subject: 'You have been invited to join FleetOS',
+          textBody: `You have been invited with role ${dto.role}. Sign in with ${created.email} and accept using this single-use token (expires ${created.expiresAt}): ${rawToken}`,
+        });
+        emailDeliveryStatus = result.status;
+      } catch (err) {
+        this.logger.warn(
+          `Invitation email dispatch failed: ${sanitizeConnectionErrorMessage(err)}`,
+        );
+        emailDeliveryStatus = 'failed';
+      }
+    }
+
+    return {
+      ...created,
+      emailDeliveryStatus,
+    };
   }
 
   async listInvitations(auth: AuthContext): Promise<OrganizationInvitationView[]> {
@@ -216,10 +247,18 @@ export class OrganizationsService {
     }
 
     await this.prisma.runInTenantTransaction(invitation.organizationId, async (tx) => {
-      await tx.organizationInvitation.update({
-        where: { id: invitation.id },
+      // Atomic single-use claim prevents concurrent invitation acceptance replay (AUDIT-NEW-01).
+      const claimed = await tx.organizationInvitation.updateMany({
+        where: {
+          id: invitation.id,
+          acceptedAt: null,
+          expiresAt: { gt: new Date() },
+        },
         data: { acceptedAt: new Date() },
       });
+      if (claimed.count !== 1) {
+        throw new BadRequestException('Invalid or expired organization invitation.');
+      }
 
       await tx.organizationMembership.upsert({
         where: {
@@ -254,6 +293,131 @@ export class OrganizationsService {
     });
 
     return { accepted: true, organizationId: invitation.organizationId };
+  }
+
+  async updateMemberRole(
+    auth: AuthContext,
+    membershipId: string,
+    newRole: Role,
+  ): Promise<OrganizationMemberView> {
+    if (newRole === Role.PLATFORM_SUPER_ADMIN) {
+      throw new ForbiddenException('Cannot assign Platform Super Admin role within a tenant.');
+    }
+
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const target = await tx.organizationMembership.findFirst({
+        where: { id: membershipId, organizationId: auth.organizationId },
+        include: {
+          role: { select: { code: true } },
+          user: { select: { id: true, email: true, fullName: true } },
+        },
+      });
+      if (!target) {
+        throw new NotFoundException('Organization member not found.');
+      }
+
+      const nextRoleCode = newRole as unknown as RoleCode;
+      if (
+        target.role.code === RoleCode.ORG_OWNER &&
+        nextRoleCode !== RoleCode.ORG_OWNER &&
+        target.status === MembershipStatus.ACTIVE
+      ) {
+        const ownerCount = await tx.organizationMembership.count({
+          where: {
+            organizationId: auth.organizationId,
+            status: MembershipStatus.ACTIVE,
+            role: { code: RoleCode.ORG_OWNER },
+          },
+        });
+        if (ownerCount <= 1) {
+          throw new BadRequestException('Cannot demote the last active ORG_OWNER of an organization.');
+        }
+      }
+
+      const nextRole = await tx.role.findUnique({ where: { code: nextRoleCode } });
+      if (!nextRole) {
+        throw new BadRequestException(`Role "${newRole}" is not provisioned in the system catalog.`);
+      }
+
+      const updated = await tx.organizationMembership.update({
+        where: { id: target.id },
+        data: { roleId: nextRole.id },
+        include: {
+          role: { select: { code: true } },
+          user: { select: { id: true, email: true, fullName: true } },
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'ORG_MEMBER_ROLE_UPDATED',
+          resourceType: 'OrganizationMembership',
+          resourceId: target.id,
+          metadata: { previousRole: target.role.code, newRole },
+        },
+        tx,
+      );
+
+      return {
+        membershipId: updated.id,
+        userId: updated.user.id,
+        email: updated.user.email,
+        fullName: updated.user.fullName,
+        role: updated.role.code as unknown as Role,
+        status: updated.status,
+        joinedAt: updated.joinedAt.toISOString(),
+      };
+    });
+  }
+
+  async suspendMember(
+    auth: AuthContext,
+    membershipId: string,
+  ): Promise<{ membershipId: string; status: string }> {
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const target = await tx.organizationMembership.findFirst({
+        where: { id: membershipId, organizationId: auth.organizationId },
+        include: { role: { select: { code: true } } },
+      });
+      if (!target) {
+        throw new NotFoundException('Organization member not found.');
+      }
+
+      if (target.role.code === RoleCode.ORG_OWNER && target.status === MembershipStatus.ACTIVE) {
+        const ownerCount = await tx.organizationMembership.count({
+          where: {
+            organizationId: auth.organizationId,
+            status: MembershipStatus.ACTIVE,
+            role: { code: RoleCode.ORG_OWNER },
+          },
+        });
+        if (ownerCount <= 1) {
+          throw new BadRequestException('Cannot suspend the last active ORG_OWNER of an organization.');
+        }
+      }
+
+      const updated = await tx.organizationMembership.update({
+        where: { id: target.id },
+        data: { status: MembershipStatus.SUSPENDED },
+        select: { id: true, status: true },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'ORG_MEMBER_SUSPENDED',
+          resourceType: 'OrganizationMembership',
+          resourceId: target.id,
+          metadata: { targetUserId: target.userId },
+        },
+        tx,
+      );
+
+      return { membershipId: updated.id, status: updated.status };
+    });
   }
 
   async listAuditLogs(auth: AuthContext, limit = 50): Promise<AuditLogSummary[]> {

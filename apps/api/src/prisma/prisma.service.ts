@@ -8,6 +8,7 @@ import {
   RoleCode,
   UserStatus,
 } from '@prisma/client';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -146,8 +147,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         this.authConnected = true;
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown connection error';
-      this.logger.warn(`PostgreSQL not reachable during startup: ${message}`);
+      this.logger.warn(
+        `PostgreSQL not reachable during startup: ${sanitizeConnectionErrorMessage(error)}`,
+      );
     }
   }
 

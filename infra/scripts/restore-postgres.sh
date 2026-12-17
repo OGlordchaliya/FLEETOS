@@ -20,6 +20,9 @@ fi
 
 if [ -f "${DUMP_FILE}.sha256" ]; then
   sha256sum -c "${DUMP_FILE}.sha256"
+elif [ "${ALLOW_UNVERIFIED_RESTORE:-}" != "true" ]; then
+  echo "ERROR: Missing checksum sidecar (${DUMP_FILE}.sha256). Set ALLOW_UNVERIFIED_RESTORE=true only with explicit operator approval." >&2
+  exit 1
 fi
 
 PG_TARGET_URL="$(printf '%s' "${TARGET_DATABASE_URL}" | sed -E 's/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//g; s/[?&]$//')"

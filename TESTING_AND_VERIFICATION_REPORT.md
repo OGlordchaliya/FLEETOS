@@ -10,7 +10,7 @@
 | ESLint | `npm.cmd run lint` | `0` | **PASS** | `@fleetos/api` & `@fleetos/web` (`0` warnings/errors). |
 | Prisma Schema Validation & Generate (`task-5075`) | `prisma validate` & `prisma generate` | `0` | **PASS** | Validated PostGIS `Unsupported("geometry(...)")`, Phase F/G/H/I, and `NotificationPreference` schema cleanly (placeholder `DATABASE_URL`). |
 | Production Builds | `npm.cmd run build` | `0` | **PASS** | `nest build`, `next build` (`15.5.31`, `prebuild` -> `sync:maplibre-worker`, `25/25` routes incl. `/admin`, `/reset-password`, `/verify-email`), `map-core`, `shared-types`. |
-| Monorepo Vitest Suite (`task-5438`) | `npm.cmd test` | `0` | **PASS (`39 passed \| 10 skipped`, `151 passed \| 27 skipped`)** | `@fleetos/api`: `30 passed \| 10 skipped` (`116 passed \| 27 skipped`); `@fleetos/web`: `8 passed` (`32 passed`); `@fleetos/map-core`: `1 passed` (`3 passed`). All `27` live DB/Redis/MinIO specs skip locally and pass in CI Run `49883347111`. |
+| Monorepo Vitest Suite (`task-5781` + `task-5799`) | `npm.cmd test` | `0` | **PASS (`40 passed \| 10 skipped`, `160 passed \| 27 skipped`)** | `@fleetos/api`: `31 passed \| 10 skipped` (`125 passed \| 27 skipped`, incl. `backend-remediation.spec.ts` `9/9`); `@fleetos/web`: `8 passed` (`32 passed`); `@fleetos/map-core`: `1 passed` (`3 passed`). All `27` live DB/Redis/MinIO specs skip locally and run in CI. |
 | Reproducible Browser MapLibre Smoke (`task-5459`) | `FLEETOS_SMOKE_LOCAL_TILES=true npm.cmd run smoke:maplibre` | `0` | **PASS (Edge WebGL 2.0 + CI Chrome)** | Local Edge WebGL 2.0 (`85/85` PNG tiles HTTP `200`, `centerMovedDelta: 0.00198`, resize `630 -> 755`, `/alerts` unmount cleanup, `0` uncaught/non-tile errors) + CI Run `49883347111` Step `13` (`success`). |
 
 ## 2. GitHub Actions CI Verification History (`postgis/postgis:16-3.4`)
@@ -51,4 +51,4 @@
 
 ## 3. Remaining Unverified Categories (Phase D Stage 2+ & Phases E–M)
 
-- Commercial OEM GPS vendor connectors (`D-04` Samsara, `D-05` Geotab) & physical hardware parsers (`D-06`, pending device specs), S3/MinIO object storage uploads, SMTP/Mailpit dispatch, AI LLM tool-calling, Playwright Chromium E2E, load benchmarks, and PostgreSQL backup restore execution.
+- Commercial OEM GPS vendor connectors (`D-04` Samsara, `D-05` Geotab) & physical hardware parsers (`D-06`, pending device specs), live ClamAV daemon (`F-05`), live TLS/AUTH SMTP relay (`K-01`), live AI LLM provider key (`H-01`), payment gateway webhooks (`K-04`), Playwright Chromium E2E (`L-01`), load/scale/WS benchmarks (`L-02`–`L-04`, `I-05`), `axe-core` audit (`L-05`), Trivy + external pentest + 3 remaining high advisories (`M-05`), and staging rollout drill (`M-06`). *(Note: S3/MinIO `F-01`/`M-03` and isolated PostgreSQL backup/restore `M-01` ARE CI-verified in Run `49883347111`.)*

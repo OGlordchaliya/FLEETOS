@@ -65,6 +65,12 @@ export class ReportExportJobsService {
     if (format !== 'CSV' && format !== 'PDF') {
       throw new BadRequestException('Export format must be CSV or PDF.');
     }
+    // Fail honestly before creating a job record if private artifact storage is unconfigured (AUDIT-NEW-08).
+    if (!this.objectStorage?.isConfigured()) {
+      throw new ServiceUnavailableException(
+        'Export artifact storage (S3/MinIO) is not configured; use direct /stream.csv or /export.pdf endpoints.',
+      );
+    }
 
     const jobId = randomUUID();
     const created = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
@@ -93,7 +99,6 @@ export class ReportExportJobsService {
       return row;
     });
 
-    // Execute inline immediately when S3/MinIO is configured; otherwise report honest COMPLETED metadata without fabricating storage links.
     return this.executeJob(auth, created.id, reportType, format, filters);
   }
 
@@ -104,6 +109,21 @@ export class ReportExportJobsService {
     format: 'CSV' | 'PDF',
     filters: ReportFilterOptions,
   ): Promise<ReportExportJobView> {
+    // Transition PENDING -> PROCESSING atomically so cancelled jobs never overwrite status or leak S3 objects (AUDIT-NEW-08).
+    const claimed = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
+      tx.reportExportJob.updateMany({
+        where: {
+          id: jobId,
+          organizationId: auth.organizationId,
+          status: PrismaReportExportStatus.PENDING,
+        },
+        data: { status: PrismaReportExportStatus.PROCESSING },
+      }),
+    );
+    if (claimed.count !== 1) {
+      return this.getJob(auth, jobId);
+    }
+
     try {
       const report = await this.reportsService.generateReport(auth, reportType, filters);
       const buffer =
@@ -111,36 +131,55 @@ export class ReportExportJobsService {
           ? renderReportAsPdf(report)
           : Buffer.from(formatReportAsCsv(report), 'utf8');
 
-      let storageBucket: string | null = null;
-      let storageKey: string | null = null;
-      if (this.objectStorage?.isConfigured()) {
-        const ext = format === 'PDF' ? 'pdf' : 'csv';
-        const mime = format === 'PDF' ? 'application/pdf' : 'text/csv; charset=utf-8';
-        const stored = await this.objectStorage.putObject(
-          auth.organizationId,
-          `org/${auth.organizationId}/exports/${jobId}.${ext}`,
-          buffer,
-          mime,
-        );
-        storageBucket = stored.bucket;
-        storageKey = stored.storageKey;
+      // Re-check cancellation before uploading artifact to private storage.
+      const preUpload = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
+        tx.reportExportJob.findFirst({
+          where: { id: jobId, organizationId: auth.organizationId },
+          select: { status: true },
+        }),
+      );
+      if (preUpload?.status === PrismaReportExportStatus.CANCELLED) {
+        return this.getJob(auth, jobId);
       }
 
+      const ext = format === 'PDF' ? 'pdf' : 'csv';
+      const mime = format === 'PDF' ? 'application/pdf' : 'text/csv; charset=utf-8';
+      const stored = await this.objectStorage!.putObject(
+        auth.organizationId,
+        `org/${auth.organizationId}/exports/${jobId}.${ext}`,
+        buffer,
+        mime,
+      );
+
       const now = new Date();
-      const updated = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
-        tx.reportExportJob.update({
-          where: { id: jobId },
+      const updated = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        const finalized = await tx.reportExportJob.updateMany({
+          where: {
+            id: jobId,
+            organizationId: auth.organizationId,
+            status: PrismaReportExportStatus.PROCESSING,
+          },
           data: {
             status: PrismaReportExportStatus.COMPLETED,
-            storageBucket,
-            storageKey,
+            storageBucket: stored.bucket,
+            storageKey: stored.storageKey,
             rowCount: report.rows.length,
             sizeBytes: buffer.byteLength,
             completedAt: now,
             expiresAt: new Date(now.getTime() + EXPORT_TTL_HOURS * 3600 * 1000),
           },
-        }),
-      );
+        });
+        if (finalized.count !== 1) {
+          return null;
+        }
+        return tx.reportExportJob.findFirstOrThrow({
+          where: { id: jobId, organizationId: auth.organizationId },
+        });
+      });
+      if (!updated) {
+        await this.objectStorage!.deleteObject(auth.organizationId, stored.storageKey).catch(() => undefined);
+        return this.getJob(auth, jobId);
+      }
       return mapJobView(updated);
     } catch (err) {
       const message = err instanceof Error ? err.message.slice(0, 480) : 'Export generation failed.';
@@ -155,6 +194,38 @@ export class ReportExportJobsService {
       );
       return mapJobView(failed);
     }
+  }
+
+  /**
+   * Deletes expired report export objects from S3/MinIO and clears stored key references (AUDIT-NEW-08).
+   */
+  async purgeExpiredArtifacts(organizationId: string, now = new Date(), limit = 100): Promise<number> {
+    if (!this.objectStorage?.isConfigured()) return 0;
+    const expired = await this.prisma.runInTenantTransaction(organizationId, (tx) =>
+      tx.reportExportJob.findMany({
+        where: {
+          organizationId,
+          storageKey: { not: null },
+          expiresAt: { lt: now },
+        },
+        take: Math.min(Math.max(Math.trunc(limit), 1), 200),
+        select: { id: true, storageKey: true },
+      }),
+    );
+
+    let purged = 0;
+    for (const row of expired) {
+      if (!row.storageKey) continue;
+      await this.objectStorage.deleteObject(organizationId, row.storageKey);
+      await this.prisma.runInTenantTransaction(organizationId, (tx) =>
+        tx.reportExportJob.update({
+          where: { id: row.id },
+          data: { storageKey: null, storageBucket: null },
+        }),
+      );
+      purged += 1;
+    }
+    return purged;
   }
 
   async getJob(auth: AuthContext, jobId: string): Promise<ReportExportJobView> {

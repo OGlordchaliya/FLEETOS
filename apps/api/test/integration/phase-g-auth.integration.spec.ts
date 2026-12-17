@@ -156,5 +156,25 @@ describeDb('Phase G Live PostgreSQL Auth, Refresh Rotation, Reuse Detection & Se
     expect(foundExpired).not.toBeNull();
     expect(foundExpired?.organizationId).toBe(reg.activeOrganization.id);
     expect(foundExpired?.expiresAt.getTime()).toBeLessThan(Date.now());
+
+    // AUDIT-NEW-01: Concurrent single-use password-reset token replay must allow EXACTLY 1 of 2 requests.
+    const rawResetToken = encryptionService.generateOpaqueToken(32);
+    const resetHash = encryptionService.hashOpaqueToken(rawResetToken);
+    await adminPrisma.authToken.create({
+      data: {
+        userId: reg.user.id,
+        type: 'PASSWORD_RESET',
+        tokenHash: resetHash,
+        expiresAt: new Date(Date.now() + 3600 * 1000),
+      },
+    });
+    const concurrentReset = await Promise.allSettled([
+      authService.confirmPasswordReset(rawResetToken, 'ConcurrentPass#2026A!', meta),
+      authService.confirmPasswordReset(rawResetToken, 'ConcurrentPass#2026B!', meta),
+    ]);
+    const fulfilledCount = concurrentReset.filter((r) => r.status === 'fulfilled').length;
+    const rejectedCount = concurrentReset.filter((r) => r.status === 'rejected').length;
+    expect(fulfilledCount).toBe(1);
+    expect(rejectedCount).toBe(1);
   });
 });

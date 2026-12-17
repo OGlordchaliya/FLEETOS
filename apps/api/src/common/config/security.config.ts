@@ -103,6 +103,16 @@ export function getSecurityConfig(): SecurityConfig {
     );
   }
 
+  if (requiresStrictSecrets) {
+    const rawCors = process.env.CORS_ORIGIN?.trim();
+    const origins = rawCors ? rawCors.split(',').map((o) => o.trim()).filter(Boolean) : [];
+    if (origins.length === 0 || origins.includes('*') || origins.some((o) => o.includes('CHANGE_ME'))) {
+      throw new Error(
+        'Security configuration error: CORS_ORIGIN must be explicitly set without "*" in staging/production.',
+      );
+    }
+  }
+
   const accessSeconds = parseTtlToSeconds(process.env.JWT_ACCESS_TTL, 15 * 60);
   const refreshSeconds = parseTtlToSeconds(process.env.JWT_REFRESH_TTL, 7 * 86400);
 

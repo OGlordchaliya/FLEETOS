@@ -60,7 +60,8 @@ export class GeminiLlmProvider implements LlmProviderAdapter {
       };
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey!)}`;
+    // Pass API key in x-goog-api-key header rather than query string to avoid proxy/URL log exposure (AUDIT-NEW-15).
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
     const body = {
       systemInstruction: {
         parts: [
@@ -87,7 +88,10 @@ export class GeminiLlmProvider implements LlmProviderAdapter {
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey!,
+          },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
