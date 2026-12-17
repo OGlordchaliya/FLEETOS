@@ -78,6 +78,10 @@ export class AlertsService {
   ): Promise<{ id: string; deduplicated: boolean }> {
     const run = async (client: Prisma.TransactionClient) => {
       if (input.dedupKey) {
+        // Serialize concurrent deduplication checks per (organizationId, dedupKey) inside PostgreSQL without DDL migration.
+        if (typeof (client as { $executeRaw?: unknown }).$executeRaw === 'function') {
+          await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.organizationId}:${input.dedupKey}`}, 0))`;
+        }
         const activeDuplicate = await client.alert.findFirst({
           where: {
             organizationId: input.organizationId,
