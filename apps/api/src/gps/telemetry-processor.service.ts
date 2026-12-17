@@ -16,6 +16,7 @@ import {
 import { AlertsService } from '../alerts/alerts.service';
 import { GeofencesService } from '../geofences/geofences.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 import type { RawTelemetryReading } from './adapters/gps-provider-adapter.interface';
 import { TelemetryGateway } from './telemetry.gateway';
 import { validateTelemetryReading } from './telemetry-validator';
@@ -268,25 +269,45 @@ export class TelemetryProcessorService {
     outcome: IngestOutcome,
   ): Promise<void> {
     for (const point of outcome.telemetry) {
-      this.telemetryGateway.broadcastTelemetry(organizationId, point);
+      // Isolate each side effect per point so a transient error never drops broadcasts, geofences,
+      // or speeding alerts for subsequent readings in the same already-committed batch.
+      try {
+        this.telemetryGateway.broadcastTelemetry(organizationId, point);
+      } catch (error) {
+        this.logger.warn(
+          `Telemetry broadcast failed for vehicle ${point.vehicleId}: ${sanitizeConnectionErrorMessage(error)}`,
+        );
+      }
 
       const recordedAt = new Date(point.recordedAt);
-      await this.geofencesService.evaluateTelemetryPoint(
-        organizationId,
-        point.vehicleId,
-        { lat: point.latitude, lng: point.longitude },
-        recordedAt,
-      );
+      try {
+        await this.geofencesService.evaluateTelemetryPoint(
+          organizationId,
+          point.vehicleId,
+          { lat: point.latitude, lng: point.longitude },
+          recordedAt,
+        );
+      } catch (error) {
+        this.logger.warn(
+          `Geofence evaluation failed for vehicle ${point.vehicleId}: ${sanitizeConnectionErrorMessage(error)}`,
+        );
+      }
 
       if (point.speedKmh > SPEED_ALERT_THRESHOLD_KMH) {
-        await this.alertsService.createOrDeduplicate({
-          organizationId,
-          vehicleId: point.vehicleId,
-          type: AlertType.SPEED_THRESHOLD,
-          priority: AlertPriority.HIGH,
-          dedupKey: `speed:${point.vehicleId}:${recordedAt.toISOString().slice(0, 15)}`,
-          description: `Vehicle speed ${point.speedKmh} km/h exceeded threshold (${SPEED_ALERT_THRESHOLD_KMH} km/h).`,
-        });
+        try {
+          await this.alertsService.createOrDeduplicate({
+            organizationId,
+            vehicleId: point.vehicleId,
+            type: AlertType.SPEED_THRESHOLD,
+            priority: AlertPriority.HIGH,
+            dedupKey: `speed:${point.vehicleId}:${recordedAt.toISOString().slice(0, 15)}`,
+            description: `Vehicle speed ${point.speedKmh} km/h exceeded threshold (${SPEED_ALERT_THRESHOLD_KMH} km/h).`,
+          });
+        } catch (error) {
+          this.logger.warn(
+            `Speed alert creation failed for vehicle ${point.vehicleId}: ${sanitizeConnectionErrorMessage(error)}`,
+          );
+        }
       }
     }
   }

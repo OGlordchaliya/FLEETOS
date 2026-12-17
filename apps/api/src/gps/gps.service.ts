@@ -49,6 +49,16 @@ import {
 } from './adapters/gps-provider-adapter.interface';
 
 export const MAX_WEBHOOK_PAYLOAD_BYTES = 262_144; // 256 KB
+const DEFAULT_LIVE_TRACKING_MAX_VEHICLES = 1_000;
+const HARD_LIVE_TRACKING_MAX_VEHICLES = 5_000;
+
+export function resolveLiveTrackingLimit(): number {
+  const parsed = Number(process.env.LIVE_TRACKING_MAX_VEHICLES ?? DEFAULT_LIVE_TRACKING_MAX_VEHICLES);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_LIVE_TRACKING_MAX_VEHICLES;
+  }
+  return Math.min(Math.max(Math.trunc(parsed), 1), HARD_LIVE_TRACKING_MAX_VEHICLES);
+}
 
 export interface WebhookIngestRequest {
   integrationConfigId: string;
@@ -783,6 +793,7 @@ export class GpsService {
           },
         },
         orderBy: { name: 'asc' },
+        take: resolveLiveTrackingLimit(),
       });
 
       return vehicles.map((v) => {

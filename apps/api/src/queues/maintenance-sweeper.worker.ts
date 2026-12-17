@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import {
   DeviceConnectionStatus as PrismaDeviceConnectionStatus,
   VehicleStatus,
@@ -9,8 +9,10 @@ import { AlertsService } from '../alerts/alerts.service';
 import { AuditService } from '../audit/audit.service';
 import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
 import { PrismaService } from '../prisma/prisma.service';
+import { ReportExportJobsService } from '../reports/report-export-jobs.service';
 import { sanitizeConnectionErrorMessage } from './queue.config';
 import {
+  JOB_PURGE_EXPIRED_EXPORTS,
   JOB_PURGE_EXPIRED_RECEIPTS,
   JOB_SCAN_EXPIRING_DOCUMENTS,
   JOB_SWEEP_OFFLINE_DEVICES,
@@ -19,6 +21,7 @@ import {
   ORG_SCAN_BATCH_LIMIT,
   REAPER_BATCH_LIMIT,
   type MaintenanceSweeperJobPayload,
+  type PurgeExpiredExportsOutcome,
   type PurgeReceiptsOutcome,
   type SweepExpiringDocumentsOutcome,
   type SweepOfflineOutcome,
@@ -43,6 +46,7 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly alertsService: AlertsService,
     private readonly auditService: AuditService,
+    @Optional() private readonly reportExportJobsService?: ReportExportJobsService,
   ) {}
 
   onModuleInit(): void {
@@ -104,7 +108,12 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
 
   async handleJob(
     job: MaintenanceSweeperJobLike,
-  ): Promise<SweepOfflineOutcome | PurgeReceiptsOutcome | SweepExpiringDocumentsOutcome> {
+  ): Promise<
+    | SweepOfflineOutcome
+    | PurgeReceiptsOutcome
+    | SweepExpiringDocumentsOutcome
+    | PurgeExpiredExportsOutcome
+  > {
     if (job.name === JOB_SWEEP_OFFLINE_DEVICES) {
       return this.sweepOfflineDevices();
     }
@@ -113,6 +122,9 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     }
     if (job.name === JOB_SCAN_EXPIRING_DOCUMENTS) {
       return this.sweepExpiringDocuments();
+    }
+    if (job.name === JOB_PURGE_EXPIRED_EXPORTS) {
+      return this.purgeExpiredReportExports();
     }
     throw new Error(`Unsupported maintenance sweeper job: ${job.name}`);
   }
@@ -424,5 +436,31 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     );
 
     return { organizationsScanned, alertsRaised, alertsDeduplicated };
+  }
+
+  /**
+   * Deletes expired report export objects from S3/MinIO per active tenant under FORCE RLS (AUDIT-NEW-08).
+   */
+  async purgeExpiredReportExports(
+    now = new Date(),
+    targetOrganizationIds?: readonly string[],
+  ): Promise<PurgeExpiredExportsOutcome> {
+    if (!this.reportExportJobsService) {
+      return { organizationsScanned: 0, purgedArtifacts: 0 };
+    }
+
+    let purgedArtifacts = 0;
+    const organizationsScanned = await this.forEachActiveOrganization(
+      targetOrganizationIds,
+      async (organizationId) => {
+        const purged = await this.reportExportJobsService!.purgeExpiredArtifacts(
+          organizationId,
+          now,
+        );
+        purgedArtifacts += purged;
+      },
+    );
+
+    return { organizationsScanned, purgedArtifacts };
   }
 }

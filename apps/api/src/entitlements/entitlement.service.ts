@@ -135,6 +135,15 @@ export class EntitlementService {
     }
   }
 
+  async assertSubscriptionActiveByOrgId(
+    organizationId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const client = tx ?? this.prisma;
+    const subscription = await client.subscription.findUnique({ where: { organizationId } });
+    this.assertSubscriptionActive(subscription);
+  }
+
   async assertVehicleQuota(organizationId: string, tx?: Prisma.TransactionClient): Promise<void> {
     const client = tx ?? this.prisma;
     const [subscription, currentCount] = await Promise.all([

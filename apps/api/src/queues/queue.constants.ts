@@ -9,6 +9,7 @@ export const JOB_DEAD_LETTER_EVENT = 'dead-letter-telemetry-batch';
 export const JOB_SWEEP_OFFLINE_DEVICES = 'sweep-offline-devices';
 export const JOB_PURGE_EXPIRED_RECEIPTS = 'purge-expired-webhook-receipts';
 export const JOB_SCAN_EXPIRING_DOCUMENTS = 'scan-expiring-documents';
+export const JOB_PURGE_EXPIRED_EXPORTS = 'purge-expired-report-exports';
 export const REPORT_EXPORT_QUEUE = 'report-exports';
 export const JOB_GENERATE_REPORT_EXPORT = 'generate-report-export';
 
@@ -61,4 +62,9 @@ export interface SweepExpiringDocumentsOutcome {
   organizationsScanned: number;
   alertsRaised: number;
   alertsDeduplicated: number;
+}
+
+export interface PurgeExpiredExportsOutcome {
+  organizationsScanned: number;
+  purgedArtifacts: number;
 }

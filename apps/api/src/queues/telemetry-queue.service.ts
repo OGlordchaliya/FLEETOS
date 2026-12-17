@@ -16,7 +16,9 @@ import {
   DEFAULT_JOB_ATTEMPTS,
   JOB_DEAD_LETTER_EVENT,
   JOB_INGEST_BATCH,
+  JOB_PURGE_EXPIRED_EXPORTS,
   JOB_PURGE_EXPIRED_RECEIPTS,
+  JOB_SCAN_EXPIRING_DOCUMENTS,
   JOB_SWEEP_OFFLINE_DEVICES,
   MAINTENANCE_SWEEPER_QUEUE,
   TELEMETRY_DLQ_QUEUE,
@@ -210,6 +212,16 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
       JOB_PURGE_EXPIRED_RECEIPTS,
       { pattern: config.webhookReceiptReaperCron },
       { name: JOB_PURGE_EXPIRED_RECEIPTS, data: {} },
+    );
+    await sweeperQueue.upsertJobScheduler(
+      JOB_SCAN_EXPIRING_DOCUMENTS,
+      { pattern: config.documentExpirySweeperCron ?? '0 */6 * * *' },
+      { name: JOB_SCAN_EXPIRING_DOCUMENTS, data: {} },
+    );
+    await sweeperQueue.upsertJobScheduler(
+      JOB_PURGE_EXPIRED_EXPORTS,
+      { pattern: config.exportPurgeCron ?? '0 3 * * *' },
+      { name: JOB_PURGE_EXPIRED_EXPORTS, data: {} },
     );
   }
 

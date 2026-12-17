@@ -247,6 +247,10 @@ export class OrganizationsService {
     }
 
     await this.prisma.runInTenantTransaction(invitation.organizationId, async (tx) => {
+      if (typeof this.entitlementService?.assertSubscriptionActiveByOrgId === 'function') {
+        await this.entitlementService.assertSubscriptionActiveByOrgId(invitation.organizationId, tx);
+      }
+
       // Atomic single-use claim prevents concurrent invitation acceptance replay (AUDIT-NEW-01).
       const claimed = await tx.organizationInvitation.updateMany({
         where: {

@@ -28,11 +28,22 @@ import type { EncryptionService } from '../../src/common/crypto/encryption.servi
 import type { ObjectStorageService } from '../../src/documents/object-storage.service';
 import { EntitlementService } from '../../src/entitlements/entitlement.service';
 import { GeofencesService } from '../../src/geofences/geofences.service';
+import { GpsService, resolveLiveTrackingLimit } from '../../src/gps/gps.service';
+import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
+import type { TelemetryGateway } from '../../src/gps/telemetry.gateway';
 import { MailerService } from '../../src/notifications/mailer.service';
 import { OrganizationsService } from '../../src/organizations/organizations.service';
 import type { PrismaService } from '../../src/prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.worker';
+import {
+  JOB_PURGE_EXPIRED_EXPORTS,
+  JOB_PURGE_EXPIRED_RECEIPTS,
+  JOB_SCAN_EXPIRING_DOCUMENTS,
+  JOB_SWEEP_OFFLINE_DEVICES,
+} from '../../src/queues/queue.constants';
+import { resolveQueueRuntimeConfig } from '../../src/queues/queue.config';
 import type { RedisService } from '../../src/queues/redis.service';
+import { TelemetryQueueService } from '../../src/queues/telemetry-queue.service';
 import { ReportExportJobsService } from '../../src/reports/report-export-jobs.service';
 import { ReportsController } from '../../src/reports/reports.controller';
 import { resolveMaxReportRows, type ReportsService } from '../../src/reports/reports.service';
@@ -541,5 +552,215 @@ describe('Backend Remediation Regression Suite (AUDIT-NEW-01..17)', () => {
       tx,
     );
     expect(GeofenceShapeType.CIRCLE).toBe('CIRCLE');
+  });
+
+  it('Pass 2: TelemetryProcessorService isolates per-point broadcast, geofence & speed-alert errors', async () => {
+    const broadcastTelemetry = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('redis://user:supersecret@localhost:6379 down');
+      })
+      .mockImplementation(() => undefined);
+    const evaluateTelemetryPoint = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient geofence failure'))
+      .mockResolvedValue([]);
+    const createOrDeduplicate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient alert failure'))
+      .mockResolvedValue({ id: 'spd-2', deduplicated: false });
+
+    const processor = new TelemetryProcessorService(
+      {} as PrismaService,
+      { evaluateTelemetryPoint } as unknown as GeofencesService,
+      { createOrDeduplicate } as unknown as AlertsService,
+      { broadcastTelemetry } as unknown as TelemetryGateway,
+    );
+
+    const makePoint = (vehicleId: string) => ({
+      vehicleId,
+      deviceId: 'dev-1',
+      deviceIdentifier: 'DEV-1',
+      latitude: 19.076,
+      longitude: 72.8777,
+      speedKmh: 135,
+      heading: 90,
+      ignitionOn: true,
+      odometerKm: 100,
+      accuracyMeters: 5,
+      recordedAt: '2026-12-17T10:00:00.000Z',
+      receivedAt: '2026-12-17T10:00:01.000Z',
+      dataSource: 'REAL_WEBHOOK' as never,
+      isSimulated: false,
+      connectionStatus: 'ONLINE' as never,
+    });
+
+    await expect(
+      processor.emitPostCommitEffects(orgId, {
+        accepted: 2,
+        duplicates: 0,
+        rejected: 0,
+        telemetry: [makePoint('veh-1'), makePoint('veh-2')],
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(broadcastTelemetry).toHaveBeenCalledTimes(2);
+    expect(evaluateTelemetryPoint).toHaveBeenCalledTimes(2);
+    expect(evaluateTelemetryPoint).toHaveBeenNthCalledWith(
+      2,
+      orgId,
+      'veh-2',
+      { lat: 19.076, lng: 72.8777 },
+      expect.any(Date),
+    );
+    expect(createOrDeduplicate).toHaveBeenCalledTimes(2);
+    expect(createOrDeduplicate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        organizationId: orgId,
+        vehicleId: 'veh-2',
+        type: AlertType.SPEED_THRESHOLD,
+      }),
+    );
+  });
+
+  it('Pass 2: resolveLiveTrackingLimit clamps bounds and GpsService.getLiveTracking applies take', async () => {
+    const prev = process.env.LIVE_TRACKING_MAX_VEHICLES;
+    try {
+      delete process.env.LIVE_TRACKING_MAX_VEHICLES;
+      expect(resolveLiveTrackingLimit()).toBe(1000);
+      process.env.LIVE_TRACKING_MAX_VEHICLES = '0';
+      expect(resolveLiveTrackingLimit()).toBe(1);
+      process.env.LIVE_TRACKING_MAX_VEHICLES = '99999';
+      expect(resolveLiveTrackingLimit()).toBe(5000);
+      process.env.LIVE_TRACKING_MAX_VEHICLES = 'not-a-number';
+      expect(resolveLiveTrackingLimit()).toBe(1000);
+      process.env.LIVE_TRACKING_MAX_VEHICLES = '250';
+      expect(resolveLiveTrackingLimit()).toBe(250);
+
+      const findMany = vi.fn().mockResolvedValue([]);
+      const tx = { vehicle: { findMany } };
+      const gps = new GpsService(
+        {
+          runInTenantTransaction: vi.fn((_o: string, fn: (t: typeof tx) => Promise<unknown>) =>
+            fn(tx),
+          ),
+        } as unknown as PrismaService,
+        {} as EncryptionService,
+        {} as EntitlementService,
+        { record: vi.fn() } as unknown as AuditService,
+        {} as TelemetryProcessorService,
+      );
+
+      const result = await gps.getLiveTracking(auth);
+      expect(result).toEqual([]);
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 250 }));
+    } finally {
+      if (prev === undefined) {
+        delete process.env.LIVE_TRACKING_MAX_VEHICLES;
+      } else {
+        process.env.LIVE_TRACKING_MAX_VEHICLES = prev;
+      }
+    }
+  });
+
+  it('Pass 2: acceptInvitation blocks inactive subscriptions without claiming invitation', async () => {
+    const entSvc = new EntitlementService({} as PrismaService);
+    const tx = {
+      subscription: {
+        findUnique: vi.fn().mockResolvedValue({
+          status: SubscriptionStatus.PAST_DUE,
+          trialEndsAt: null,
+        }),
+      },
+      organizationInvitation: { updateMany: vi.fn() },
+      organizationMembership: { upsert: vi.fn() },
+    };
+    const orgSvc = new OrganizationsService(
+      {
+        findInvitationByTokenHash: vi.fn().mockResolvedValue({
+          id: 'inv-past-due',
+          organizationId: orgId,
+          email: auth.email,
+          roleId: 'role-1',
+          roleCode: RoleCode.DISPATCHER,
+          invitedById: userId,
+          expiresAt: new Date(Date.now() + 60_000),
+          acceptedAt: null,
+        }),
+        runInTenantTransaction: vi.fn((_o: string, fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaService,
+      {} as AuthService,
+      { record: vi.fn() } as unknown as AuditService,
+      entSvc,
+      { hashOpaqueToken: vi.fn().mockReturnValue('d'.repeat(64)) } as unknown as EncryptionService,
+    );
+
+    await expect(orgSvc.acceptInvitation(auth, 'raw-token')).rejects.toThrow(ForbiddenException);
+    expect(tx.organizationInvitation.updateMany).not.toHaveBeenCalled();
+    expect(tx.organizationMembership.upsert).not.toHaveBeenCalled();
+  });
+
+  it('Pass 2: MaintenanceSweeperWorker dispatches export purge and registers all four repeatable schedulers', async () => {
+    const purgeExpiredArtifacts = vi.fn().mockResolvedValue(3);
+    const worker = new MaintenanceSweeperWorker(
+      { getConfig: () => ({ workersEnabled: false }) } as unknown as RedisService,
+      {
+        listActiveOrganizationIdsBatch: vi.fn().mockResolvedValueOnce([orgId]),
+      } as unknown as PrismaService,
+      { createOrDeduplicate: vi.fn() } as unknown as AlertsService,
+      { record: vi.fn() } as unknown as AuditService,
+      { purgeExpiredArtifacts } as unknown as ReportExportJobsService,
+    );
+
+    const out = await worker.handleJob({ name: JOB_PURGE_EXPIRED_EXPORTS });
+    expect(out).toEqual({ organizationsScanned: 1, purgedArtifacts: 3 });
+    expect(purgeExpiredArtifacts).toHaveBeenCalledWith(orgId, expect.any(Date));
+
+    const workerNoExports = new MaintenanceSweeperWorker(
+      { getConfig: () => ({ workersEnabled: false }) } as unknown as RedisService,
+      {} as PrismaService,
+      { createOrDeduplicate: vi.fn() } as unknown as AlertsService,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+    await expect(workerNoExports.handleJob({ name: JOB_PURGE_EXPIRED_EXPORTS })).resolves.toEqual({
+      organizationsScanned: 0,
+      purgedArtifacts: 0,
+    });
+
+    const cfg = resolveQueueRuntimeConfig();
+    expect(cfg.documentExpirySweeperCron).toBeTruthy();
+    expect(cfg.exportPurgeCron).toBeTruthy();
+
+    const upsertJobScheduler = vi.fn().mockResolvedValue(undefined);
+    const queueSvc = new TelemetryQueueService(
+      {} as PrismaService,
+      { record: vi.fn() } as unknown as AuditService,
+      {
+        isConfigured: () => true,
+        getConfig: () => ({
+          driver: 'bullmq',
+          redisUrl: 'redis://127.0.0.1:6379',
+          concurrency: 2,
+          offlineSweeperCron: '*/2 * * * *',
+          webhookReceiptReaperCron: '*/15 * * * *',
+          workersEnabled: true,
+        }),
+      } as unknown as RedisService,
+    );
+    vi.spyOn(
+      queueSvc as unknown as {
+        ensureQueuesInitialized: () => { sweeperQueue: { upsertJobScheduler: typeof upsertJobScheduler } };
+      },
+      'ensureQueuesInitialized',
+    ).mockReturnValue({ sweeperQueue: { upsertJobScheduler } });
+
+    await queueSvc.registerRepeatableSweepers();
+    expect(upsertJobScheduler.mock.calls.map((call) => call[0])).toEqual([
+      JOB_SWEEP_OFFLINE_DEVICES,
+      JOB_PURGE_EXPIRED_RECEIPTS,
+      JOB_SCAN_EXPIRING_DOCUMENTS,
+      JOB_PURGE_EXPIRED_EXPORTS,
+    ]);
   });
 });

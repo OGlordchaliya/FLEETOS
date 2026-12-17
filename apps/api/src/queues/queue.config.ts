@@ -6,6 +6,8 @@ export interface QueueRuntimeConfig {
   concurrency: number;
   offlineSweeperCron: string;
   webhookReceiptReaperCron: string;
+  documentExpirySweeperCron?: string;
+  exportPurgeCron?: string;
   workersEnabled: boolean;
   queuePrefix?: string;
 }
@@ -101,6 +103,10 @@ export function resolveQueueRuntimeConfig(): QueueRuntimeConfig {
     process.env.OFFLINE_SWEEPER_CRON?.trim() || '*/2 * * * *';
   const webhookReceiptReaperCron =
     process.env.WEBHOOK_RECEIPT_REAPER_CRON?.trim() || '*/15 * * * *';
+  const documentExpirySweeperCron =
+    process.env.DOCUMENT_EXPIRY_SWEEPER_CRON?.trim() || '0 */6 * * *';
+  const exportPurgeCron =
+    process.env.REPORT_EXPORT_PURGE_CRON?.trim() || '0 3 * * *';
 
   const workersDisabledInTest =
     nodeEnv === 'test' && process.env.ENABLE_QUEUE_WORKERS !== 'true';
@@ -119,6 +125,8 @@ export function resolveQueueRuntimeConfig(): QueueRuntimeConfig {
     concurrency,
     offlineSweeperCron,
     webhookReceiptReaperCron,
+    documentExpirySweeperCron,
+    exportPurgeCron,
     workersEnabled,
     ...(queuePrefix ? { queuePrefix } : {}),
   };
