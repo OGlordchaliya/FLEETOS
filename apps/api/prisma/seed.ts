@@ -130,6 +130,18 @@ async function seedGpsProviders(prisma: PrismaClient): Promise<void> {
       integrationMode: GpsModeEnum.THIRD_PARTY_HARDWARE,
       requiresApproval: false,
     },
+    {
+      code: 'SAMSARA',
+      name: 'Samsara Telematics API v2 (Adapter Implemented — Live Sandbox Pending)',
+      integrationMode: GpsModeEnum.OEM_TELEMATICS,
+      requiresApproval: true,
+    },
+    {
+      code: 'GEOTAB',
+      name: 'MyGeotab JSON-RPC API (Adapter Implemented — Live Sandbox Pending)',
+      integrationMode: GpsModeEnum.OEM_TELEMATICS,
+      requiresApproval: true,
+    },
   ];
 
   for (const p of providers) {

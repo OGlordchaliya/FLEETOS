@@ -12,6 +12,7 @@ import type {
 export type HardwareVerificationStatus =
   | 'VERIFIED'
   | 'GENERIC_CONTRACT'
+  | 'IMPLEMENTED_UNVERIFIED_LIVE'
   | 'PENDING_HARDWARE_SPEC';
 
 export enum DeadLetterStatus {
@@ -335,6 +336,35 @@ export interface GeofenceView {
   isEnabled: boolean;
   assignedVehicleIds: string[];
   createdAt: string;
+}
+
+export interface GpsProviderDeviceRecord {
+  deviceIdentifier: string;
+  name?: string | null;
+  imeiOrSerial?: string | null;
+  hardwareModel?: string | null;
+  vin?: string | null;
+  licensePlate?: string | null;
+}
+
+export interface GpsProviderSyncResultView {
+  integrationId: string;
+  providerCode: string;
+  accepted: number;
+  duplicates: number;
+  rejected: number;
+  pagesFetched: number;
+  lastSyncedAt: string;
+  cursorUpdated: boolean;
+}
+
+export interface GpsDeviceSyncResultView {
+  integrationId: string;
+  providerCode: string;
+  discovered: number;
+  created: number;
+  updated: number;
+  skippedExisting: number;
 }
 
 export interface GeofenceEventView {

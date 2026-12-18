@@ -2,6 +2,7 @@ import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   type GpsProviderCredentialFieldSchema,
+  type GpsProviderDeviceRecord,
   type GpsProviderWebhookSpec,
   type HardwareVerificationStatus,
   IngestProtocol,
@@ -63,6 +64,9 @@ export interface WebhookRequestHeaders {
   webhookSignature?: string;
   webhookTimestamp?: string;
   webhookId?: string;
+  samsaraSignature?: string;
+  samsaraTimestamp?: string;
+  samsaraEventId?: string;
 }
 
 export interface VerifyWebhookInput {
@@ -90,7 +94,17 @@ export interface GpsProviderAdapter {
   normalizeCredentials?(credentials: Record<string, unknown>): Record<string, string>;
   verifyWebhookRequest?(input: VerifyWebhookInput): VerifiedWebhookMetadata;
   normalizePayload(rawPayload: unknown): RawTelemetryReading[];
+  listVehicles?(
+    credentials: Record<string, unknown>,
+  ): Promise<GpsProviderDeviceRecord[] | { devices: GpsProviderDeviceRecord[]; updatedCredentials?: Record<string, string> }>;
   pollDevices?(context: PollAdapterContext): Promise<RawTelemetryReading[]>;
+  pollDevicesWithCursor?(context: PollAdapterContext): Promise<{
+    readings: RawTelemetryReading[];
+    nextCursor: Record<string, unknown>;
+    pagesFetched: number;
+    updatedCredentials?: Record<string, string>;
+  }>;
+  checkAccountHealth?(credentials: Record<string, unknown>): Promise<AdapterHealthCheckResult>;
   healthCheck?(): Promise<AdapterHealthCheckResult>;
 }
 

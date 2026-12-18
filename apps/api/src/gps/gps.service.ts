@@ -18,9 +18,12 @@ import {
   AuthContext,
   DeadLetterStatus,
   DeviceConnectionStatus,
+  GpsDeviceSyncResultView,
   GpsDeviceView,
   GpsIntegrationMode,
   GpsProviderCatalogView,
+  GpsProviderDeviceRecord,
+  GpsProviderSyncResultView,
   HardwareOwnershipMode,
   IngestProtocol,
   IntegrationConfigView,
@@ -41,12 +44,15 @@ import {
   type QueueStatusSnapshot,
 } from '../queues/telemetry-queue.service';
 import {
-  GpsAdapterRegistry,
   type GpsProviderAdapter,
   WEBHOOK_REPLAY_WINDOW_MS,
   type RawTelemetryReading,
   type WebhookRequestHeaders,
 } from './adapters/gps-provider-adapter.interface';
+import {
+  createDefaultGpsAdapterRegistry,
+  createDefaultProtocolAdapterRegistry,
+} from './adapters/default-registries';
 
 export const MAX_WEBHOOK_PAYLOAD_BYTES = 262_144; // 256 KB
 const DEFAULT_LIVE_TRACKING_MAX_VEHICLES = 1_000;
@@ -83,7 +89,8 @@ import {
 
 @Injectable()
 export class GpsService {
-  private readonly adapterRegistry = new GpsAdapterRegistry();
+  private readonly adapterRegistry = createDefaultGpsAdapterRegistry();
+  private readonly protocolRegistry = createDefaultProtocolAdapterRegistry();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -200,11 +207,15 @@ export class GpsService {
         : 'Latest inbound webhook verification failed.';
     } else if (lastSyncedAt && !rotatedAfterLastSync) {
       connectionStatus = 'VERIFIED';
-      connectionStatusDetail = `Signed telemetry verified and synced at ${lastSyncedAt.toISOString()}.`;
+      connectionStatusDetail = `Telemetry verified and synced at ${lastSyncedAt.toISOString()}.`;
     } else if (rotatedAfterLastSync) {
       connectionStatus = 'SAVED_UNVERIFIED';
       connectionStatusDetail =
-        'Updated credentials saved with AES-256-GCM encryption; awaiting signed webhook delivery using the rotated secret.';
+        'Updated credentials saved with AES-256-GCM encryption; awaiting verified webhook delivery or provider sync.';
+    } else if (adapter.hardwareVerificationStatus === 'IMPLEMENTED_UNVERIFIED_LIVE') {
+      connectionStatus = 'SAVED_UNVERIFIED';
+      connectionStatusDetail =
+        'Adapter implemented per official vendor docs; credentials encrypted with AES-256-GCM. Run verify/sync against a live account to confirm connectivity.';
     } else {
       connectionStatus = 'SAVED_UNVERIFIED';
       connectionStatusDetail = adapter.supportsWebhook
@@ -536,7 +547,7 @@ export class GpsService {
           const parsed = JSON.parse(decryptedRaw) as Record<string, unknown>;
           const normalized = this.normalizeAdapterCredentials(adapter, parsed);
 
-          if (adapter.supportsWebhook) {
+          if (adapter.supportsWebhook && !adapter.supportsPolling) {
             const secret = normalized['webhookSecret'];
             const expectedHash = secret
               ? this.encryptionService.hashOpaqueToken(secret)
@@ -552,6 +563,12 @@ export class GpsService {
             if (!hashMatches) {
               credentialCheckError =
                 'Stored webhook secret hash mismatch; rotate webhook credentials to restore verification.';
+            }
+          } else if (adapter.supportsPolling && typeof adapter.checkAccountHealth === 'function') {
+            const health = await adapter.checkAccountHealth(normalized);
+            if (!health.healthy) {
+              credentialCheckError =
+                health.detail ?? 'Live provider connectivity verification failed.';
             }
           }
         } catch (err) {
@@ -1029,10 +1046,20 @@ export class GpsService {
     const now = request.now ?? new Date();
     let verified: { requestTimestamp: Date; replayKey: string };
     try {
+      const normalizedHeaders: WebhookRequestHeaders = {
+        ...request.headers,
+        ...(integration.provider.code === 'SAMSARA'
+          ? {
+              webhookSignature: request.headers.samsaraSignature ?? request.headers.webhookSignature,
+              webhookTimestamp: request.headers.samsaraTimestamp ?? request.headers.webhookTimestamp,
+              webhookId: request.headers.samsaraEventId ?? request.headers.webhookId,
+            }
+          : {}),
+      };
       verified = adapter.verifyWebhookRequest({
         rawBody: request.rawBody,
         secret,
-        headers: request.headers,
+        headers: normalizedHeaders,
         now,
       });
     } catch (error) {
@@ -1277,5 +1304,248 @@ export class GpsService {
       };
     }
     return this.telemetryQueueService.getQueueStatus(auth);
+  }
+
+  listProtocols() {
+    return this.protocolRegistry.listCapabilities();
+  }
+
+  /**
+   * Synchronizes vehicles/devices discovered from an OEM polling integration (Samsara/Geotab)
+   * strictly inside the authenticated tenant's RLS transaction and GPS device quota.
+   * Never maps or overwrites devices belonging to another organization or integration config.
+   */
+  async syncIntegrationDevices(
+    auth: AuthContext,
+    integrationId: string,
+  ): Promise<GpsDeviceSyncResultView> {
+    const config = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) =>
+      tx.integrationConfig.findFirst({
+        where: { id: integrationId, organizationId: auth.organizationId },
+        include: { provider: true },
+      }),
+    );
+    if (!config) {
+      throw new NotFoundException('Integration configuration not found.');
+    }
+    const adapter = this.adapterRegistry.get(config.provider.code);
+    if (!adapter.supportsPolling || typeof adapter.listVehicles !== 'function') {
+      throw new BadRequestException(
+        `GPS provider ${config.provider.code} does not support remote vehicle/device synchronization.`,
+      );
+    }
+
+    const decrypted = JSON.parse(
+      this.encryptionService.decryptSecret(
+        config.credentialsEncrypted,
+        `${auth.organizationId}:${config.provider.code}`,
+      ),
+    ) as Record<string, unknown>;
+
+    const result = await adapter.listVehicles(decrypted);
+    const devices: GpsProviderDeviceRecord[] = Array.isArray(result) ? result : result.devices;
+    const updatedCredentials = !Array.isArray(result) ? result.updatedCredentials : undefined;
+
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      if (updatedCredentials) {
+        await tx.integrationConfig.update({
+          where: { id: config.id },
+          data: {
+            credentialsEncrypted: this.encryptionService.encryptSecret(
+              JSON.stringify(updatedCredentials),
+              `${auth.organizationId}:${config.provider.code}`,
+            ),
+          },
+        });
+      }
+
+      let created = 0;
+      let updated = 0;
+      let skippedExisting = 0;
+
+      for (const remote of devices) {
+        const identifier = remote.deviceIdentifier?.trim();
+        if (!identifier) continue;
+
+        const existing = await tx.gpsDevice.findUnique({
+          where: {
+            organizationId_deviceIdentifier: {
+              organizationId: auth.organizationId,
+              deviceIdentifier: identifier,
+            },
+          },
+        });
+
+        if (existing) {
+          if (existing.integrationConfigId !== config.id) {
+            skippedExisting += 1;
+            continue;
+          }
+          await tx.gpsDevice.update({
+            where: { id: existing.id },
+            data: {
+              imeiOrSerial: remote.imeiOrSerial?.trim() || existing.imeiOrSerial,
+              hardwareModel: remote.hardwareModel?.trim() || existing.hardwareModel,
+            },
+          });
+          updated += 1;
+          continue;
+        }
+
+        await this.entitlementService.assertGpsDeviceQuota(auth.organizationId, tx);
+        await tx.gpsDevice.create({
+          data: {
+            organizationId: auth.organizationId,
+            integrationConfigId: config.id,
+            deviceIdentifier: identifier,
+            imeiOrSerial: remote.imeiOrSerial?.trim() || null,
+            hardwareModel: remote.hardwareModel?.trim() || null,
+            isSimulated: false,
+          },
+        });
+        created += 1;
+      }
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'GPS_INTEGRATION_DEVICES_SYNCED',
+          resourceType: 'IntegrationConfig',
+          resourceId: config.id,
+          metadata: {
+            providerCode: config.provider.code,
+            discovered: devices.length,
+            created,
+            updated,
+            skippedExisting,
+          },
+        },
+        tx,
+      );
+
+      return {
+        integrationId: config.id,
+        providerCode: config.provider.code,
+        discovered: devices.length,
+        created,
+        updated,
+        skippedExisting,
+      };
+    });
+  }
+
+  /**
+   * Executes incremental cursor-based telemetry sync for OEM polling adapters (Samsara/Geotab).
+   * Non-secret feed cursors persist in `sync_cursor_json`; refreshed sessionIds re-encrypt inside `credentials_encrypted`.
+   */
+  async syncIntegrationTelemetry(
+    auth: AuthContext,
+    integrationId: string,
+  ): Promise<GpsProviderSyncResultView> {
+    const config = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) =>
+      tx.integrationConfig.findFirst({
+        where: { id: integrationId, organizationId: auth.organizationId },
+        include: { provider: true },
+      }),
+    );
+    if (!config) {
+      throw new NotFoundException('Integration configuration not found.');
+    }
+    if (config.status !== 'ACTIVE') {
+      throw new BadRequestException(`Integration is ${config.status}; activate it before syncing.`);
+    }
+
+    const adapter = this.adapterRegistry.get(config.provider.code);
+    if (!adapter.supportsPolling || typeof adapter.pollDevicesWithCursor !== 'function') {
+      throw new BadRequestException(
+        `GPS provider ${config.provider.code} does not support cursor-based telemetry polling.`,
+      );
+    }
+
+    const decrypted = JSON.parse(
+      this.encryptionService.decryptSecret(
+        config.credentialsEncrypted,
+        `${auth.organizationId}:${config.provider.code}`,
+      ),
+    ) as Record<string, unknown>;
+
+    const rawCursor =
+      config.syncCursorJson && typeof config.syncCursorJson === 'object' && !Array.isArray(config.syncCursorJson)
+        ? (config.syncCursorJson as Record<string, unknown>)
+        : null;
+
+    const pollOutcome = await adapter.pollDevicesWithCursor({
+      organizationId: auth.organizationId,
+      integrationConfigId: config.id,
+      credentials: decrypted,
+      cursor: rawCursor,
+    });
+
+    const ingestOutcome =
+      pollOutcome.readings.length > 0
+        ? await this.telemetryProcessor.processReadings(
+            auth.organizationId,
+            config.id,
+            pollOutcome.readings,
+          )
+        : { accepted: 0, duplicates: 0, rejected: 0, telemetry: [] };
+
+    const syncedAt = new Date();
+    const safeCursor: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(pollOutcome.nextCursor)) {
+      if (/secret|token|password|session/i.test(k)) continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null) {
+        safeCursor[k] = v;
+      }
+    }
+
+    await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      await tx.integrationConfig.update({
+        where: { id: config.id },
+        data: {
+          lastSyncedAt: syncedAt,
+          syncCursorJson: safeCursor as unknown as object,
+          ...(pollOutcome.updatedCredentials
+            ? {
+                credentialsEncrypted: this.encryptionService.encryptSecret(
+                  JSON.stringify(pollOutcome.updatedCredentials),
+                  `${auth.organizationId}:${config.provider.code}`,
+                ),
+              }
+            : {}),
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'GPS_INTEGRATION_SYNCED',
+          resourceType: 'IntegrationConfig',
+          resourceId: config.id,
+          metadata: {
+            providerCode: config.provider.code,
+            accepted: ingestOutcome.accepted,
+            duplicates: ingestOutcome.duplicates,
+            rejected: ingestOutcome.rejected,
+            pagesFetched: pollOutcome.pagesFetched,
+            sessionRefreshed: Boolean(pollOutcome.updatedCredentials),
+          },
+        },
+        tx,
+      );
+    });
+
+    return {
+      integrationId: config.id,
+      providerCode: config.provider.code,
+      accepted: ingestOutcome.accepted,
+      duplicates: ingestOutcome.duplicates,
+      rejected: ingestOutcome.rejected,
+      pagesFetched: pollOutcome.pagesFetched,
+      lastSyncedAt: syncedAt.toISOString(),
+      cursorUpdated: Object.keys(safeCursor).length > 0,
+    };
   }
 }

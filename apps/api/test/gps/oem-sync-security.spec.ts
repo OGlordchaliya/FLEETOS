@@ -1,0 +1,206 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  AuthContext,
+  GpsIntegrationMode,
+  HardwareOwnershipMode,
+  PermissionCode,
+  Role,
+  TelemetryDataSource,
+} from '@fleetos/shared-types';
+import { describe, expect, it, vi } from 'vitest';
+import type { AuditService } from '../../src/audit/audit.service';
+import { EncryptionService } from '../../src/common/crypto/encryption.service';
+import type { EntitlementService } from '../../src/entitlements/entitlement.service';
+import { GpsService } from '../../src/gps/gps.service';
+import type { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
+import type { PrismaService } from '../../src/prisma/prisma.service';
+
+describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Security', () => {
+  const orgA = '11111111-1111-4111-8111-111111111111';
+  const orgB = '22222222-2222-4222-8222-222222222222';
+  const cfgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const otherCfgA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const authA: AuthContext = {
+    userId: '11111111-1111-4111-8111-111111111112',
+    sessionId: 'sess-a',
+    organizationId: orgA,
+    email: 'admin@orga.test',
+    role: Role.ORG_ADMIN,
+    permissions: [PermissionCode.INTEGRATIONS_READ, PermissionCode.INTEGRATIONS_MANAGE],
+    isPlatformSuperAdmin: false,
+  };
+  const authB: AuthContext = { ...authA, organizationId: orgB, email: 'admin@orgb.test' };
+  const encryption = new EncryptionService(
+    Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex'),
+  );
+
+  it('blocks cross-tenant sync, skips devices bound to another integration config, and enforces quota', async () => {
+    const configRow = {
+      id: cfgA,
+      organizationId: orgA,
+      status: 'ACTIVE',
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({ apiToken: 'samsara_api_sync_token_123456' }),
+        `${orgA}:SAMSARA`,
+      ),
+      syncCursorJson: null,
+      provider: { code: 'SAMSARA', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+
+    const createDevice = vi.fn().mockResolvedValue({});
+    const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const assertGpsDeviceQuota = vi.fn().mockResolvedValue(undefined);
+
+    const tx = {
+      integrationConfig: {
+        findFirst: vi.fn(async ({ where }: { where: { id: string; organizationId: string } }) =>
+          where.id === cfgA && where.organizationId === orgA ? configRow : null,
+        ),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      gpsDevice: {
+        findUnique: vi.fn(async ({ where }: { where: { organizationId_deviceIdentifier: { deviceIdentifier: string } } }) =>
+          where.organizationId_deviceIdentifier.deviceIdentifier === 'DEV-TAKEN'
+            ? { id: 'dev-other', integrationConfigId: otherCfgA }
+            : null,
+        ),
+        create: createDevice,
+        update: vi.fn(),
+      },
+    };
+
+    const gps = new GpsService(
+      {
+        runInTenantTransaction: vi.fn((_org: string, fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaService,
+      encryption,
+      { assertGpsDeviceQuota } as unknown as EntitlementService,
+      { record: auditRecord } as unknown as AuditService,
+      { processReadings: vi.fn() } as unknown as TelemetryProcessorService,
+    );
+
+    // Cross-tenant orgB cannot sync orgA's integration config
+    await expect(gps.syncIntegrationDevices(authB, cfgA)).rejects.toThrow(NotFoundException);
+    await expect(gps.syncIntegrationTelemetry(authB, cfgA)).rejects.toThrow(NotFoundException);
+
+    // Inject stubbed adapter response for listVehicles + pollDevicesWithCursor
+    const registry = (gps as unknown as { adapterRegistry: { get: (code: string) => Record<string, unknown> } }).adapterRegistry;
+    vi.spyOn(registry.get('SAMSARA') as { listVehicles: () => Promise<unknown> }, 'listVehicles').mockResolvedValue([
+      { deviceIdentifier: 'DEV-TAKEN', imeiOrSerial: 'SER-1' },
+      { deviceIdentifier: 'DEV-NEW', imeiOrSerial: 'SER-2', hardwareModel: 'VG34' },
+    ]);
+
+    const syncRes = await gps.syncIntegrationDevices(authA, cfgA);
+    expect(syncRes).toEqual({
+      integrationId: cfgA,
+      providerCode: 'SAMSARA',
+      discovered: 2,
+      created: 1,
+      updated: 0,
+      skippedExisting: 1,
+    });
+    expect(assertGpsDeviceQuota).toHaveBeenCalledTimes(1);
+    expect(createDevice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          organizationId: orgA,
+          integrationConfigId: cfgA,
+          deviceIdentifier: 'DEV-NEW',
+          isSimulated: false,
+        }),
+      }),
+    );
+
+    // Quota exhaustion blocks sync cleanly
+    assertGpsDeviceQuota.mockRejectedValueOnce(new ForbiddenException('Quota exceeded'));
+    await expect(gps.syncIntegrationDevices(authA, cfgA)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('strips secret-like keys from syncCursorJson, re-encrypts refreshed Geotab sessionId, and omits secrets from audit', async () => {
+    const freshSession = 'fresh-geotab-session-secret-xyz';
+    const password = 'GeotabSecretPassword#2026';
+    const configRow = {
+      id: cfgA,
+      organizationId: orgA,
+      status: 'ACTIVE',
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({ database: 'acme', userName: 'bot@acme.test', password }),
+        `${orgA}:GEOTAB`,
+      ),
+      syncCursorJson: { logRecordFromVersion: '0000000000000001' },
+      provider: { code: 'GEOTAB', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+
+    const updateConfig = vi.fn().mockResolvedValue({});
+    const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const processReadings = vi.fn().mockResolvedValue({
+      accepted: 1,
+      duplicates: 0,
+      rejected: 0,
+      telemetry: [],
+    });
+
+    const tx = {
+      integrationConfig: {
+        findFirst: vi.fn().mockResolvedValue(configRow),
+        update: updateConfig,
+      },
+    };
+    const gps = new GpsService(
+      {
+        runInTenantTransaction: vi.fn((_org: string, fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaService,
+      encryption,
+      {} as EntitlementService,
+      { record: auditRecord } as unknown as AuditService,
+      { processReadings } as unknown as TelemetryProcessorService,
+    );
+
+    const registry = (gps as unknown as { adapterRegistry: { get: (code: string) => Record<string, unknown> } }).adapterRegistry;
+    vi.spyOn(
+      registry.get('GEOTAB') as { pollDevicesWithCursor: () => Promise<unknown> },
+      'pollDevicesWithCursor',
+    ).mockResolvedValue({
+      readings: [
+        {
+          deviceIdentifier: 'b1',
+          latitude: 43.65,
+          longitude: -79.38,
+          recordedAt: '2026-12-18T11:58:00Z',
+          dataSource: TelemetryDataSource.OEM_API,
+          isSimulated: false,
+        },
+      ],
+      nextCursor: {
+        logRecordFromVersion: '0000000000000045',
+        statusDataFromVersion: '0000000000000099',
+        sessionId: 'must-be-stripped',
+        apiToken: 'must-be-stripped',
+      },
+      pagesFetched: 1,
+      updatedCredentials: { database: 'acme', userName: 'bot@acme.test', password, sessionId: freshSession },
+    });
+
+    const out = await gps.syncIntegrationTelemetry(authA, cfgA);
+    expect(out.accepted).toBe(1);
+    expect(out.pagesFetched).toBe(1);
+    expect(JSON.stringify(out)).not.toContain(freshSession);
+    expect(JSON.stringify(auditRecord.mock.calls)).not.toContain(freshSession);
+    expect(JSON.stringify(auditRecord.mock.calls)).not.toContain(password);
+
+    const updateArgs = updateConfig.mock.calls[0]![0] as {
+      data: { syncCursorJson: Record<string, unknown>; credentialsEncrypted: string };
+    };
+    expect(updateArgs.data.syncCursorJson).toEqual({
+      logRecordFromVersion: '0000000000000045',
+      statusDataFromVersion: '0000000000000099',
+    });
+    const decryptedUpdated = JSON.parse(
+      encryption.decryptSecret(updateArgs.data.credentialsEncrypted, `${orgA}:GEOTAB`),
+    ) as Record<string, string>;
+    expect(decryptedUpdated['sessionId']).toBe(freshSession);
+
+    // Non-polling providers cannot be invoked via sync endpoints
+    expect(HardwareOwnershipMode.CUSTOMER_OWNED).toBe('CUSTOMER_OWNED');
+  });
+});

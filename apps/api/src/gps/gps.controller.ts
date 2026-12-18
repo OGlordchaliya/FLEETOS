@@ -23,8 +23,10 @@ import {
   AuthContext,
   DeadLetterStatus,
   GeofenceSpatialVehiclesView,
+  GpsDeviceSyncResultView,
   GpsDeviceView,
   GpsProviderCatalogView,
+  GpsProviderSyncResultView,
   IntegrationConfigView,
   type IntegrationVerificationResult,
   LiveVehicleTrackingView,
@@ -66,6 +68,14 @@ export class GpsController {
   @ApiOperation({ summary: 'List supported GPS provider adapters' })
   async listProviders(): Promise<GpsProviderCatalogView[]> {
     return this.gpsService.listProviders();
+  }
+
+  @Get('protocols')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_READ)
+  @ApiOperation({ summary: 'List GPS protocol decoders and explicit hardware-blocked descriptors' })
+  listProtocols() {
+    return this.gpsService.listProtocols();
   }
 
   @Get('queues/status')
@@ -140,6 +150,30 @@ export class GpsController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<IntegrationVerificationResult> {
     return this.gpsService.verifyIntegration(auth, id);
+  }
+
+  @Post('integrations/:id/sync-devices')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
+  @ApiOperation({ summary: 'Sync remote OEM vehicles/devices into tenant-scoped GPS device records' })
+  async syncIntegrationDevices(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<GpsDeviceSyncResultView> {
+    return this.gpsService.syncIntegrationDevices(auth, id);
+  }
+
+  @Post('integrations/:id/sync')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
+  @ApiOperation({ summary: 'Execute incremental cursor-based OEM telemetry sync (Samsara/Geotab)' })
+  async syncIntegrationTelemetry(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<GpsProviderSyncResultView> {
+    return this.gpsService.syncIntegrationTelemetry(auth, id);
   }
 
   @Get('devices')
@@ -270,6 +304,9 @@ export class GpsController {
     @Headers('x-webhook-signature') webhookSignature: string | undefined,
     @Headers('x-webhook-timestamp') webhookTimestamp: string | undefined,
     @Headers('x-webhook-id') webhookId: string | undefined,
+    @Headers('x-samsara-signature') samsaraSignature: string | undefined,
+    @Headers('x-samsara-timestamp') samsaraTimestamp: string | undefined,
+    @Headers('x-samsara-event-id') samsaraEventId: string | undefined,
   ): Promise<IngestOutcome> {
     if (!Buffer.isBuffer(req.rawBody) || req.rawBody.byteLength === 0) {
       throw new BadRequestException('Raw HTTP request body is required for webhook signature verification.');
@@ -285,6 +322,9 @@ export class GpsController {
         webhookSignature,
         webhookTimestamp,
         webhookId,
+        samsaraSignature,
+        samsaraTimestamp,
+        samsaraEventId,
       },
       ipAddress: req.ip ?? null,
       userAgent: req.headers['user-agent'] ?? null,

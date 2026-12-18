@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
+import { createDefaultProtocolAdapterRegistry } from '../../src/gps/adapters/default-registries';
 import {
   authorizeProtocolDevice,
   BoundedPacketDeduplicator,
@@ -136,9 +137,9 @@ describe('Modular GPS Protocol Adapters & Hardware Onboarding Contracts (D-04/D-
     expect(() => authorizeProtocolDevice(deviceA, orgA, 'HTTP_WEBHOOK', deviceA.deviceIdentifier, 'OTHER-IMEI')).toThrow(ForbiddenException);
   });
 
-  it('explicitly keeps SAMSARA, GEOTAB, TELTONIKA_CODEC8, UDP, and MQTT marked unimplemented/blocked', () => {
+  it('explicitly keeps GT06, UDP_TRACKER_BINARY, and MQTT_GENERIC blocked while default registry activates TELTONIKA_CODEC8 decoder', () => {
     const registry = new ProtocolAdapterRegistry();
-    for (const code of ['SAMSARA', 'GEOTAB', 'TELTONIKA_CODEC8', 'UDP_TRACKER_BINARY', 'MQTT_GENERIC']) {
+    for (const code of ['SAMSARA', 'GEOTAB', 'TELTONIKA_CODEC8', 'UDP_TRACKER_BINARY', 'MQTT_GENERIC', 'GT06']) {
       const blocked = registry.get(code);
       expect(blocked.isImplemented).toBe(false);
       expect(blocked.blockedReason).toBeTruthy();
@@ -151,5 +152,11 @@ describe('Modular GPS Protocol Adapters & Hardware Onboarding Contracts (D-04/D-
         }),
       ).toThrow(/BLOCKED/);
     }
+
+    const runtimeRegistry = createDefaultProtocolAdapterRegistry();
+    expect(runtimeRegistry.get('TELTONIKA_CODEC8').isImplemented).toBe(true);
+    expect(runtimeRegistry.get('GT06').isImplemented).toBe(false);
+    expect(runtimeRegistry.get('UDP_TRACKER_BINARY').isImplemented).toBe(false);
+    expect(runtimeRegistry.get('MQTT_GENERIC').isImplemented).toBe(false);
   });
 });

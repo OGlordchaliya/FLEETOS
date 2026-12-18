@@ -255,10 +255,16 @@ describe('D-08 Provider-Driven GPS Integration Onboarding Security & API', () =>
 
     const samsara = catalog.find((p) => p.code === 'SAMSARA');
     expect(samsara).toMatchObject({
-      isSupported: false,
-      hardwareVerificationStatus: 'PENDING_HARDWARE_SPEC',
-      credentialFields: [],
+      isSupported: true,
+      supportsWebhook: true,
+      supportsPolling: true,
+      hardwareVerificationStatus: 'IMPLEMENTED_UNVERIFIED_LIVE',
     });
+    expect(samsara?.credentialFields?.map((f) => f.key)).toEqual([
+      'apiToken',
+      'webhookSecret',
+      'baseUrl',
+    ]);
   });
 
   it('configures SIMULATOR, GENERIC_WEBHOOK & THIRD_PARTY_WEBHOOK cleanly, encrypts trimmed secrets with org+provider AAD, and redacts secrets', async () => {
@@ -412,11 +418,22 @@ describe('D-08 Provider-Driven GPS Integration Onboarding Security & API', () =>
     await expect(
       gpsService.createIntegration(auth, {
         providerCode: 'SAMSARA',
-        name: 'Unimplemented OEM',
+        name: 'Short Samsara Token',
         ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
         credentials: { apiToken: 'fake' },
       }),
     ).rejects.toThrow(BadRequestException);
+
+    const samsaraToken = 'samsara_api_onboarding_token_2026';
+    const createdSamsara = await gpsService.createIntegration(auth, {
+      providerCode: 'SAMSARA',
+      name: 'Samsara Stage 2 Sandbox',
+      ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+      credentials: { apiToken: samsaraToken },
+    });
+    expect(createdSamsara.connectionStatus).toBe('SAVED_UNVERIFIED');
+    expect(createdSamsara.hardwareVerificationStatus).toBe('IMPLEMENTED_UNVERIFIED_LIVE');
+    expect(JSON.stringify(createdSamsara)).not.toContain(samsaraToken);
 
     await expect(
       gpsService.createIntegration(auth, {

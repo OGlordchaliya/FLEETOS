@@ -315,6 +315,14 @@ export class ProtocolAdapterRegistry {
         'MQTT broker URI, ACL topic scheme (org/device isolation), mTLS cert policy, and vendor topic JSON/Protobuf schema.',
       ),
     );
+    this.register(
+      new BlockedProtocolAdapter(
+        'GT06',
+        'TCP',
+        'GT06 clone variants differ across manufacturers (checksum/header/command bytes); exact hardware model and packet capture required (D-06).',
+        'Exact GT06 device manufacturer, firmware version, protocol variant spec, IMEI login frame, and bench packet captures.',
+      ),
+    );
   }
 
   register(adapter: GpsProtocolDecoderAdapter): void {

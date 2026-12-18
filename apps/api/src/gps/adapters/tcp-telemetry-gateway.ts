@@ -1,0 +1,220 @@
+import { Logger } from '@nestjs/common';
+import { createServer, type Server, type Socket } from 'node:net';
+import { sanitizeConnectionErrorMessage } from '../../queues/queue.config';
+import type { RawTelemetryReading } from './gps-provider-adapter.interface';
+import {
+  authorizeProtocolDevice,
+  BoundedPacketDeduplicator,
+  type RegisteredProtocolDevice,
+} from './protocol-ingestion.interface';
+import {
+  buildTeltonikaRecordAck,
+  parseTeltonikaImeiHandshake,
+  TELTONIKA_MAX_FRAME_BYTES,
+  TeltonikaCodec8ProtocolAdapter,
+} from './teltonika-codec8.adapter';
+
+export interface TcpTelemetryGatewayOptions {
+  host?: string;
+  port?: number;
+  maxConnections?: number;
+  idleTimeoutMs?: number;
+  maxPacketsPerMinute?: number;
+  dedupMaxEntries?: number;
+  resolveDeviceByImei: (imei: string) => Promise<RegisteredProtocolDevice | null>;
+  onVerifiedReadings: (
+    device: RegisteredProtocolDevice,
+    readings: RawTelemetryReading[],
+  ) => Promise<void>;
+}
+
+/**
+ * Hardened TCP binary telemetry receiver for Teltonika Codec 8 / 8E devices (D-06).
+ * - Disabled by default (never auto-binds unless explicitly started / TCP_INGEST_ENABLED=true).
+ * - Enforces maxConnections, idle timeout, 64 KB frame cap, per-socket rate limit, Luhn IMEI handshake,
+ *   tenant-authorized device binding, CRC-16/IBM verification, and bounded packet deduplication.
+ */
+export class TcpTelemetryGateway {
+  private readonly logger = new Logger(TcpTelemetryGateway.name);
+  private readonly decoder = new TeltonikaCodec8ProtocolAdapter();
+  private readonly deduplicator: BoundedPacketDeduplicator;
+  private readonly maxConnections: number;
+  private readonly idleTimeoutMs: number;
+  private readonly maxPacketsPerMinute: number;
+  private readonly activeSockets = new Set<Socket>();
+  private server: Server | null = null;
+
+  constructor(private readonly options: TcpTelemetryGatewayOptions) {
+    this.maxConnections = Math.max(1, Math.min(options.maxConnections ?? 100, 1000));
+    this.idleTimeoutMs = Math.max(1_000, Math.min(options.idleTimeoutMs ?? 60_000, 300_000));
+    this.maxPacketsPerMinute = Math.max(1, Math.min(options.maxPacketsPerMinute ?? 120, 1200));
+    this.deduplicator = new BoundedPacketDeduplicator(options.dedupMaxEntries ?? 5_000);
+  }
+
+  async listen(): Promise<{ host: string; port: number }> {
+    if (this.server) {
+      const addr = this.server.address();
+      if (addr && typeof addr === 'object') {
+        return { host: addr.address, port: addr.port };
+      }
+    }
+
+    const host = this.options.host ?? '127.0.0.1';
+    const port = this.options.port ?? 0;
+
+    return new Promise((resolve, reject) => {
+      const server = createServer((socket) => this.handleConnection(socket));
+      server.maxConnections = this.maxConnections;
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.off('error', reject);
+        this.server = server;
+        const addr = server.address();
+        const boundPort = addr && typeof addr === 'object' ? addr.port : port;
+        resolve({ host, port: boundPort });
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    for (const sock of this.activeSockets) {
+      sock.destroy();
+    }
+    this.activeSockets.clear();
+    if (!this.server) return;
+    const srv = this.server;
+    this.server = null;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+
+  private handleConnection(socket: Socket): void {
+    if (this.activeSockets.size >= this.maxConnections) {
+      socket.destroy();
+      return;
+    }
+
+    this.activeSockets.add(socket);
+    socket.setTimeout(this.idleTimeoutMs);
+
+    let buffer: Buffer = Buffer.alloc(0);
+    let authenticatedDevice: RegisteredProtocolDevice | null = null;
+    let processing = false;
+    let windowStartMs = Date.now();
+    let packetsInWindow = 0;
+
+    const cleanup = () => {
+      this.activeSockets.delete(socket);
+    };
+    socket.on('close', cleanup);
+    socket.on('timeout', () => socket.destroy());
+    socket.on('error', (err) => {
+      this.logger.warn(`TCP telemetry socket error: ${sanitizeConnectionErrorMessage(err)}`);
+      socket.destroy();
+    });
+
+    const drainBuffer = async (): Promise<void> => {
+      if (processing) return;
+      processing = true;
+      try {
+        while (!socket.destroyed && buffer.byteLength > 0) {
+          if (!authenticatedDevice) {
+            let handshake: { imei: string; bytesConsumed: number } | null;
+            try {
+              handshake = parseTeltonikaImeiHandshake(buffer);
+            } catch {
+              socket.write(Buffer.from([0x00]));
+              socket.end();
+              return;
+            }
+            if (!handshake) return;
+            buffer = buffer.subarray(handshake.bytesConsumed);
+
+            const candidate = await this.options.resolveDeviceByImei(handshake.imei);
+            if (!candidate) {
+              socket.write(Buffer.from([0x00]));
+              socket.end();
+              return;
+            }
+            try {
+              authenticatedDevice = authorizeProtocolDevice(
+                candidate,
+                candidate.organizationId,
+                'TCP',
+                candidate.deviceIdentifier,
+                candidate.deviceIdentifier,
+              );
+            } catch {
+              socket.write(Buffer.from([0x00]));
+              socket.end();
+              return;
+            }
+            socket.write(Buffer.from([0x01]));
+            continue;
+          }
+
+          if (buffer.byteLength < 8) return;
+          const dataLen = buffer.readUInt32BE(4);
+          if (dataLen < 3 || dataLen > TELTONIKA_MAX_FRAME_BYTES) {
+            socket.destroy();
+            return;
+          }
+          const frameLen = 8 + dataLen + 4;
+          if (buffer.byteLength < frameLen) return;
+
+          const nowMs = Date.now();
+          if (nowMs - windowStartMs >= 60_000) {
+            windowStartMs = nowMs;
+            packetsInWindow = 0;
+          }
+          packetsInWindow += 1;
+          if (packetsInWindow > this.maxPacketsPerMinute) {
+            socket.destroy();
+            return;
+          }
+
+          const frameBytes = buffer.subarray(0, frameLen);
+          buffer = buffer.subarray(frameLen);
+
+          try {
+            const decoded = this.decoder.decodePacket({
+              transport: 'TCP',
+              rawPayload: frameBytes,
+              receivedAt: new Date(nowMs),
+              remoteAddress: socket.remoteAddress,
+              authenticatedDeviceIdentifier: authenticatedDevice.deviceIdentifier,
+            });
+
+            if (
+              !this.deduplicator.isDuplicateAndMark(
+                authenticatedDevice.organizationId,
+                authenticatedDevice.deviceIdentifier,
+                decoded.packetFingerprint,
+                nowMs,
+              )
+            ) {
+              await this.options.onVerifiedReadings(authenticatedDevice, decoded.readings);
+            }
+
+            socket.write(buildTeltonikaRecordAck(decoded.readings.length));
+          } catch (error) {
+            this.logger.warn(
+              `Rejected Teltonika frame from device ${authenticatedDevice.deviceIdentifier}: ${sanitizeConnectionErrorMessage(error)}`,
+            );
+            socket.write(buildTeltonikaRecordAck(0));
+          }
+        }
+      } finally {
+        processing = false;
+      }
+    };
+
+    socket.on('data', (chunk: Buffer) => {
+      if (buffer.byteLength + chunk.byteLength > TELTONIKA_MAX_FRAME_BYTES * 2) {
+        socket.destroy();
+        return;
+      }
+      buffer = Buffer.concat([buffer, chunk]);
+      void drainBuffer();
+    });
+  }
+}

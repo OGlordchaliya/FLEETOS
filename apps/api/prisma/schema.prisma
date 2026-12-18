@@ -768,6 +768,7 @@ model IntegrationConfig {
   ownershipMode        HardwareOwnershipMode @default(CUSTOMER_OWNED) @map("ownership_mode")
   credentialsEncrypted String                @map("credentials_encrypted") @db.Text
   webhookSecretHash    String?               @map("webhook_secret_hash") @db.VarChar(128)
+  syncCursorJson       Json?                 @map("sync_cursor_json")
   status               String                @default("ACTIVE") @db.VarChar(40)
   lastSyncedAt         DateTime?             @map("last_synced_at") @db.Timestamptz(6)
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
