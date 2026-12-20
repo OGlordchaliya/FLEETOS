@@ -38,6 +38,17 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     }
 
     const host = process.env.TCP_INGEST_HOST?.trim() || '127.0.0.1';
+    const isProd = (process.env.NODE_ENV ?? '').toLowerCase() === 'production';
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    if (
+      isProd &&
+      !isLoopback &&
+      process.env.TCP_INGEST_TLS_TERMINATED_EXPLICITLY !== 'true'
+    ) {
+      throw new Error(
+        'Refusing to bind non-loopback raw TCP telemetry listener in production without TCP_INGEST_TLS_TERMINATED_EXPLICITLY=true (terminate TLS/mTLS or run behind private APN/VPN).',
+      );
+    }
     const parsedPort = Number(process.env.TCP_INGEST_PORT ?? 5027);
     const port = Number.isFinite(parsedPort) ? Math.min(Math.max(Math.trunc(parsedPort), 0), 65535) : 5027;
     const parsedMaxConns = Number(process.env.TCP_INGEST_MAX_CONNECTIONS ?? 100);

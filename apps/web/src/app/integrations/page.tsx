@@ -34,8 +34,8 @@ import {
 } from '@/lib/gps-onboarding';
 
 const PLANNED_UNSUPPORTED_PROTOCOLS = [
-  { protocol: 'HTTP_POLL', note: 'OEM polling adapters (D-04 Samsara, D-05 Geotab) are planned for Stage 2.' },
-  { protocol: 'TCP_GATEWAY', note: 'Direct hardware TCP packet ingress (D-06) awaits verified hardware spec.' },
+  { protocol: 'HTTP_POLL', note: 'Samsara (D-04) & MyGeotab (D-05) adapters implemented in runtime; live vendor sandboxes remain BLOCKED.' },
+  { protocol: 'TCP_GATEWAY', note: 'Teltonika Codec 8/8E receiver wired off-by-default (TCP_INGEST_ENABLED=false); physical device verification (D-06) remains BLOCKED.' },
   { protocol: 'UDP_GATEWAY', note: 'Direct hardware UDP datagram ingress (D-06) awaits verified hardware spec.' },
   { protocol: 'MQTT_GATEWAY', note: 'MQTT telemetry broker ingress is not implemented yet.' },
 ] as const;

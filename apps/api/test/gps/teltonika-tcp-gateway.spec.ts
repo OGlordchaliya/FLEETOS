@@ -613,8 +613,30 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
 
       await svc.onModuleDestroy();
       expect(svc.getStatus().listening).toBe(false);
+
+      // Production MUST refuse non-loopback raw TCP binding without explicit TLS/mTLS proxy acknowledgement
+      const prevEnv = {
+        nodeEnv: process.env.NODE_ENV,
+        host: process.env.TCP_INGEST_HOST,
+        tlsAck: process.env.TCP_INGEST_TLS_TERMINATED_EXPLICITLY,
+      };
+      try {
+        process.env.TCP_INGEST_ENABLED = 'true';
+        process.env.NODE_ENV = 'production';
+        process.env.TCP_INGEST_HOST = '0.0.0.0';
+        delete process.env.TCP_INGEST_TLS_TERMINATED_EXPLICITLY;
+        await expect(svc.onModuleInit()).rejects.toThrow(/TCP_INGEST_TLS_TERMINATED_EXPLICITLY/);
+      } finally {
+        if (prevEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevEnv.nodeEnv;
+        if (prevEnv.host === undefined) delete process.env.TCP_INGEST_HOST;
+        else process.env.TCP_INGEST_HOST = prevEnv.host;
+        if (prevEnv.tlsAck === undefined) delete process.env.TCP_INGEST_TLS_TERMINATED_EXPLICITLY;
+        else process.env.TCP_INGEST_TLS_TERMINATED_EXPLICITLY = prevEnv.tlsAck;
+      }
     } finally {
       if (prevFlag !== undefined) process.env.TCP_INGEST_ENABLED = prevFlag;
+      else delete process.env.TCP_INGEST_ENABLED;
     }
   });
 });

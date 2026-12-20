@@ -707,4 +707,76 @@ describe('D-08 Provider-Driven GPS Integration Onboarding Security & API', () =>
       await app.close();
     }
   });
+
+  it('onboards GEOTAB with org+provider AAD encryption, rejects missing auth, and redacts password & sessionId', async () => {
+    const geotabProvider = {
+      id: 'p-geotab',
+      code: 'GEOTAB',
+      name: 'MyGeotab JSON-RPC API',
+      integrationMode: GpsIntegrationMode.OEM_TELEMATICS,
+      requiresApproval: true,
+      isActive: true,
+    };
+    let savedEncrypted = '';
+    const auditCalls: unknown[] = [];
+    const geotabGps = new GpsService(
+      {
+        gpsProvider: { findUnique: vi.fn().mockResolvedValue(geotabProvider) },
+        runInTenantTransaction: vi.fn(async (_org: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({
+            integrationConfig: {
+              create: vi.fn(async ({ data }: { data: { credentialsEncrypted: string } }) => {
+                savedEncrypted = data.credentialsEncrypted;
+                return {
+                  id: 'cfg-geotab-1',
+                  organizationId: orgA,
+                  providerId: geotabProvider.id,
+                  name: 'Geotab Sandbox',
+                  ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+                  credentialsEncrypted: data.credentialsEncrypted,
+                  webhookSecretHash: null,
+                  status: 'ACTIVE',
+                  lastSyncedAt: null,
+                  createdAt: new Date('2026-12-20T00:00:00Z'),
+                  provider: geotabProvider,
+                };
+              }),
+            },
+          }),
+        ),
+      } as unknown as PrismaService,
+      encryptionService,
+      {} as EntitlementService,
+      { record: vi.fn(async (e: unknown) => auditCalls.push(e)) } as unknown as AuditService,
+      {} as TelemetryProcessorService,
+    );
+
+    const auth = createAuth(Role.ORG_ADMIN, orgA);
+    await expect(
+      geotabGps.createIntegration(auth, {
+        providerCode: 'GEOTAB',
+        name: 'Missing Geotab Auth',
+        ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+        credentials: { database: 'acme', userName: 'bot@acme.test' },
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    const password = 'GeotabOnboardingSecret#2026';
+    const created = await geotabGps.createIntegration(auth, {
+      providerCode: 'GEOTAB',
+      name: 'Geotab Sandbox',
+      ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+      credentials: { database: 'acme', userName: 'bot@acme.test', password },
+    });
+    expect(created.connectionStatus).toBe('SAVED_UNVERIFIED');
+    expect(created.hardwareVerificationStatus).toBe('IMPLEMENTED_UNVERIFIED_LIVE');
+    expect(JSON.stringify(created)).not.toContain(password);
+    expect(JSON.stringify(auditCalls)).not.toContain(password);
+    expect(JSON.parse(encryptionService.decryptSecret(savedEncrypted, `${orgA}:GEOTAB`))).toEqual({
+      database: 'acme',
+      userName: 'bot@acme.test',
+      password,
+    });
+    expect(() => encryptionService.decryptSecret(savedEncrypted, `${orgB}:GEOTAB`)).toThrow();
+  });
 });
