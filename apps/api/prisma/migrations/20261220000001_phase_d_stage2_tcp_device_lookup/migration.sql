@@ -1,6 +1,18 @@
 -- Phase D Stage 2 Remediation (D-06): Narrow pre-tenant SECURITY DEFINER lookup for TCP IMEI handshake.
 -- Returns ONLY non-secret device metadata for active THIRD_PARTY_HARDWARE integrations in non-suspended orgs.
 -- Never returns credentials, tokens, or secrets. Fails closed if >1 active device shares an IMEI (caller checks count === 1).
+-- Grant column-level SELECT ONLY to NOLOGIN owner `fleetos_auth_definer` (matching `integration_configs` pattern in 0004).
+GRANT SELECT ("id", "organization_id", "integration_config_id", "vehicle_id", "device_identifier", "imei_or_serial")
+  ON TABLE "public"."gps_devices" TO "fleetos_auth_definer";
+
+DROP POLICY IF EXISTS "tcp_imei_lookup_auth_definer_select" ON "public"."gps_devices";
+CREATE POLICY "tcp_imei_lookup_auth_definer_select"
+  ON "public"."gps_devices"
+  AS PERMISSIVE
+  FOR SELECT
+  TO "fleetos_auth_definer"
+  USING (true);
+
 CREATE OR REPLACE FUNCTION "public"."fn_gps_resolve_tcp_device_by_imei"(
   "p_imei" TEXT
 )
