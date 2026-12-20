@@ -42,6 +42,7 @@ export class TcpTelemetryGateway {
   private readonly idleTimeoutMs: number;
   private readonly maxPacketsPerMinute: number;
   private readonly activeSockets = new Set<Socket>();
+  private readonly inFlightFingerprints = new Set<string>();
   private server: Server | null = null;
 
   constructor(private readonly options: TcpTelemetryGatewayOptions) {
@@ -129,7 +130,17 @@ export class TcpTelemetryGateway {
             if (!handshake) return;
             buffer = buffer.subarray(handshake.bytesConsumed);
 
-            const candidate = await this.options.resolveDeviceByImei(handshake.imei);
+            let candidate: RegisteredProtocolDevice | null = null;
+            try {
+              candidate = await this.options.resolveDeviceByImei(handshake.imei);
+            } catch (error) {
+              this.logger.warn(
+                `TCP IMEI lookup failed: ${sanitizeConnectionErrorMessage(error)}`,
+              );
+              socket.write(Buffer.from([0x00]));
+              socket.end();
+              return;
+            }
             if (!candidate) {
               socket.write(Buffer.from([0x00]));
               socket.end();
@@ -152,6 +163,14 @@ export class TcpTelemetryGateway {
             continue;
           }
 
+          if (buffer.byteLength < 4) return;
+          if (buffer.readUInt32BE(0) !== 0x00000000) {
+            this.logger.warn(
+              `Closing TCP connection for device ${authenticatedDevice.deviceIdentifier}: invalid preamble.`,
+            );
+            socket.destroy();
+            return;
+          }
           if (buffer.byteLength < 8) return;
           const dataLen = buffer.readUInt32BE(4);
           if (dataLen < 3 || dataLen > TELTONIKA_MAX_FRAME_BYTES) {
@@ -184,21 +203,44 @@ export class TcpTelemetryGateway {
               authenticatedDeviceIdentifier: authenticatedDevice.deviceIdentifier,
             });
 
-            if (
-              !this.deduplicator.isDuplicateAndMark(
-                authenticatedDevice.organizationId,
-                authenticatedDevice.deviceIdentifier,
-                decoded.packetFingerprint,
-                nowMs,
-              )
-            ) {
-              await this.options.onVerifiedReadings(authenticatedDevice, decoded.readings);
+            if (decoded.rejectedReasons.length > 0) {
+              this.logger.warn(
+                `Partial Teltonika frame for device ${authenticatedDevice.deviceIdentifier} dropped ${decoded.rejectedReasons.length} invalid record(s): ${decoded.rejectedReasons.join(', ')}`,
+              );
+            }
+
+            const dedupKey = `${authenticatedDevice.organizationId}:${authenticatedDevice.deviceIdentifier}:${decoded.packetFingerprint}`;
+            const alreadyCommitted = this.deduplicator.has(
+              authenticatedDevice.organizationId,
+              authenticatedDevice.deviceIdentifier,
+              decoded.packetFingerprint,
+            );
+            if (!alreadyCommitted) {
+              if (this.inFlightFingerprints.has(dedupKey)) {
+                // Concurrent duplicate retry while durability write is in flight: ACK 0 so sender retries
+                // rather than falsely acknowledging before commit/enqueue completes.
+                socket.write(buildTeltonikaRecordAck(0));
+                continue;
+              }
+              this.inFlightFingerprints.add(dedupKey);
+              try {
+                await this.options.onVerifiedReadings(authenticatedDevice, decoded.readings);
+                // Mark duplicate STRICTLY AFTER durable persistence or queue enqueue succeeds.
+                this.deduplicator.mark(
+                  authenticatedDevice.organizationId,
+                  authenticatedDevice.deviceIdentifier,
+                  decoded.packetFingerprint,
+                  nowMs,
+                );
+              } finally {
+                this.inFlightFingerprints.delete(dedupKey);
+              }
             }
 
             socket.write(buildTeltonikaRecordAck(decoded.readings.length));
           } catch (error) {
             this.logger.warn(
-              `Rejected Teltonika frame from device ${authenticatedDevice.deviceIdentifier}: ${sanitizeConnectionErrorMessage(error)}`,
+              `Rejected or deferred Teltonika frame from device ${authenticatedDevice.deviceIdentifier}: ${sanitizeConnectionErrorMessage(error)}`,
             );
             socket.write(buildTeltonikaRecordAck(0));
           }

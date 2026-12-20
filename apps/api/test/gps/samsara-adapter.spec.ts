@@ -231,4 +231,26 @@ describe('D-04 Samsara API v2 Adapter (unit & mock-HTTP; live sandbox BLOCKED)',
     );
     expect(downFetch).toHaveBeenCalledTimes(3);
   });
+
+  it('breaks out of repeated endCursor loops even when hasNextPage stays true', async () => {
+    const fetchFn = vi.fn().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [],
+            pagination: { endCursor: 'stuck-cursor', hasNextPage: true },
+          }),
+          { status: 200 },
+        ),
+    );
+    const adapter = new SamsaraGpsAdapter({ fetchFn: fetchFn as typeof fetch });
+    const feed = await adapter.pollDevicesWithCursor({
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-loop',
+      credentials: { apiToken: token },
+      cursor: { endCursor: 'stuck-cursor' },
+    });
+    expect(feed.pagesFetched).toBe(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1572,5 +1572,13 @@ describeDb('PostgreSQL 26-Table Fail-Closed RLS, Dual-Role & Webhook Receipt Sui
       tx.telemetryDeadLetter.findMany({ where: { id: dlqCreated.deadLetterId } }),
     );
     expect(orgBDlq).toHaveLength(0);
+
+    // 4. D-06 SECURITY DEFINER fn_gps_resolve_tcp_device_by_imei strictly denied to fleetos_app
+    // and fails closed on invalid/unmatched IMEIs via fleetos_auth.
+    await expect(
+      appPrisma.$queryRaw`SELECT * FROM "public"."fn_gps_resolve_tcp_device_by_imei"('356938035643809')`,
+    ).rejects.toThrow(/permission denied/i);
+    expect(await authPrisma.resolveTcpDeviceByImei('not-an-imei')).toBeNull();
+    expect(await authPrisma.resolveTcpDeviceByImei('356938035643809')).toBeNull();
   });
 });

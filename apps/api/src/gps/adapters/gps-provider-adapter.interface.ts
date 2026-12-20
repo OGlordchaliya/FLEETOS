@@ -43,6 +43,7 @@ export interface PollAdapterContext {
 export interface AdapterHealthCheckResult {
   healthy: boolean;
   detail?: string;
+  updatedCredentials?: Record<string, string>;
 }
 
 export interface ProviderCapabilitySummary {

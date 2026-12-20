@@ -1,0 +1,129 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { IngestProtocol } from '@fleetos/shared-types';
+import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
+import { TelemetryQueueService } from '../queues/telemetry-queue.service';
+import { TcpTelemetryGateway } from './adapters/tcp-telemetry-gateway';
+import type { RegisteredProtocolDevice } from './adapters/protocol-ingestion.interface';
+import { TelemetryProcessorService } from './telemetry-processor.service';
+
+export interface TcpTelemetryServiceStatus {
+  enabled: boolean;
+  listening: boolean;
+  host: string | null;
+  port: number | null;
+}
+
+/**
+ * Production NestJS host binding TcpTelemetryGateway (D-06) into GpsModule.
+ * Disabled by default (`TCP_INGEST_ENABLED=true` required) so API-only pods never expose an unexpected TCP listener.
+ * Routes decoded Teltonika Codec 8/8E readings durably through BullMQ (when enabled) or transactional PostgreSQL RLS ingestion.
+ */
+@Injectable()
+export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(TcpTelemetryService.name);
+  private gateway: TcpTelemetryGateway | null = null;
+  private boundHost: string | null = null;
+  private boundPort: number | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly telemetryProcessor: TelemetryProcessorService,
+    @Optional() private readonly telemetryQueueService?: TelemetryQueueService,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    if (process.env.TCP_INGEST_ENABLED !== 'true') {
+      return;
+    }
+
+    const host = process.env.TCP_INGEST_HOST?.trim() || '127.0.0.1';
+    const parsedPort = Number(process.env.TCP_INGEST_PORT ?? 5027);
+    const port = Number.isFinite(parsedPort) ? Math.min(Math.max(Math.trunc(parsedPort), 0), 65535) : 5027;
+    const parsedMaxConns = Number(process.env.TCP_INGEST_MAX_CONNECTIONS ?? 100);
+    const maxConnections = Number.isFinite(parsedMaxConns) ? Math.min(Math.max(Math.trunc(parsedMaxConns), 1), 1000) : 100;
+
+    await this.startListener({ host, port, maxConnections });
+  }
+
+  async startListener(config: {
+    host: string;
+    port: number;
+    maxConnections?: number;
+    idleTimeoutMs?: number;
+    maxPacketsPerMinute?: number;
+  }): Promise<{ host: string; port: number }> {
+    const gateway = new TcpTelemetryGateway({
+      host: config.host,
+      port: config.port,
+      maxConnections: config.maxConnections,
+      idleTimeoutMs: config.idleTimeoutMs,
+      maxPacketsPerMinute: config.maxPacketsPerMinute,
+      resolveDeviceByImei: async (imei): Promise<RegisteredProtocolDevice | null> => {
+        const record = await this.prisma.resolveTcpDeviceByImei(imei);
+        if (!record) return null;
+        return {
+          id: record.id,
+          organizationId: record.organizationId,
+          integrationConfigId: record.integrationConfigId,
+          deviceIdentifier: record.deviceIdentifier,
+          vehicleId: record.vehicleId,
+          status: 'ACTIVE',
+          allowedProtocols: ['TCP'],
+        };
+      },
+      onVerifiedReadings: async (device, readings) => {
+        if (readings.length === 0) return;
+        const useAsyncQueue = Boolean(this.telemetryQueueService?.isAsyncIngestionEnabled());
+        if (useAsyncQueue && this.telemetryQueueService) {
+          await this.telemetryQueueService.enqueueTelemetryBatch({
+            organizationId: device.organizationId,
+            integrationConfigId: device.integrationConfigId,
+            ingestProtocol: IngestProtocol.TCP_GATEWAY,
+            readings,
+            queuedAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        await this.telemetryProcessor.processReadings(
+          device.organizationId,
+          device.integrationConfigId,
+          readings,
+        );
+      },
+    });
+
+    try {
+      const bound = await gateway.listen();
+      this.gateway = gateway;
+      this.boundHost = bound.host;
+      this.boundPort = bound.port;
+      this.logger.log(`TCP telemetry listener active on ${bound.host}:${bound.port}`);
+      return bound;
+    } catch (error) {
+      this.logger.error(
+        `Failed to start TCP telemetry listener: ${sanitizeConnectionErrorMessage(error)}`,
+      );
+      throw error;
+    }
+  }
+
+  getStatus(): TcpTelemetryServiceStatus {
+    return {
+      enabled: process.env.TCP_INGEST_ENABLED === 'true',
+      listening: this.gateway !== null,
+      host: this.boundHost,
+      port: this.boundPort,
+    };
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (!this.gateway) return;
+    const active = this.gateway;
+    this.gateway = null;
+    this.boundHost = null;
+    this.boundPort = null;
+    await active.close();
+  }
+}

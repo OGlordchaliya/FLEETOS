@@ -77,22 +77,39 @@ export class BoundedPacketDeduplicator {
 
   constructor(private readonly maxEntries = PROTOCOL_DEDUP_MAX_ENTRIES) {}
 
-  isDuplicateAndMark(organizationId: string, deviceIdentifier: string, fingerprint: string, nowMs = Date.now()): boolean {
-    const key = `${organizationId}:${deviceIdentifier}:${fingerprint}`;
+  private buildKey(organizationId: string, deviceIdentifier: string, fingerprint: string): string {
+    return `${organizationId}:${deviceIdentifier}:${fingerprint}`;
+  }
+
+  has(organizationId: string, deviceIdentifier: string, fingerprint: string): boolean {
+    const key = this.buildKey(organizationId, deviceIdentifier, fingerprint);
     const existing = this.seen.get(key);
     if (existing !== undefined) {
-      // Refresh recency
       this.seen.delete(key);
       this.seen.set(key, existing);
       return true;
     }
-    if (this.seen.size >= this.maxEntries) {
+    return false;
+  }
+
+  mark(organizationId: string, deviceIdentifier: string, fingerprint: string, nowMs = Date.now()): void {
+    const key = this.buildKey(organizationId, deviceIdentifier, fingerprint);
+    if (this.seen.has(key)) {
+      this.seen.delete(key);
+    } else if (this.seen.size >= this.maxEntries) {
       const oldestKey = this.seen.keys().next().value;
       if (oldestKey !== undefined) {
         this.seen.delete(oldestKey);
       }
     }
     this.seen.set(key, nowMs);
+  }
+
+  isDuplicateAndMark(organizationId: string, deviceIdentifier: string, fingerprint: string, nowMs = Date.now()): boolean {
+    if (this.has(organizationId, deviceIdentifier, fingerprint)) {
+      return true;
+    }
+    this.mark(organizationId, deviceIdentifier, fingerprint, nowMs);
     return false;
   }
 

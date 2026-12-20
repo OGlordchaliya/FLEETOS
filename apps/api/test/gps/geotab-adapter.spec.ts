@@ -215,4 +215,94 @@ describe('D-05 MyGeotab JSON-RPC Adapter (unit & mock-HTTP; live DB BLOCKED)', (
       }),
     ).rejects.toThrow(UnauthorizedException);
   });
+
+  it('selects nearest StatusData diagnostic within +/-60s and returns updatedCredentials from checkAccountHealth', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              data: [
+                {
+                  device: { id: 'b1' },
+                  dateTime: '2026-12-18T11:55:00.000Z',
+                  latitude: 43.65,
+                  longitude: -79.38,
+                  speed: 40,
+                },
+              ],
+              toVersion: '0002',
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              data: [
+                {
+                  device: { id: 'b1' },
+                  diagnostic: { id: 'DiagnosticOdometerId' },
+                  dateTime: '2026-12-18T11:55:02.000Z',
+                  data: 10000000,
+                },
+                {
+                  device: { id: 'b1' },
+                  diagnostic: { id: 'DiagnosticOdometerId' },
+                  dateTime: '2026-12-18T11:55:50.000Z',
+                  data: 99999000,
+                },
+              ],
+              toVersion: '0003',
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      // checkAccountHealth re-authenticates after stale session
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              name: 'JSONRPCError',
+              message: 'Session expired',
+              errors: [{ name: 'InvalidUserException', message: 'Expired' }],
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              credentials: {
+                database: 'acme_fleet',
+                userName: 'sync@acme.test',
+                sessionId: 'health-renewed-sess-456',
+              },
+              path: 'ThisServer',
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ result: [] }), { status: 200 }));
+
+    const adapter = new GeotabGpsAdapter({ fetchFn: fetchFn as typeof fetch });
+    const out = await adapter.pollDevicesWithCursor({
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-gt',
+      credentials: { ...baseCreds, sessionId: 'sess-valid' },
+      cursor: {},
+    });
+    expect(out.readings[0]?.odometerKm).toBe(10000); // 2s delta beats 50s delta
+
+    const health = await adapter.checkAccountHealth({ ...baseCreds, sessionId: 'stale-sess' });
+    expect(health.healthy).toBe(true);
+    expect(health.updatedCredentials?.['sessionId']).toBe('health-renewed-sess-456');
+  });
 });

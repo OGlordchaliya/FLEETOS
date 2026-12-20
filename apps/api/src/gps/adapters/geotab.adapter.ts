@@ -473,17 +473,27 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
       const targetMs = Date.parse(reading.recordedAt);
       if (!Number.isFinite(targetMs)) continue;
 
+      // Match nearest StatusData diagnostic reading per type within +/-60s (never overwrite closer reading with farther one).
+      const bestDelta: Partial<Record<string, number>> = {};
       for (const s of devStats) {
         const sMs = s.dateTime ? Date.parse(s.dateTime) : Number.NaN;
-        if (!Number.isFinite(sMs) || Math.abs(sMs - targetMs) > STATUS_MATCH_WINDOW_MS) continue;
+        const delta = Math.abs(sMs - targetMs);
+        if (!Number.isFinite(sMs) || delta > STATUS_MATCH_WINDOW_MS) continue;
         if (typeof s.data !== 'number' || !Number.isFinite(s.data)) continue;
+        const diagId = s.diagnostic?.id;
+        if (!diagId) continue;
+        const prevBest = bestDelta[diagId];
+        if (prevBest !== undefined && delta >= prevBest) continue;
 
-        if (s.diagnostic?.id === DIAGNOSTIC_ODOMETER_ID && s.data >= 0) {
+        if (diagId === DIAGNOSTIC_ODOMETER_ID && s.data >= 0) {
           reading.odometerKm = Math.round((s.data / 1000) * 100) / 100;
-        } else if (s.diagnostic?.id === DIAGNOSTIC_IGNITION_ID) {
+          bestDelta[diagId] = delta;
+        } else if (diagId === DIAGNOSTIC_IGNITION_ID) {
           reading.ignitionOn = s.data >= 0.5;
-        } else if (s.diagnostic?.id === DIAGNOSTIC_FUEL_LEVEL_ID && s.data >= 0 && s.data <= 100) {
+          bestDelta[diagId] = delta;
+        } else if (diagId === DIAGNOSTIC_FUEL_LEVEL_ID && s.data >= 0 && s.data <= 100) {
           reading.fuelLevelPct = s.data;
+          bestDelta[diagId] = delta;
         }
       }
     }
@@ -508,13 +518,14 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
   async checkAccountHealth(credentials: Record<string, unknown>): Promise<AdapterHealthCheckResult> {
     try {
       const normalized = this.normalizeCredentials(credentials);
-      await this.callWithSessionRetry<GeotabDevice[]>(normalized, 'Get', {
+      const call = await this.callWithSessionRetry<GeotabDevice[]>(normalized, 'Get', {
         typeName: 'Device',
         resultsLimit: 1,
       });
       return {
         healthy: true,
         detail: 'MyGeotab JSON-RPC session authentication and Device feed check succeeded.',
+        ...(call.updatedCredentials ? { updatedCredentials: call.updatedCredentials } : {}),
       };
     } catch (error) {
       return {

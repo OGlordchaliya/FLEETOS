@@ -460,6 +460,51 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
+   * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: resolves one active TCP-eligible
+   * GPS device by 15-digit IMEI for the binary TCP handshake. Fails closed (`null`) if unmatched
+   * or ambiguous across tenants (>1 row).
+   */
+  async resolveTcpDeviceByImei(imei: string): Promise<{
+    id: string;
+    organizationId: string;
+    integrationConfigId: string;
+    vehicleId: string | null;
+    deviceIdentifier: string;
+  } | null> {
+    const trimmed = imei.trim();
+    if (!/^\d{15}$/.test(trimmed)) {
+      return null;
+    }
+
+    const rows = await this.authClient.$queryRaw<
+      Array<{
+        id: string;
+        organization_id: string;
+        integration_config_id: string;
+        vehicle_id: string | null;
+        device_identifier: string;
+        imei_or_serial: string | null;
+        integration_status: string;
+        integration_mode: GpsIntegrationMode;
+        organization_status: string;
+      }>
+    >`SELECT * FROM "public"."fn_gps_resolve_tcp_device_by_imei"(${trimmed})`;
+
+    // Fail closed against cross-tenant IMEI collisions or duplicate registrations.
+    if (rows.length !== 1) {
+      return null;
+    }
+    const row = rows[0]!;
+    return {
+      id: row.id,
+      organizationId: row.organization_id,
+      integrationConfigId: row.integration_config_id,
+      vehicleId: row.vehicle_id,
+      deviceIdentifier: row.device_identifier,
+    };
+  }
+
+  /**
    * Narrow SECURITY DEFINER boundary on restricted `fleetos_auth`: writes null-organization system audit events without bypassing tenant read/write RLS.
    */
   async insertSystemAuditLog(

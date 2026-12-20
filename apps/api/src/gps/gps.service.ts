@@ -566,6 +566,17 @@ export class GpsService {
             }
           } else if (adapter.supportsPolling && typeof adapter.checkAccountHealth === 'function') {
             const health = await adapter.checkAccountHealth(normalized);
+            if (health.updatedCredentials) {
+              await tx.integrationConfig.update({
+                where: { id: row.id },
+                data: {
+                  credentialsEncrypted: this.encryptionService.encryptSecret(
+                    JSON.stringify(health.updatedCredentials),
+                    `${auth.organizationId}:${row.provider.code}`,
+                  ),
+                },
+              });
+            }
             if (!health.healthy) {
               credentialCheckError =
                 health.detail ?? 'Live provider connectivity verification failed.';

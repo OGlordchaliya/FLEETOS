@@ -389,7 +389,7 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
         });
       }
 
-      if (!res.pagination?.hasNextPage || !res.pagination.endCursor) break;
+      if (!res.pagination?.hasNextPage || !res.pagination.endCursor || res.pagination.endCursor === afterCursor) break;
       afterCursor = res.pagination.endCursor;
     }
 
@@ -432,11 +432,13 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
         if (reading) readings.push(reading);
       }
 
-      if (res.pagination?.endCursor) {
-        afterCursor = res.pagination.endCursor;
+      const nextCursor = res.pagination?.endCursor;
+      const repeatedCursor = Boolean(nextCursor && nextCursor === afterCursor);
+      if (nextCursor) {
+        afterCursor = nextCursor;
       }
-      // Honor hasNextPage even when `data` is empty (per Samsara feed pagination spec).
-      if (!res.pagination?.hasNextPage || !res.pagination.endCursor) {
+      // Honor hasNextPage even when `data` is empty (per Samsara feed pagination spec), but guard repeated cursor loops.
+      if (!res.pagination?.hasNextPage || !nextCursor || repeatedCursor) {
         break;
       }
     }

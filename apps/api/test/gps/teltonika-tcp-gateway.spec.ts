@@ -3,6 +3,10 @@ import { createConnection } from 'node:net';
 import { IngestProtocol, TelemetryDataSource } from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 import { TcpTelemetryGateway } from '../../src/gps/adapters/tcp-telemetry-gateway';
+import { TcpTelemetryService } from '../../src/gps/tcp-telemetry.service';
+import type { PrismaService } from '../../src/prisma/prisma.service';
+import type { TelemetryQueueService } from '../../src/queues/telemetry-queue.service';
+import type { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import {
   buildTeltonikaRecordAck,
   computeTeltonikaCrc16Ibm,
@@ -358,6 +362,259 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       sock2.destroy();
     } finally {
       await gateway.close();
+    }
+  });
+
+  it('prevents silent telemetry loss on transient persistence failure (ACK=0, retry succeeds, no pre-mark drop)', async () => {
+    const deviceA: RegisteredProtocolDevice = {
+      id: 'dev-tcp-durability',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-tcp-durability',
+      deviceIdentifier: validImei,
+      vehicleId: 'veh-1',
+      status: 'ACTIVE',
+      allowedProtocols: ['TCP'],
+    };
+    const onVerifiedReadings = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Transient Redis/PG outage'))
+      .mockResolvedValue(undefined);
+
+    const gateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      resolveDeviceByImei: async (imei) => (imei === validImei ? deviceA : null),
+      onVerifiedReadings,
+    });
+    const { port } = await gateway.listen();
+    try {
+      const sock = createConnection({ host: '127.0.0.1', port });
+      const readExact = (n: number): Promise<Buffer> =>
+        new Promise((resolve, reject) => {
+          let buf = Buffer.alloc(0);
+          const onData = (chunk: Buffer) => {
+            buf = Buffer.concat([buf, chunk]);
+            if (buf.byteLength >= n) {
+              sock.off('data', onData);
+              resolve(buf.subarray(0, n));
+            }
+          };
+          sock.on('data', onData);
+          sock.once('error', reject);
+        });
+
+      const hsAck = readExact(1);
+      sock.write(buildImeiHandshake(validImei));
+      expect((await hsAck)[0]).toBe(0x01);
+
+      const frame = buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: Date.now() - 4_000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 48,
+        angle: 120,
+      });
+
+      // Attempt 1: transient failure MUST return ACK=0 and MUST NOT poison dedup cache
+      const ackFail = readExact(4);
+      sock.write(frame);
+      expect((await ackFail).readUInt32BE(0)).toBe(0);
+      expect(onVerifiedReadings).toHaveBeenCalledTimes(1);
+
+      // Attempt 2: tracker retries exact same frame -> MUST persist and return ACK=1
+      const ackOk = readExact(4);
+      sock.write(frame);
+      expect((await ackOk).readUInt32BE(0)).toBe(1);
+      expect(onVerifiedReadings).toHaveBeenCalledTimes(2);
+
+      // Attempt 3: duplicate retry AFTER commit -> returns ACK=1 without re-persisting
+      const ackDup = readExact(4);
+      sock.write(frame);
+      expect((await ackDup).readUInt32BE(0)).toBe(1);
+      expect(onVerifiedReadings).toHaveBeenCalledTimes(2);
+      sock.destroy();
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  it('closes sockets on invalid preamble, oversized frame, lookup outage, and serves concurrent devices', async () => {
+    const deviceA: RegisteredProtocolDevice = {
+      id: 'dev-tcp-multi',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-tcp-multi',
+      deviceIdentifier: validImei,
+      vehicleId: 'veh-1',
+      status: 'ACTIVE',
+      allowedProtocols: ['TCP'],
+    };
+    const onVerifiedReadings = vi.fn().mockResolvedValue(undefined);
+    let failLookup = true;
+    const gateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      maxConnections: 10,
+      resolveDeviceByImei: async (imei) => {
+        if (failLookup) throw new Error('DB unavailable');
+        return imei === validImei ? deviceA : null;
+      },
+      onVerifiedReadings,
+    });
+
+    const { port } = await gateway.listen();
+    try {
+      // 1. Lookup outage rejects cleanly with 0x00 (no unhandled rejection)
+      const outageSock = createConnection({ host: '127.0.0.1', port });
+      const outageByte = await new Promise<number>((resolve, reject) => {
+        outageSock.once('data', (c) => resolve(c[0]!));
+        outageSock.once('error', reject);
+        outageSock.write(buildImeiHandshake(validImei));
+      });
+      expect(outageByte).toBe(0x00);
+      outageSock.destroy();
+
+      // 2. Invalid preamble disconnects immediately
+      failLookup = false;
+      const badPreambleSock = createConnection({ host: '127.0.0.1', port });
+      await new Promise<void>((resolve) => {
+        badPreambleSock.once('data', () => {
+          badPreambleSock.write(Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+        });
+        badPreambleSock.once('close', () => resolve());
+        badPreambleSock.write(buildImeiHandshake(validImei));
+      });
+
+      // 3. Oversized frame length (>64 KB) disconnects immediately
+      const bigLenSock = createConnection({ host: '127.0.0.1', port });
+      await new Promise<void>((resolve) => {
+        bigLenSock.once('data', () => {
+          const header = Buffer.alloc(8);
+          header.writeUInt32BE(0x00000000, 0);
+          header.writeUInt32BE(128 * 1024, 4);
+          bigLenSock.write(header);
+        });
+        bigLenSock.once('close', () => resolve());
+        bigLenSock.write(buildImeiHandshake(validImei));
+      });
+
+      // 4. Five concurrent connections sending distinct valid frames
+      const baseTs = Date.now() - 10_000;
+      const acks = await Promise.all(
+        [0, 1, 2, 3, 4].map(
+          (i) =>
+            new Promise<number>((resolve, reject) => {
+              const s = createConnection({ host: '127.0.0.1', port });
+              let step = 0;
+              s.on('data', (chunk) => {
+                if (step === 0) {
+                  step = 1;
+                  expect(chunk[0]).toBe(0x01);
+                  s.write(
+                    buildTeltonikaPacket({
+                      codecId: TELTONIKA_CODEC_8,
+                      timestampMs: baseTs + i * 1000,
+                      latitude: 19.076 + i * 0.001,
+                      longitude: 72.8777,
+                      speedKmh: 30 + i,
+                      angle: 90,
+                    }),
+                  );
+                } else {
+                  const val = chunk.readUInt32BE(0);
+                  s.destroy();
+                  resolve(val);
+                }
+              });
+              s.once('error', reject);
+              s.write(buildImeiHandshake(validImei));
+            }),
+        ),
+      );
+      expect(acks).toEqual([1, 1, 1, 1, 1]);
+      expect(onVerifiedReadings).toHaveBeenCalledTimes(5);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  it('wires TcpTelemetryService into BullMQ queue mode and inline fallback, disabled by default', async () => {
+    const prevFlag = process.env.TCP_INGEST_ENABLED;
+    delete process.env.TCP_INGEST_ENABLED;
+    try {
+      const enqueueTelemetryBatch = vi.fn().mockResolvedValue({ jobId: 'tcp-job-1' });
+      const processReadings = vi.fn().mockResolvedValue({
+        accepted: 1,
+        duplicates: 0,
+        rejected: 0,
+        telemetry: [],
+      });
+      let asyncMode = true;
+
+      const svc = new TcpTelemetryService(
+        {
+          resolveTcpDeviceByImei: vi.fn().mockResolvedValue({
+            id: 'dev-svc',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+            integrationConfigId: 'cfg-svc',
+            vehicleId: 'veh-svc',
+            deviceIdentifier: validImei,
+          }),
+        } as unknown as PrismaService,
+        { processReadings } as unknown as TelemetryProcessorService,
+        {
+          isAsyncIngestionEnabled: () => asyncMode,
+          enqueueTelemetryBatch,
+        } as unknown as TelemetryQueueService,
+      );
+
+      await svc.onModuleInit();
+      expect(svc.getStatus()).toMatchObject({ enabled: false, listening: false });
+
+      const { port } = await svc.startListener({ host: '127.0.0.1', port: 0 });
+      expect(svc.getStatus().listening).toBe(true);
+
+      const sendOne = (tsOffset: number) =>
+        new Promise<number>((resolve, reject) => {
+          const s = createConnection({ host: '127.0.0.1', port });
+          let step = 0;
+          s.on('data', (chunk) => {
+            if (step === 0) {
+              step = 1;
+              s.write(
+                buildTeltonikaPacket({
+                  codecId: TELTONIKA_CODEC_8E,
+                  timestampMs: Date.now() - tsOffset,
+                  latitude: 19.076,
+                  longitude: 72.8777,
+                  speedKmh: 42,
+                  angle: 180,
+                }),
+              );
+            } else {
+              const ack = chunk.readUInt32BE(0);
+              s.destroy();
+              resolve(ack);
+            }
+          });
+          s.once('error', reject);
+          s.write(buildImeiHandshake(validImei));
+        });
+
+      expect(await sendOne(2_000)).toBe(1);
+      expect(enqueueTelemetryBatch).toHaveBeenCalledWith(
+        expect.objectContaining({ ingestProtocol: IngestProtocol.TCP_GATEWAY }),
+      );
+      expect(processReadings).not.toHaveBeenCalled();
+
+      asyncMode = false;
+      expect(await sendOne(1_000)).toBe(1);
+      expect(processReadings).toHaveBeenCalledTimes(1);
+
+      await svc.onModuleDestroy();
+      expect(svc.getStatus().listening).toBe(false);
+    } finally {
+      if (prevFlag !== undefined) process.env.TCP_INGEST_ENABLED = prevFlag;
     }
   });
 });

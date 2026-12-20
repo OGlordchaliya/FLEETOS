@@ -1,0 +1,28 @@
+# FleetOS — Phase D Stage 2 Security & Reliability Review
+
+**Review Date:** 2026-12-20  
+**Scope:** Final remediation review of `D-04` (Samsara), `D-05` (MyGeotab), `D-06` (Teltonika Codec 8/8E + `TcpTelemetryService`/`TcpTelemetryGateway`), `D-08` (Onboarding), and Vehicle Lock Scope Control.
+
+## 1. Security Findings Identified & Remediated in This Pass
+
+| Finding | Severity | Defect Found | Remediation Applied | Verification |
+|---|---|---|---|---|
+| **ST2-SEC-01** | **Critical** | `TcpTelemetryGateway` called `deduplicator.isDuplicateAndMark()` **before** `await onVerifiedReadings(...)`. A transient queue/DB error returned `ACK=0` to trigger tracker retry, and the retry was silently dropped as a duplicate while replying `ACK=1` (silent telemetry loss). | Split `BoundedPacketDeduplicator` into `has()` + `mark()` plus `inFlightFingerprints` guard. Mark duplicate strictly **after** durable commit/enqueue succeeds; concurrent retry while in flight replies `ACK=0`. | `teltonika-tcp-gateway.spec.ts` (transient outage → `ACK=0` → retry → `ACK=1` → dup `ACK=1`) |
+| **ST2-SEC-02** | **High** | `TcpTelemetryGateway` existed only as an unwired class; production `GpsModule` had no pre-tenant IMEI lookup under `FORCE RLS`. | Added additive migration `20261220000001_phase_d_stage2_tcp_device_lookup` defining narrow `SECURITY DEFINER` `fn_gps_resolve_tcp_device_by_imei(TEXT)` (owned by `fleetos_auth_definer`, `EXECUTE` granted strictly to `fleetos_auth`, revoked from `PUBLIC` & `fleetos_app`, returns non-secret columns only, fails closed if >1 active row shares an IMEI). Wired `TcpTelemetryService` into `GpsModule`, disabled by default (`TCP_INGEST_ENABLED=true`). | `teltonika-tcp-gateway.spec.ts` (disabled default + BullMQ + inline fallback) & `tenant-rls.integration.spec.ts` (`42501` deny on `fleetos_app`) |
+| **ST2-SEC-03** | **High** | Unhandled `resolveDeviceByImei()` promise rejection & missing 4-byte preamble guard in `TcpTelemetryGateway` allowed buffering junk or crashing on transient lookup outages. | Wrapped `resolveDeviceByImei` in `try/catch` (replies `0x00`, logs sanitized error, closes socket) and immediately disconnects on non-`0x00000000` preamble at byte 4. | `teltonika-tcp-gateway.spec.ts` (lookup outage, bad preamble, oversized >64 KB header) |
+| **ST2-SEC-04** | **Medium** | Samsara cursor pagination lacked a repeated-cursor loop guard (`endCursor === afterCursor` while `hasNextPage === true`). | Added repeated-cursor break guard in both `listVehicles()` and `pollDevicesWithCursor()`. | `samsara-adapter.spec.ts` |
+| **ST2-SEC-05** | **Medium** | MyGeotab `StatusData` enrichment used last-wins array order inside +/-60s instead of nearest timestamp, and `verifyIntegration()` discarded renewed `sessionId` from `checkAccountHealth()`. | Added per-diagnostic `bestDelta` closest-timestamp selection and persisted `health.updatedCredentials` encrypted via `${organizationId}:GEOTAB` AAD. | `geotab-adapter.spec.ts` |
+
+## 2. Verified Security Controls Matrix
+- **Authentication & RBAC:** All management/sync endpoints require `JwtAuthGuard`, `TenantContextGuard`, and `INTEGRATIONS_MANAGE` / `INTEGRATIONS_READ`.
+- **Tenant Isolation & RLS:** `syncIntegrationDevices()`, `syncIntegrationTelemetry()`, `verifyIntegration()`, and `telemetryProcessor.processReadings()` execute inside `runInTenantTransaction()` (`FORCE RLS`). `fn_gps_resolve_tcp_device_by_imei()` rejects cross-tenant IMEI collisions (`rows.length !== 1 -> null`) and is denied to `fleetos_app`.
+- **Credential Encryption & Redaction:** AES-256-GCM with `${organizationId}:${providerCode}` AAD; secret-key stripping in `sync_cursor_json`; redacted `Bearer`/`apiToken`/`password`/`sessionId`/URI errors via `sanitizeConnectionErrorMessage()`.
+- **SSRF & Webhook Security:** HTTPS-only + vendor domain allowlists (`*.samsara.com`, `*.geotab.com`, including MyGeotab `result.path` redirect check); Samsara base64 `secretKey` HMAC-SHA256 + `timingSafeEqual` + +/-5m/+60s clock-skew + atomic `webhook_receipts` replay table; unsigned webhooks fail closed (`401`).
+- **TCP Hardening & Limits:** Disabled by default (`TCP_INGEST_ENABLED=false`), `maxConnections`, idle timeout, `64 KB` frame cap (`2x` socket buffer cap), per-socket rate limit, 15-digit Luhn IMEI handshake, `CRC-16/IBM` verification, `N1 === N2`, `(0,0)` & clock-skew rejection.
+- **Vehicle Lock Safety Boundary:** Zero remote lock, unlock, immobilization, or engine-cutoff code exists anywhere in FleetOS v1 (confirmed across codebase; tracked as `DEFERRED` `SCOPE-LOCK-01`).
+
+## 3. Residual Risks & Production Requirements
+1. **Plain TCP Transport:** `TcpTelemetryService` listens on raw TCP; production internet exposure requires TLS/mTLS proxy termination, firewall allowlists, or private cellular APN/VPN because IMEI alone is spoofable on untrusted networks.
+2. **In-Memory TCP Deduplication Scope:** `BoundedPacketDeduplicator` protects one pod's memory; cross-pod duplicates remain safely suppressed by PostgreSQL `UNIQUE (device_id, recorded_at)` + `skipDuplicates` (`ON CONFLICT DO NOTHING`).
+3. **Mixed-Record Frame ACK Trade-Off:** If a single Teltonika frame contains valid fixes plus an invalid `(0,0)` no-fix record, the gateway logs the rejected reason and replies `decoded.readings.length` (never claiming the dropped record was stored). If a physical tracker interprets `ACK < N1` by retransmitting forever, handle per-model discard rules after confirming the actual hardware spec (`D-06`).
+4. **Live Sandbox / Hardware / Dependency Gaps:** Live Samsara (`D-04`), MyGeotab (`D-05`), physical device (`D-06`), and `3` existing high npm advisories (`tar`, `image-size`, `postcss`, tracked under `M-05`) remain unresolved release blockers.
