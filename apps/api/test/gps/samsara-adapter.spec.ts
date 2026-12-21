@@ -253,4 +253,40 @@ describe('D-04 Samsara API v2 Adapter (unit & mock-HTTP; live sandbox BLOCKED)',
     expect(feed.pagesFetched).toBe(1);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+
+  it('rejects malformed control-character or oversized remote pagination cursors', async () => {
+    const adapter = new SamsaraGpsAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [],
+            pagination: { endCursor: 'bad\r\ncursor', hasNextPage: true },
+          }),
+          { status: 200 },
+        ),
+      ).mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [],
+            pagination: { endCursor: 'x'.repeat(2049), hasNextPage: true },
+          }),
+          { status: 200 },
+        ),
+      ) as typeof fetch,
+    });
+    await expect(
+      adapter.pollDevicesWithCursor({
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-bad',
+        credentials: { apiToken: token },
+      }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      adapter.pollDevicesWithCursor({
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-bad',
+        credentials: { apiToken: token },
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

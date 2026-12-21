@@ -24,6 +24,22 @@ const DIAGNOSTIC_FUEL_LEVEL_ID = 'DiagnosticFuelLevelId';
 const STATUS_MATCH_WINDOW_MS = 60_000;
 const MAX_FEED_PAGES = 10;
 
+function sanitizeGeotabVersion(raw: unknown, source: 'stored' | 'remote'): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    if (source === 'remote') {
+      throw new BadRequestException('MyGeotab API returned a non-string feed version cursor.');
+    }
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length > 64 || !/^[0-9a-fA-F]+$/.test(trimmed)) {
+    throw new BadRequestException(`Invalid ${source} MyGeotab feed version cursor.`);
+  }
+  return trimmed;
+}
+
 interface GeotabRpcError {
   message?: string;
   name?: string;
@@ -396,13 +412,9 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
     let updatedCredentials: Record<string, string> | undefined;
 
     let logVersion =
-      typeof context.cursor?.['logRecordFromVersion'] === 'string' && context.cursor['logRecordFromVersion'].trim()
-        ? context.cursor['logRecordFromVersion'].trim()
-        : INITIAL_FEED_VERSION;
+      sanitizeGeotabVersion(context.cursor?.['logRecordFromVersion'], 'stored') ?? INITIAL_FEED_VERSION;
     let statusVersion =
-      typeof context.cursor?.['statusDataFromVersion'] === 'string' && context.cursor['statusDataFromVersion'].trim()
-        ? context.cursor['statusDataFromVersion'].trim()
-        : INITIAL_FEED_VERSION;
+      sanitizeGeotabVersion(context.cursor?.['statusDataFromVersion'], 'stored') ?? INITIAL_FEED_VERSION;
 
     const allLogs: GeotabLogRecord[] = [];
     let pagesFetched = 0;
@@ -425,7 +437,7 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
       const rows = Array.isArray(call.result.data) ? call.result.data : [];
       allLogs.push(...rows);
 
-      const nextVersion = call.result.toVersion?.trim();
+      const nextVersion = sanitizeGeotabVersion(call.result.toVersion, 'remote');
       if (!nextVersion || nextVersion === logVersion || rows.length < 500) {
         if (nextVersion) logVersion = nextVersion;
         break;
@@ -447,8 +459,9 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
     if (statusCall.updatedCredentials) {
       updatedCredentials = statusCall.updatedCredentials;
     }
-    if (statusCall.result.toVersion?.trim()) {
-      statusVersion = statusCall.result.toVersion.trim();
+    const nextStatusVersion = sanitizeGeotabVersion(statusCall.result.toVersion, 'remote');
+    if (nextStatusVersion) {
+      statusVersion = nextStatusVersion;
     }
     for (const s of statusCall.result.data ?? []) {
       const devId = s.device?.id?.trim();

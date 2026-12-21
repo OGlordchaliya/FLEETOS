@@ -305,4 +305,28 @@ describe('D-05 MyGeotab JSON-RPC Adapter (unit & mock-HTTP; live DB BLOCKED)', (
     expect(health.healthy).toBe(true);
     expect(health.updatedCredentials?.['sessionId']).toBe('health-renewed-sess-456');
   });
+
+  it('rejects malformed non-hex feed version cursors and skips invalid coordinate rows cleanly', async () => {
+    const adapter = new GeotabGpsAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { data: [], toVersion: 'invalid;drop' } }), { status: 200 }),
+      ) as typeof fetch,
+    });
+
+    await expect(
+      adapter.pollDevicesWithCursor({
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-bad-ver',
+        credentials: { ...baseCreds, sessionId: 'sess-valid' },
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(
+      adapter.normalizePayload([
+        { device: { id: 'b1' }, latitude: Number.NaN, longitude: 10, dateTime: '2026-12-20T00:00:00Z' },
+        { device: { id: '' }, latitude: 10, longitude: 10, dateTime: '2026-12-20T00:00:00Z' },
+        { device: { id: 'b2' }, latitude: 19.076, longitude: 72.8777, dateTime: '2026-12-20T00:00:00Z' },
+      ]),
+    ).toHaveLength(1);
+  });
 });

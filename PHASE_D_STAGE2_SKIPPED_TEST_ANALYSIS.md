@@ -1,14 +1,14 @@
 # FleetOS — Phase D Stage 2 Skipped-Test Analysis
 
-**Report Date:** 2026-12-20  
+**Report Date:** 2026-12-21  
 **Local Host Constraint (`B-12` `ACCEPTED_RISK`):** `docker`, `psql`, `redis-server`, and `minio` are **not installed** on the Windows workstation (`Get-Command` returned empty). Consequently, all `27` live-infrastructure integration tests skip locally when `RUN_DB_INTEGRATION_TESTS` / `RUN_REDIS_INTEGRATION_TESTS` / `RUN_STORAGE_INTEGRATION_TESTS` are unset.
 
 > [!IMPORTANT]
-> Skipped tests are **never** counted as passed locally. Every one of these `27` tests executed and **passed** against real containers (`postgis/postgis:16-3.4`, `redis:7-alpine`, `chainguard/minio`) in **GitHub Actions CI Run `#46`** (`50646048166` on commit `72832d5613004afafcdcf74570fd6d2e889d6f91`: `total=27 passed=27 failed=0 skipped=0 todo=0`).
+> Skipped tests are **never** counted as passed locally. Every one of these `27` tests executed and **passed** against real containers (`postgis/postgis:16-3.4`, `redis:7-alpine`, `chainguard/minio`) in **GitHub Actions CI Run `#46`** (`50646048166` on `72832d5613004afafcdcf74570fd6d2e889d6f91`) and **Run `#47`** (`50658901422` on `3d6f1a79e37101409cc28a2c68070726b971530a`: `total=27 passed=27 failed=0 skipped=0 todo=0`).
 
 ## Complete Inventory of All 27 Locally Skipped Tests
 
-| # | Spec File | Test Case (Verbatim) | Required Infrastructure | Still Relevant? | Local Result | CI Run `#46` Result |
+| # | Spec File | Test Case (Verbatim) | Required Infrastructure | Still Relevant? | Local Result | CI Runs `#46` / `#47` Result |
 |---:|---|---|---|---|---|---|
 | 1 | `distributed-throttle-redis.integration.spec.ts` | shares atomic Redis rate limits across two independent NestJS HTTP instances, resets after TTL, and sets non-immortal TTLs | Redis 7 | Yes | Skipped | **Passed (`3/3` file)** |
 | 2 | `distributed-throttle-redis.integration.spec.ts` | blocks trailing-slash and spoofed X-Forwarded-For bypasses on sensitive auth routes across instances | Redis 7 | Yes | Skipped | **Passed (`3/3` file)** |
@@ -39,5 +39,5 @@
 | 27 | `tenant-rls.integration.spec.ts` | executes D-03 offline device sweeper, D-07 expired webhook receipt reaper, and Stage 1 DLQ replay safely under dual PostgreSQL roles *(incl. `fn_gps_resolve_tcp_device_by_imei` `42501` deny check)* | PG + PostGIS (dual-role) | Yes | Skipped | **Passed (`8/8` file)** |
 
 ## Risk & Resolution
-- **Local-only risk:** DB/RLS/Redis/MinIO regressions are caught on CI push rather than before local commit (as demonstrated when Run `#45` caught `42501` on `gps_devices` before `72832d5` resolved it and passed Run `#46`).
+- **Local-only risk:** DB/RLS/Redis/MinIO regressions are caught on CI push rather than before local commit (as demonstrated when Run `#45` caught `42501` on `gps_devices` before `72832d5` resolved it and passed Runs `#46` & `#47`).
 - **Resolution:** Install Docker Desktop on the developer workstation if pre-push local live execution is desired; keep GitHub Actions CI Step `14` mandatory (`failed=0`, `skipped=0`, `todo=0`) on every push.

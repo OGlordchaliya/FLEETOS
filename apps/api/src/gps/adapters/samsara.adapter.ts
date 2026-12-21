@@ -25,6 +25,23 @@ const DEFAULT_SAMSARA_BASE_URL = 'https://api.samsara.com';
 const SAMSARA_ALLOWED_HOST_SUFFIXES = ['samsara.com'] as const;
 const MPH_TO_KMH = 1.609344;
 const MAX_FEED_PAGES = 20;
+const MAX_CURSOR_LENGTH = 2048;
+
+function sanitizeSamsaraCursor(raw: unknown, source: 'stored' | 'remote'): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    if (source === 'remote') {
+      throw new BadRequestException('Samsara API returned a non-string pagination cursor.');
+    }
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length > MAX_CURSOR_LENGTH || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new BadRequestException(`Invalid ${source} Samsara pagination cursor.`);
+  }
+  return trimmed;
+}
 
 interface SamsaraPagination {
   endCursor?: string;
@@ -389,8 +406,9 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
         });
       }
 
-      if (!res.pagination?.hasNextPage || !res.pagination.endCursor || res.pagination.endCursor === afterCursor) break;
-      afterCursor = res.pagination.endCursor;
+      const nextCursor = sanitizeSamsaraCursor(res.pagination?.endCursor, 'remote');
+      if (!res.pagination?.hasNextPage || !nextCursor || nextCursor === afterCursor) break;
+      afterCursor = nextCursor;
     }
 
     return devices;
@@ -403,10 +421,7 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
     const baseUrl = this.resolveBaseUrl(normalized);
     const token = normalized['apiToken']!;
 
-    let afterCursor =
-      typeof context.cursor?.['endCursor'] === 'string' && context.cursor['endCursor'].trim().length > 0
-        ? context.cursor['endCursor'].trim()
-        : undefined;
+    let afterCursor = sanitizeSamsaraCursor(context.cursor?.['endCursor'], 'stored');
     const readings: RawTelemetryReading[] = [];
     let pagesFetched = 0;
 
@@ -432,7 +447,7 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
         if (reading) readings.push(reading);
       }
 
-      const nextCursor = res.pagination?.endCursor;
+      const nextCursor = sanitizeSamsaraCursor(res.pagination?.endCursor, 'remote');
       const repeatedCursor = Boolean(nextCursor && nextCursor === afterCursor);
       if (nextCursor) {
         afterCursor = nextCursor;

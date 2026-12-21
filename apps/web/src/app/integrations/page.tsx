@@ -261,7 +261,7 @@ export default function IntegrationsPage() {
       setRotateValues({});
       setRotatingIntegrationId(null);
       setInfoNotice(
-        `Rotated encrypted credentials for "${updated.name}". Status reset to Configuration saved until signed webhook telemetry arrives under the new secret.`,
+        `Rotated encrypted credentials for "${updated.name}". Status reset to Configuration saved until verified webhook telemetry or provider sync completes under the new credentials.`,
       );
       await load();
     } catch (err) {

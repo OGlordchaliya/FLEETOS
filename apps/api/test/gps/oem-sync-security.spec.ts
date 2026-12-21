@@ -203,4 +203,60 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
     // Non-polling providers cannot be invoked via sync endpoints
     expect(HardwareOwnershipMode.CUSTOMER_OWNED).toBe('CUSTOMER_OWNED');
   });
+
+  it('preserves syncCursorJson and lastSyncedAt unchanged when OEM API polling or telemetry persistence fails', async () => {
+    const configRow = {
+      id: cfgA,
+      organizationId: orgA,
+      status: 'ACTIVE',
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({ apiToken: 'samsara_api_sync_token_123456' }),
+        `${orgA}:SAMSARA`,
+      ),
+      syncCursorJson: { endCursor: 'prev-cursor-001' },
+      provider: { code: 'SAMSARA', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+    const updateConfig = vi.fn().mockResolvedValue({});
+    const processReadings = vi.fn().mockRejectedValueOnce(new Error('DB write outage'));
+    const tx = {
+      integrationConfig: {
+        findFirst: vi.fn().mockResolvedValue(configRow),
+        update: updateConfig,
+      },
+    };
+    const gps = new GpsService(
+      {
+        runInTenantTransaction: vi.fn((_org: string, fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaService,
+      encryption,
+      {} as EntitlementService,
+      { record: vi.fn() } as unknown as AuditService,
+      { processReadings } as unknown as TelemetryProcessorService,
+    );
+
+    const registry = (gps as unknown as { adapterRegistry: { get: (code: string) => Record<string, unknown> } }).adapterRegistry;
+    vi.spyOn(
+      registry.get('SAMSARA') as { pollDevicesWithCursor: () => Promise<unknown> },
+      'pollDevicesWithCursor',
+    )
+      .mockRejectedValueOnce(new Error('Upstream Samsara 503'))
+      .mockResolvedValueOnce({
+        readings: [
+          {
+            deviceIdentifier: '101',
+            latitude: 19.076,
+            longitude: 72.8777,
+            recordedAt: '2026-12-20T00:00:00Z',
+            dataSource: TelemetryDataSource.OEM_API,
+            isSimulated: false,
+          },
+        ],
+        nextCursor: { endCursor: 'new-cursor-002' },
+        pagesFetched: 1,
+      });
+
+    await expect(gps.syncIntegrationTelemetry(authA, cfgA)).rejects.toThrow('Upstream Samsara 503');
+    await expect(gps.syncIntegrationTelemetry(authA, cfgA)).rejects.toThrow('DB write outage');
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
 });
