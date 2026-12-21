@@ -259,4 +259,29 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
     await expect(gps.syncIntegrationTelemetry(authA, cfgA)).rejects.toThrow('DB write outage');
     expect(updateConfig).not.toHaveBeenCalled();
   });
+
+  it('blocks CGNAT, IPv4-mapped IPv6, decimal/hex SSRF hosts and sets redirect: error on OEM fetch', async () => {
+    const { assertAllowedOemBaseUrl, executeOemJsonRequest } = await import(
+      '../../src/gps/adapters/oem-http-client'
+    );
+    for (const badUrl of [
+      'https://100.64.0.1/api',
+      'https://[::ffff:127.0.0.1]/api',
+      'https://2130706433/api',
+      'https://0x7f000001/api',
+    ]) {
+      expect(() => assertAllowedOemBaseUrl(badUrl)).toThrow();
+    }
+
+    const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    await executeOemJsonRequest('TestOEM', {
+      method: 'GET',
+      url: 'https://api.samsara.com/test',
+      fetchFn: fetchFn as typeof fetch,
+    });
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://api.samsara.com/test',
+      expect.objectContaining({ redirect: 'error' }),
+    );
+  });
 });

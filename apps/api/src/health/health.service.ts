@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { ObjectStorageService } from '../documents/object-storage.service';
+import { VirusScannerService, type AntivirusHealthReport } from '../documents/virus-scanner.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../queues/maintenance-sweeper.worker';
 import type { QueueDriver } from '../queues/queue.constants';
@@ -26,6 +27,7 @@ export interface ReadinessStatus {
   queueDriver: QueueDriver;
   redis: 'connected' | 'disconnected' | 'not_configured';
   storage: 'connected' | 'disconnected' | 'not_configured';
+  antivirus: AntivirusHealthReport;
   workers: WorkersReadiness;
   timestamp: string;
 }
@@ -65,6 +67,7 @@ export class HealthService {
     @Optional() private readonly telemetryIngestWorker?: TelemetryIngestWorker,
     @Optional() private readonly maintenanceSweeperWorker?: MaintenanceSweeperWorker,
     @Optional() private readonly objectStorage?: ObjectStorageService,
+    @Optional() private readonly virusScanner?: VirusScannerService,
   ) {}
 
   getStatus(): HealthStatus {
@@ -119,12 +122,24 @@ export class HealthService {
       : { configured: false, healthy: false, status: 'not_configured' as const, bucket: null };
     const storageReady = !storageReport.configured || storageReport.healthy;
 
+    const antivirusReport: AntivirusHealthReport = this.virusScanner
+      ? await this.virusScanner.checkHealth()
+      : {
+          configured: false,
+          healthy: false,
+          status: 'not_configured',
+          engine: 'none-fail-closed',
+        };
+    // Only degrade readiness if an external AV engine is explicitly configured and unreachable.
+    const antivirusReady = !antivirusReport.configured || antivirusReport.healthy;
+
     return {
-      status: dbReady && queueReady && workersReady && storageReady ? 'ready' : 'degraded',
+      status: dbReady && queueReady && workersReady && storageReady && antivirusReady ? 'ready' : 'degraded',
       database: dbReady ? 'connected' : 'disconnected',
       queueDriver,
       redis: redisStatus,
       storage: storageReport.status,
+      antivirus: antivirusReport,
       workers: {
         status: workersStatus,
         enabled: workersEnabled,

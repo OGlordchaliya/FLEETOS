@@ -1,5 +1,7 @@
 # FleetOS — Testing and Verification Report
 
+> **Superseded Notice (2026-12-21):** Historical Phase B–D verification log preserved below. For current `vitest 5.1.2` local results (`192 passed | 27 skipped`), Runs `#39`–`#48` CI reconciliation, and security regression evidence, see [SECURITY_TEST_AND_VERIFICATION_REPORT.md](./SECURITY_TEST_AND_VERIFICATION_REPORT.md) and [CI_CD_EVIDENCE_RECONCILIATION_REPORT.md](./CI_CD_EVIDENCE_RECONCILIATION_REPORT.md).
+
 **Report Date:** 2026-12-17
 
 ## 1. Local Host Checks (`d:\antigravity\upgrade convoy fleet`)

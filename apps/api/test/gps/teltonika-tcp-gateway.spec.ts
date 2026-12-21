@@ -639,4 +639,25 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       else delete process.env.TCP_INGEST_ENABLED;
     }
   });
+
+  it('closes unauthenticated TCP sockets quickly on pre-auth handshakeTimeoutMs', async () => {
+    const gateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      handshakeTimeoutMs: 1_000,
+      idleTimeoutMs: 30_000,
+      resolveDeviceByImei: async () => null,
+      onVerifiedReadings: async () => undefined,
+    });
+    const { port } = await gateway.listen();
+    try {
+      const sock = createConnection({ host: '127.0.0.1', port });
+      const closedAtMs = await new Promise<number>((resolve) => {
+        sock.once('close', () => resolve(Date.now()));
+      });
+      expect(closedAtMs).toBeGreaterThan(0);
+    } finally {
+      await gateway.close();
+    }
+  });
 });

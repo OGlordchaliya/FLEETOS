@@ -41,10 +41,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -258,13 +258,111 @@ jobs:
           ' || OVERALL_EXIT=$?
           exit "$OVERALL_EXIT"
 
-      - name: Verify non-root Dockerfiles, compose config, API image build, and dependency audit (M-05)
+      - name: Verify non-root Dockerfiles, compose config, API & Web image builds, secret hygiene, and dependency audits (M-05)
         run: |
+          test -f .dockerignore
           grep -q "^USER node" apps/api/Dockerfile
           grep -q "^USER node" apps/web/Dockerfile
+          grep -q "^HEALTHCHECK" apps/api/Dockerfile
+          grep -q "^HEALTHCHECK" apps/web/Dockerfile
           docker compose config --quiet
           docker build -f apps/api/Dockerfile -t fleetos-api:ci-check .
-          npm audit --omit=dev --audit-level=high || echo "::warning title=Dependency Audit::High/critical production advisories reported; inspect report before release."
+          docker build -f apps/web/Dockerfile -t fleetos-web:ci-check .
+          for IMG in fleetos-api:ci-check fleetos-web:ci-check; do
+            UID_OUT="$(docker run --rm --entrypoint id "$IMG" -u)"
+            if [ "$UID_OUT" = "0" ]; then
+              echo "::error title=Container Root User::${IMG} runs as UID 0!"
+              exit 1
+            fi
+            LEAKED="$(docker run --rm --entrypoint sh "$IMG" -c 'find /app -maxdepth 3 \( -name ".env" -o \( -name ".env.*" ! -name ".env.example" \) -o -name "*.pem" -o -name "*.key" \) 2>/dev/null || true')"
+            if [ -n "$LEAKED" ]; then
+              echo "::error title=Image Secret Hygiene Failed::${IMG} contains unexpected env/key files: ${LEAKED}"
+              exit 1
+            fi
+            echo "Verified ${IMG}: non-root uid=${UID_OUT}, zero .env/key files in /app."
+          done
+          node -e '
+            const fs = require("node:fs");
+            const { spawnSync } = require("node:child_process");
+            const prodRes = spawnSync("npm", ["audit", "--omit=dev", "--json"], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+            const fullRes = spawnSync("npm", ["audit", "--json"], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+            const prod = JSON.parse(prodRes.stdout || "{}").metadata?.vulnerabilities || {};
+            const full = JSON.parse(fullRes.stdout || "{}").metadata?.vulnerabilities || {};
+            const msg = `prod(critical=${prod.critical ?? "?"}, high=${prod.high ?? "?"}, moderate=${prod.moderate ?? "?"}, total=${prod.total ?? "?"}) | full(critical=${full.critical ?? "?"}, high=${full.high ?? "?"}, moderate=${full.moderate ?? "?"}, total=${full.total ?? "?"})`;
+            console.log(`::notice title=Dependency Audit::${msg}`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Dependency Vulnerability Audit\n- Production (\`--omit=dev\`): critical=${prod.critical ?? "?"}, high=${prod.high ?? "?"}, moderate=${prod.moderate ?? "?"}, total=${prod.total ?? "?"}\n- Full (incl. dev): critical=${full.critical ?? "?"}, high=${full.high ?? "?"}, moderate=${full.moderate ?? "?"}, total=${full.total ?? "?"}\n`);
+            }
+            if ((prod.critical ?? 0) > 0 || (full.critical ?? 0) > 0) {
+              console.log(`::error title=Critical Dependency Advisories::${msg}`);
+              process.exit(1);
+            }
+            if ((prod.high ?? 0) > 0) {
+              console.log(`::warning title=High Production Advisories Remain::${msg}`);
+            }
+          '
+
+      - name: Scan production Docker images with pinned Trivy (M-05)
+        run: |
+          TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+          mkdir -p /tmp/trivy-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-reports /tmp/trivy-cache
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-api.json fleetos-api:ci-check
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-web.json fleetos-web:ci-check
+          node -e '
+            const fs = require("node:fs");
+            const targets = [
+              ["fleetos-api:ci-check", "/tmp/trivy-reports/trivy-api.json"],
+              ["fleetos-web:ci-check", "/tmp/trivy-reports/trivy-web.json"],
+            ];
+            let totalCrit = 0;
+            let totalHigh = 0;
+            const summaryLines = ["### Trivy Container Vulnerability Scan (`aquasec/trivy:0.77.0`)"];
+            const noticeParts = [];
+            for (const [img, file] of targets) {
+              const data = JSON.parse(fs.readFileSync(file, "utf8"));
+              let crit = 0, high = 0, critFixed = 0, highFixed = 0;
+              const top = [];
+              for (const r of data.Results || []) {
+                for (const v of r.Vulnerabilities || []) {
+                  if (v.Severity === "CRITICAL") {
+                    crit++;
+                    if (v.FixedVersion) critFixed++;
+                  } else if (v.Severity === "HIGH") {
+                    high++;
+                    if (v.FixedVersion) highFixed++;
+                  }
+                  if (top.length < 8) {
+                    top.push(`${v.VulnerabilityID}(${v.Severity}:${v.PkgName}@${v.InstalledVersion}${v.FixedVersion ? "->" + v.FixedVersion : ":unfixed"})`);
+                  }
+                }
+              }
+              totalCrit += crit;
+              totalHigh += high;
+              const line = `${img}: critical=${crit}(fixable=${critFixed}), high=${high}(fixable=${highFixed})`;
+              noticeParts.push(line + (top.length ? ` [${top.join(", ")}]` : ""));
+              summaryLines.push(`- \`${img}\`: critical=${crit} (fixable=${critFixed}), high=${high} (fixable=${highFixed})`);
+            }
+            console.log(`::notice title=Trivy Scan Results::${noticeParts.join(" | ").slice(0, 1400)}`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryLines.join("\n") + "\n");
+            }
+            if (totalCrit > 0) {
+              console.log(`::error title=Trivy Critical Findings::totalCrit=${totalCrit}, totalHigh=${totalHigh} — inspect uploaded JSON artifacts.`);
+              process.exit(1);
+            }
+            if (totalHigh > 0) {
+              console.log(`::warning title=Trivy High Findings::totalHigh=${totalHigh} — inspect uploaded JSON artifacts and remediate before production.`);
+            }
+          '
+
+      - name: Upload Trivy JSON security reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-container-reports
+          path: /tmp/trivy-reports/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Execute PostgreSQL/PostGIS backup & isolated restore drill (M-01)
         run: |

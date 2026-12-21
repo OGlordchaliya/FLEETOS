@@ -1,5 +1,7 @@
 # FleetOS — Test and Verification Report (Stage 1 Audit)
 
+> **Historical Snapshot Notice (2026-12-21):** Preserved `2026-12-17` read-only Stage 1 audit snapshot. Superseded by [SECURITY_TEST_AND_VERIFICATION_REPORT.md](./SECURITY_TEST_AND_VERIFICATION_REPORT.md) and [CI_CD_EVIDENCE_RECONCILIATION_REPORT.md](./CI_CD_EVIDENCE_RECONCILIATION_REPORT.md).
+
 **Report Date:** 2026-12-17  
 **Audited HEAD:** `3ca189ded93fc5fa6d47e097d100edc97829f852` (`main`)
 

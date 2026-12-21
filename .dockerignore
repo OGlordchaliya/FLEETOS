@@ -1,0 +1,45 @@
+# FleetOS root Docker build-context exclusions (prevent leaking secrets, VCS history, and host artifacts)
+.git
+.github
+.vscode
+.idea
+
+# Environment files and local secrets (never copy into Docker build layers)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+secrets/
+
+# Local artifacts, backups, dumps, logs, and caches
+backups/
+*.dump
+*.dump.sha256
+*.sha256
+*.sql.gz
+*.log
+*.tmp
+coverage/
+.turbo/
+.cache/
+
+# Dependencies & build outputs (rebuilt cleanly inside multi-stage Dockerfiles)
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+apps/web/.next/
+apps/mobile/.expo/
+apps/api/prisma/*.db
+apps/api/prisma/*.db-journal
+
+# Non-runtime docs and archives
+*.md
+*.zip
+docs/
+infra/

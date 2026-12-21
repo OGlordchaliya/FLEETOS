@@ -19,4 +19,4 @@
 - Documentation reconciliation for verified CI Run `#47` (`50658901422`), exact `3`-advisory `npm audit --omit=dev` analysis (`0` high/critical in `@fleetos/api`), and updated verification totals.
 - Pre-existing unrelated unstaged file preserved untouched: `apps/api/tsconfig.build.json`.
 - Zero force-pushes, zero secrets, fast-forward push to `origin/main`.
-- **Post-push CI Run `#48`** is verified immediately after pushing via GitHub REST API and reported in the final response (avoiding a self-referential commit loop).
+- **Post-push CI Run `#48` (`50739709979`, `c44f26f2e21a2d04c8c04cb0ae4c4e74334ed4df`):** **`completed / success`** (`20/20` steps, `27/27` live specs, `M-01` `postgis=3.4 rls_tables=29 force_rls=29 roles=10`). See [CI_CD_EVIDENCE_RECONCILIATION_REPORT.md](./CI_CD_EVIDENCE_RECONCILIATION_REPORT.md) for the security hardening commit and Run `#49`.

@@ -19,6 +19,7 @@ export interface TcpTelemetryGatewayOptions {
   port?: number;
   maxConnections?: number;
   idleTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   maxPacketsPerMinute?: number;
   dedupMaxEntries?: number;
   resolveDeviceByImei: (imei: string) => Promise<RegisteredProtocolDevice | null>;
@@ -40,6 +41,7 @@ export class TcpTelemetryGateway {
   private readonly deduplicator: BoundedPacketDeduplicator;
   private readonly maxConnections: number;
   private readonly idleTimeoutMs: number;
+  private readonly handshakeTimeoutMs: number;
   private readonly maxPacketsPerMinute: number;
   private readonly activeSockets = new Set<Socket>();
   private readonly inFlightFingerprints = new Set<string>();
@@ -48,6 +50,10 @@ export class TcpTelemetryGateway {
   constructor(private readonly options: TcpTelemetryGatewayOptions) {
     this.maxConnections = Math.max(1, Math.min(options.maxConnections ?? 100, 1000));
     this.idleTimeoutMs = Math.max(1_000, Math.min(options.idleTimeoutMs ?? 60_000, 300_000));
+    this.handshakeTimeoutMs = Math.max(
+      1_000,
+      Math.min(options.handshakeTimeoutMs ?? 10_000, this.idleTimeoutMs),
+    );
     this.maxPacketsPerMinute = Math.max(1, Math.min(options.maxPacketsPerMinute ?? 120, 1200));
     this.deduplicator = new BoundedPacketDeduplicator(options.dedupMaxEntries ?? 5_000);
   }
@@ -95,7 +101,7 @@ export class TcpTelemetryGateway {
     }
 
     this.activeSockets.add(socket);
-    socket.setTimeout(this.idleTimeoutMs);
+    socket.setTimeout(this.handshakeTimeoutMs);
 
     let buffer: Buffer = Buffer.alloc(0);
     let authenticatedDevice: RegisteredProtocolDevice | null = null;
@@ -159,6 +165,7 @@ export class TcpTelemetryGateway {
               socket.end();
               return;
             }
+            socket.setTimeout(this.idleTimeoutMs);
             socket.write(Buffer.from([0x01]));
             continue;
           }

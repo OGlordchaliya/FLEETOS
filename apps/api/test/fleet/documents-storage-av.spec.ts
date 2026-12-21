@@ -1,3 +1,4 @@
+import { createServer, type AddressInfo } from 'node:net';
 import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AuthContext, DocumentEntityType, DocumentScanStatus, PermissionCode, Role } from '@fleetos/shared-types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { AuditService } from '../../src/audit/audit.service';
 import { DocumentsService } from '../../src/documents/documents.service';
 import { validateDocumentSignature } from '../../src/documents/file-signature';
 import { assertTenantStorageKey, ObjectStorageService } from '../../src/documents/object-storage.service';
-import { VirusScannerService } from '../../src/documents/virus-scanner.interface';
+import { ClamAvTcpScanner, VirusScannerService } from '../../src/documents/virus-scanner.interface';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.worker';
 import { RedisService } from '../../src/queues/redis.service';
@@ -266,5 +267,67 @@ describe('Phase F Document Storage, Magic Bytes, Quarantine & Expiry Worker (F-0
     expect(updateDoc).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'doc-exp-1' } }),
     );
+  });
+
+  it('F-05: ClamAvTcpScanner handles PING/PONG, OK, FOUND, oversized reply cap, premature close, and invalid ports fail-closed (live clamd BLOCKED)', async () => {
+    expect(() => new ClamAvTcpScanner('127.0.0.1', 99999)).toThrow(/CLAMAV_PORT/);
+
+    let replyMode: 'pong' | 'ok' | 'found' | 'huge' | 'drop' = 'pong';
+    const mockClamd = createServer((socket) => {
+      let data = '';
+      socket.on('data', (chunk) => {
+        data += chunk.toString('latin1');
+        if (data.startsWith('zPING\0')) {
+          socket.end('PONG\0');
+        } else if (data.startsWith('zINSTREAM\0')) {
+          if (replyMode === 'drop') {
+            socket.destroy();
+          } else if (replyMode === 'huge') {
+            socket.end('A'.repeat(16 * 1024));
+          } else if (replyMode === 'found' && data.includes('\0\0\0\0')) {
+            socket.end('stream: Win.Test.EICAR_HDB-1 FOUND\0');
+          } else if (replyMode === 'ok' && data.includes('\0\0\0\0')) {
+            socket.end('stream: OK\0');
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => mockClamd.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = mockClamd.address() as AddressInfo;
+    try {
+      const scanner = new ClamAvTcpScanner('127.0.0.1', port, 2_000);
+      expect(await scanner.checkHealth()).toEqual({
+        configured: true,
+        healthy: true,
+        status: 'connected',
+        engine: 'clamav',
+      });
+
+      replyMode = 'ok';
+      expect((await scanner.scanBuffer(Buffer.from('%PDF-1.7 clean'))).status).toBe(DocumentScanStatus.CLEAN);
+
+      replyMode = 'found';
+      const inf = await scanner.scanBuffer(Buffer.from('%PDF-1.7 test-sig'));
+      expect(inf.status).toBe(DocumentScanStatus.INFECTED);
+      expect(inf.detail).toContain('FOUND');
+
+      replyMode = 'huge';
+      expect((await scanner.scanBuffer(Buffer.from('%PDF-1.7 huge'))).status).toBe(DocumentScanStatus.SCAN_FAILED);
+
+      replyMode = 'drop';
+      expect((await scanner.scanBuffer(Buffer.from('%PDF-1.7 drop'))).status).toBe(DocumentScanStatus.SCAN_FAILED);
+    } finally {
+      await new Promise<void>((resolve) => mockClamd.close(() => resolve()));
+    }
+
+    // Unreachable daemon must fail closed in both scan and health check
+    const unreachable = new ClamAvTcpScanner('127.0.0.1', port, 500);
+    expect((await unreachable.scanBuffer(Buffer.from('%PDF-1.7'))).status).toBe(DocumentScanStatus.SCAN_FAILED);
+    expect(await unreachable.checkHealth()).toMatchObject({
+      configured: true,
+      healthy: false,
+      status: 'disconnected',
+    });
   });
 });

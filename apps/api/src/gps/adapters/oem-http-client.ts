@@ -20,7 +20,8 @@ const DEFAULT_BASE_BACKOFF_MS = 250;
 const MAX_RETRY_AFTER_MS = 30_000;
 
 const PRIVATE_IPV4_REGEX =
-  /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
+  /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
+const NON_DOTTED_IPV4_REGEX = /^(?:0x[0-9a-f]+|\d+)$/i;
 
 /**
  * Validates outbound OEM API base URLs to prevent SSRF and cleartext credential exposure.
@@ -51,10 +52,23 @@ export function assertAllowedOemBaseUrl(
   }
 
   if (!options?.allowInsecureLoopback) {
-    if (isLoopback || PRIVATE_IPV4_REGEX.test(hostname) || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    if (
+      isLoopback ||
+      PRIVATE_IPV4_REGEX.test(hostname) ||
+      NON_DOTTED_IPV4_REGEX.test(hostname) ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal')
+    ) {
       throw new BadRequestException('OEM API base URL cannot target loopback or private network hosts.');
     }
-    if (hostname.includes(':') && (hostname === '::1' || hostname.startsWith('[fc') || hostname.startsWith('[fd') || hostname.startsWith('[fe80'))) {
+    if (
+      hostname.includes(':') &&
+      (hostname === '::1' ||
+        hostname.startsWith('[fc') ||
+        hostname.startsWith('[fd') ||
+        hostname.startsWith('[fe80') ||
+        hostname.startsWith('[::ffff:'))
+    ) {
       throw new BadRequestException('OEM API base URL cannot target private IPv6 hosts.');
     }
   }
@@ -118,6 +132,7 @@ export async function executeOemJsonRequest<T = unknown>(
     try {
       const response = await fetchImpl(options.url, {
         method: options.method,
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),

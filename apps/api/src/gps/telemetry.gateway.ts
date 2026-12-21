@@ -47,6 +47,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
 
       const claims = await this.jwtService.verifyAsync<VerifiedJwtClaims>(token, {
         secret: getSecurityConfig().jwtAccessSecret,
+        algorithms: ['HS256'],
       });
 
       if (claims.tokenType !== 'access' || !claims.sub || !claims.sid || !claims.orgId) {

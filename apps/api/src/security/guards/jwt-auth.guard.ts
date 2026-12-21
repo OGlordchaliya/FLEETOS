@@ -40,6 +40,7 @@ export class JwtAuthGuard implements CanActivate {
     try {
       claims = await this.jwtService.verifyAsync<VerifiedJwtClaims>(token, {
         secret: getSecurityConfig().jwtAccessSecret,
+        algorithms: ['HS256'],
       });
     } catch {
       throw new UnauthorizedException('Invalid or expired access token');

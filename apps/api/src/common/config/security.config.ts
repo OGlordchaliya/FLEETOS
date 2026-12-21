@@ -7,11 +7,25 @@ export interface SecurityConfig {
   jwtAccessTtlSeconds: number;
   jwtRefreshTtlDays: number;
   integrationEncryptionKey: Buffer;
+  integrationEncryptionKeyId: string;
+  integrationEncryptionPreviousKeys: Array<{ keyId: string; key: Buffer }>;
+  kmsProvider: KmsProviderMode;
+  avScanner: 'none' | 'clamav';
   cookieSecure: boolean;
   isProduction: boolean;
   requiresStrictSecrets: boolean;
   queue: QueueRuntimeConfig;
 }
+
+export type KmsProviderMode = 'local_env' | 'aws_kms' | 'gcp_kms' | 'azure_keyvault';
+
+const KEY_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+const VALID_KMS_PROVIDERS = new Set<KmsProviderMode>([
+  'local_env',
+  'aws_kms',
+  'gcp_kms',
+  'azure_keyvault',
+]);
 
 const DEV_EPHEMERAL_FALLBACK = randomBytes(48).toString('hex');
 
@@ -45,16 +59,23 @@ function resolveSecret(envName: string, requiresStrictSecrets: boolean): string 
   return isPlaceholder ? `${DEV_EPHEMERAL_FALLBACK}-${envName}` : value;
 }
 
+function parseSingleAes256KeyMaterial(raw: string): Buffer | null {
+  if (!raw || raw.includes('CHANGE_ME')) return null;
+  if (/^[0-9a-f]{64}$/i.test(raw)) {
+    return Buffer.from(raw, 'hex');
+  }
+  const decoded = Buffer.from(raw, 'base64');
+  if (decoded.length === 32) {
+    return decoded;
+  }
+  return null;
+}
+
 function resolveAes256Key(envName: string, requiresStrictSecrets: boolean): Buffer {
   const raw = process.env[envName]?.trim();
-  if (raw && !raw.includes('CHANGE_ME')) {
-    if (/^[0-9a-f]{64}$/i.test(raw)) {
-      return Buffer.from(raw, 'hex');
-    }
-    const decoded = Buffer.from(raw, 'base64');
-    if (decoded.length === 32) {
-      return decoded;
-    }
+  const parsed = raw ? parseSingleAes256KeyMaterial(raw) : null;
+  if (parsed) {
+    return parsed;
   }
 
   if (requiresStrictSecrets) {
@@ -64,6 +85,78 @@ function resolveAes256Key(envName: string, requiresStrictSecrets: boolean): Buff
   }
 
   return Buffer.from(DEV_EPHEMERAL_FALLBACK.slice(0, 64), 'hex');
+}
+
+function resolveKmsProvider(): KmsProviderMode {
+  const raw = (process.env.KMS_PROVIDER ?? 'local_env').trim().toLowerCase() as KmsProviderMode;
+  if (!VALID_KMS_PROVIDERS.has(raw)) {
+    throw new Error(
+      'Security configuration error: KMS_PROVIDER must be one of local_env, aws_kms, gcp_kms, azure_keyvault.',
+    );
+  }
+  if (raw !== 'local_env') {
+    throw new Error(
+      `Security configuration error: KMS_PROVIDER=${raw} is not yet integrated with a live cloud KMS SDK/account. Use local_env until KMS provisioning is completed.`,
+    );
+  }
+  return raw;
+}
+
+function resolveEncryptionKeyId(): string {
+  const raw = process.env.INTEGRATION_ENCRYPTION_KEY_ID?.trim();
+  if (!raw) return 'default';
+  if (!KEY_ID_REGEX.test(raw)) {
+    throw new Error(
+      'Security configuration error: INTEGRATION_ENCRYPTION_KEY_ID must match ^[A-Za-z0-9._-]{1,64}$.',
+    );
+  }
+  return raw;
+}
+
+function resolvePreviousEncryptionKeys(): Array<{ keyId: string; key: Buffer }> {
+  const raw = process.env.INTEGRATION_ENCRYPTION_KEYS_PREVIOUS?.trim();
+  if (!raw) return [];
+  const entries: Array<{ keyId: string; key: Buffer }> = [];
+  const seen = new Set<string>();
+  for (const segment of raw.split(',')) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf(':');
+    if (sep <= 0 || sep === trimmed.length - 1) {
+      throw new Error(
+        'Security configuration error: INTEGRATION_ENCRYPTION_KEYS_PREVIOUS entries must use "<keyId>:<64-hex-or-base64>" format.',
+      );
+    }
+    const keyId = trimmed.slice(0, sep).trim();
+    const material = trimmed.slice(sep + 1).trim();
+    if (!KEY_ID_REGEX.test(keyId)) {
+      throw new Error(
+        `Security configuration error: invalid key ID in INTEGRATION_ENCRYPTION_KEYS_PREVIOUS.`,
+      );
+    }
+    if (seen.has(keyId)) {
+      throw new Error(
+        `Security configuration error: duplicate key ID "${keyId}" in INTEGRATION_ENCRYPTION_KEYS_PREVIOUS.`,
+      );
+    }
+    const key = parseSingleAes256KeyMaterial(material);
+    if (!key) {
+      throw new Error(
+        `Security configuration error: invalid 32-byte key material for "${keyId}" in INTEGRATION_ENCRYPTION_KEYS_PREVIOUS.`,
+      );
+    }
+    seen.add(keyId);
+    entries.push({ keyId, key });
+  }
+  return entries;
+}
+
+function resolveAvScannerMode(): 'none' | 'clamav' {
+  const raw = (process.env.AV_SCANNER ?? 'none').trim().toLowerCase();
+  if (raw !== 'none' && raw !== 'clamav') {
+    throw new Error('Security configuration error: AV_SCANNER must be either "none" or "clamav".');
+  }
+  return raw;
 }
 
 function assertDatabaseRuntimeConfig(requiresStrictSecrets: boolean): void {
@@ -116,6 +209,11 @@ export function getSecurityConfig(): SecurityConfig {
   const accessSeconds = parseTtlToSeconds(process.env.JWT_ACCESS_TTL, 15 * 60);
   const refreshSeconds = parseTtlToSeconds(process.env.JWT_REFRESH_TTL, 7 * 86400);
 
+  const kmsProvider = resolveKmsProvider();
+  const avScanner = resolveAvScannerMode();
+  const integrationEncryptionKeyId = resolveEncryptionKeyId();
+  const integrationEncryptionPreviousKeys = resolvePreviousEncryptionKeys();
+
   return {
     jwtAccessSecret,
     jwtRefreshSecret,
@@ -125,6 +223,10 @@ export function getSecurityConfig(): SecurityConfig {
       'INTEGRATION_ENCRYPTION_KEY',
       requiresStrictSecrets,
     ),
+    integrationEncryptionKeyId,
+    integrationEncryptionPreviousKeys,
+    kmsProvider,
+    avScanner,
     cookieSecure: process.env.COOKIE_SECURE === 'true' || isProduction || nodeEnv === 'staging',
     isProduction,
     requiresStrictSecrets,

@@ -49,6 +49,11 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
         'Refusing to bind non-loopback raw TCP telemetry listener in production without TCP_INGEST_TLS_TERMINATED_EXPLICITLY=true (terminate TLS/mTLS or run behind private APN/VPN).',
       );
     }
+    if (isProd && !isLoopback && process.env.TCP_INGEST_TLS_TERMINATED_EXPLICITLY === 'true') {
+      this.logger.warn(
+        'TCP_INGEST_TLS_TERMINATED_EXPLICITLY=true acknowledges external TLS/mTLS/APN/VPN protection; it does NOT enable encryption inside FleetOS itself.',
+      );
+    }
     const parsedPort = Number(process.env.TCP_INGEST_PORT ?? 5027);
     const port = Number.isFinite(parsedPort) ? Math.min(Math.max(Math.trunc(parsedPort), 0), 65535) : 5027;
     const parsedMaxConns = Number(process.env.TCP_INGEST_MAX_CONNECTIONS ?? 100);

@@ -2,7 +2,9 @@
 
 > **Archival Snapshot Notice (2026-12-05):** Superseded for Phase B & Phase C runtime verification status by [PROJECT_STATUS.md](./PROJECT_STATUS.md), [MASTER_ISSUE_REGISTER.md](./MASTER_ISSUE_REGISTER.md), [TESTING_AND_VERIFICATION_REPORT.md](./TESTING_AND_VERIFICATION_REPORT.md), and [PHASE_C_FINAL_REMEDIATION_REPORT.md](./PHASE_C_FINAL_REMEDIATION_REPORT.md) (live CI Run `48230297702` on `postgis/postgis:16-3.4`).
 
-**Assessment Date:** 2026-12-18  
+> **Archival Snapshot Notice (2026-12-21):** Superseded for current CI/CD, dependency, Trivy, KMS, ClamAV, and security posture by [UPDATED_PROJECT_STATUS.md](./UPDATED_PROJECT_STATUS.md), [CI_CD_EVIDENCE_RECONCILIATION_REPORT.md](./CI_CD_EVIDENCE_RECONCILIATION_REPORT.md), [SECURITY_REMEDIATION_REPORT.md](./SECURITY_REMEDIATION_REPORT.md), [SECURITY_TEST_AND_VERIFICATION_REPORT.md](./SECURITY_TEST_AND_VERIFICATION_REPORT.md), and [REMAINING_SECURITY_BLOCKERS.md](./REMAINING_SECURITY_BLOCKERS.md).
+
+**Assessment Date:** 2026-12-21 *(historical table below retains `2026-12-18` snapshot context)*  
 **Current Decision:** **NO-GO FOR LIVE CUSTOMER TRAFFIC** *(External services, OEM/hardware adapters, Trivy/pentest, E2E/load/a11y, mobile completions, and staging rollout remain open/blocked)*
 
 ---

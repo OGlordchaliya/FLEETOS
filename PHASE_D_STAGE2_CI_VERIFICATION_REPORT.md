@@ -29,5 +29,6 @@
 1. `Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4.`
 2. `High/critical production advisories reported; inspect report before release.` (`0` critical, `3` high prod advisories — **`0` in `@fleetos/api`** — `tar@7.5.24`, `image-size@1.2.1`, `postcss@8.4.31`/`8.4.49`; see [PHASE_D_STAGE2_SECURITY_FINAL_REPORT.md](./PHASE_D_STAGE2_SECURITY_FINAL_REPORT.md)).
 
-## Post-Pass Commit CI (`Run #48`)
-Any remediation commit pushed after `3d6f1a79e37101409cc28a2c68070726b971530a` (OEM cursor/version sanitization, failed-sync cursor preservation test, rotate-credentials UI notice sync, and doc reconciliation) is verified live immediately post-push and reported in the final response.
+## Post-Pass Commit CI (`Run #48` Verified — `Run #49` Pending)
+- **`#48` (`50739709979`, Job `156571820544`, `c44f26f2e21a2d04c8c04cb0ae4c4e74334ed4df`):** **`completed / success`** (`20/20` steps, `2026-12-21T06:01:58Z`–`06:06:59Z`, `total=27 passed=27 failed=0 skipped=0 todo=0`, `M-01` restore drill `postgis=3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1 rls_tables=29 force_rls=29 roles=10`).
+- **Superseding Report:** See [CI_CD_EVIDENCE_RECONCILIATION_REPORT.md](./CI_CD_EVIDENCE_RECONCILIATION_REPORT.md) for Runs `#39`–`#48` and the new Trivy/SHA-pinned CI Run `#49` verification.

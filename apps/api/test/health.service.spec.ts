@@ -226,4 +226,20 @@ describe('HealthService & Worker Runtime Readiness Monitoring (D1-AUDIT-01)', ()
       maintenanceSweeper: { status: 'running', initialized: true, running: true },
     });
   });
+
+  it('degrades readiness (503) when AV_SCANNER=clamav is explicitly enabled but daemon is unreachable', async () => {
+    const mockAv = {
+      checkHealth: vi.fn().mockResolvedValue({
+        configured: true,
+        healthy: false,
+        status: 'disconnected' as const,
+        engine: 'clamav',
+        error: 'ClamAV daemon unreachable',
+      }),
+    };
+    const controller = new HealthController(
+      new HealthService(readyDb, undefined, undefined, undefined, undefined, mockAv as never),
+    );
+    await expect(controller.getReadiness()).rejects.toThrow(ServiceUnavailableException);
+  });
 });
