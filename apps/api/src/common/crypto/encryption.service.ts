@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   createCipheriv,
   createDecipheriv,
@@ -124,11 +124,15 @@ export class EnvKeyringProvider implements KeyManagementProvider {
   }
 }
 
+export const ENCRYPTION_KEY_OVERRIDE = Symbol('ENCRYPTION_KEY_OVERRIDE');
+
 @Injectable()
 export class EncryptionService {
   private readonly keyProvider: KeyManagementProvider;
 
-  constructor(keyOverride?: Buffer | KeyManagementProvider) {
+  constructor(
+    @Optional() @Inject(ENCRYPTION_KEY_OVERRIDE) keyOverride?: Buffer | KeyManagementProvider,
+  ) {
     if (keyOverride && !Buffer.isBuffer(keyOverride)) {
       this.keyProvider = keyOverride;
       return;

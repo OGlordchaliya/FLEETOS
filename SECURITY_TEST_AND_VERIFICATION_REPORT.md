@@ -5,22 +5,24 @@
 
 ---
 
-## 1. Local Execution Results (`task-6910`, Post-Remediation)
+## 1. Local Execution Results (`task-7107`, Post-Remediation)
 
 | Check / Suite | Exact Command / Task | Exit | Passed | Failed | Skipped | Notes |
 |---|---|---:|---:|---:|---:|---|
-| **Prisma Validate** | `prisma validate` (`task-6910`) | `0` | PASS | `0` | `0` | Placeholder `DATABASE_URL` |
-| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-6910`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
-| **ESLint** | `npm.cmd run lint` (`task-6910`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
-| **Production Builds** | `npm.cmd run build` (`task-6910`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**, `postcss@8.5.35`), `map-core`, `shared-types` |
+| **Prisma Validate** | `prisma validate` (`task-7107`) | `0` | PASS | `0` | `0` | Placeholder `DATABASE_URL` |
+| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-7107`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
+| **ESLint** | `npm.cmd run lint` (`task-7107`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
+| **Production Builds** | `npm.cmd run build` (`task-7107`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**, `postcss@8.5.35`), `map-core`, `shared-types` |
+| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
 | **`next start` Local Smoke** | `node node_modules/next/dist/bin/next start apps/web -p 3199` | `0` | `HTTP 200` (`7,125` B) | `0` | `0` | Confirms zero `npm`/dev runtime dependency |
-| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-6910`) | `0` | `35` files / **`161` tests** | `0` | `10` files / **`27` tests** | Includes `auth.service.spec.ts` (`7/7`) & `oem-sync-security.spec.ts` (`5/5`) |
-| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-6910`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`, `4.37s`) |
-| **`@fleetos/web` Component & Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-6910`) | `0` | `8` files / **`34` tests** | `0` | `0` | Includes `ReportsPage.spec.tsx` (`3/3`) & `AuthContextSync.spec.tsx` (`2/2`) (`39.14s`) |
-| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-6910`) | `0` | `1` file / **`3` tests** | `0` | `0` | `734ms` |
-| **Combined Monorepo Total** | `task-6910` | **`0`** | **`45` files / `201` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally |
+| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-7107`) | `0` | `36` files / **`164` tests** | `0` | `10` files / **`27` tests** | Includes `ci-policy-gates.spec.ts` (`3/3`), `auth.service.spec.ts` (`7/7`), `oem-sync-security.spec.ts` (`5/5`) |
+| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-7107`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`, `1.88s`) |
+| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom@29.1.1`)** | `npm.cmd test` (`task-7107`) | `0` | `8` files / **`34` tests** | `0` | `0` | Verified under patched `jsdom@29.1.1` / `parse5@8.1.1` (`14.12s`) |
+| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-7107`) | `0` | `1` file / **`3` tests** | `0` | `0` | `215ms` |
+| **Combined Monorepo Total** | `task-7107` | **`0`** | **`46` files / `204` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally |
 
 ### New / Expanded Security Regression Tests Verified (`2026-12-21` & `2026-12-24`)
+- `test/security/ci-policy-gates.spec.ts` (**`3/3`**): Enforces critical blocking, unapproved prod high blocking (`tar`/`image-size`), valid Project Owner exception acceptance with future expiry, expired exception rejection, and explicit `BLOCKED` Trivy propagation into `release-gate`.
 - `test/security/auth.service.spec.ts` (**`7/7`**): `AUDIT-NEW-25` concurrent refresh race atomic `updateMany`, `AUDIT-NEW-26` suspended org deny, `AUDIT-NEW-27` atomic `requestPasswordReset` user lock + prior token invalidation.
 - `apps/web/test/AuthContextSync.spec.tsx` (**`2/2`**) & `apps/web/test/ReportsPage.spec.tsx` (**`3/3`**): `AUDIT-NEW-02` single-flight `/auth/refresh` mutex + removal of duplicate export refresh call.
 - `apps/mobile/test/mobile-auth.spec.tsx` (**`3/3`**): `AUDIT-NEW-03` mobile concurrent/staggered `/auth/refresh` single-flight mutex, network timeout/error handling, and `MobileAuthProvider.hydrate()` token persistence.
@@ -30,9 +32,10 @@
 - `test/gps/teltonika-tcp-gateway.spec.ts` (**`8/8`**): pre-auth `handshakeTimeoutMs` (`10s`) + prod non-loopback guard + durability tests.
 - Preserved Phase D Stage 2 regressions: `samsara-adapter.spec.ts` (`6/6`), `geotab-adapter.spec.ts` (`5/5`), `protocol-ingestion.spec.ts` (`5/5`), `integration-onboarding.spec.ts` (`6/6`), `IntegrationsPage.spec.tsx` (`6/6`).
 
-### Live `npm audit` Results (`task-6920`, `2026-12-24`)
-- **Production (`--omit=dev`):** `critical: 0`, `high: 2` (`tar`, `image-size` — mobile CLI/Metro build-time only), `moderate: 19`, `low: 0`, `total: 21`.
-- **Full (incl. dev):** `critical: 0`, `high: 4` (`tar`, `image-size`, plus dev-only `jsdom`/`parse5`), `moderate: 20`, `low: 0`, `total: 24`.
+### Live `npm audit` & Policy Script Results (`task-7046` & `task-7081`, `2026-12-24`)
+- **Production (`--omit=dev`):** `critical: 0`, `high: 2` (`tar@7.5.24`, `image-size@1.2.1` — `@fleetos/mobile`), `moderate: 19`, `total: 21` (**`BLOCKED` exit `1` in `ci-dependency-audit.mjs` until remediated or owner-approved**).
+- **Per-Workspace Prod:** `@fleetos/api` (`0 crit / 0 high / 3 mod`), `@fleetos/web` (`0/0/0`), `@fleetos/shared-types` (`0/0/0`), `@fleetos/map-core` (`0/0/0`), `@fleetos/mobile` (`0 crit / 2 high / 17 mod`).
+- **Full (incl. dev):** `critical: 0`, `high: 2` (**`devOnlyHighOrCrit: 0`** after upgrading `jsdom@^29.1.1` / `parse5@8.1.1`), `moderate: 20`, `total: 22`.
 
 ---
 

@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import Redis, { type RedisOptions } from 'ioredis';
 import {
   redactConnectionUrl,
@@ -17,6 +17,8 @@ export interface RedisHealthReport {
   error?: string;
 }
 
+export const REDIS_CONFIG_OVERRIDE = Symbol('REDIS_CONFIG_OVERRIDE');
+
 @Injectable()
 export class RedisService implements OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
@@ -25,7 +27,7 @@ export class RedisService implements OnModuleDestroy {
   private sharedClient: Redis | null = null;
   private destroying = false;
 
-  constructor(configOverride?: QueueRuntimeConfig) {
+  constructor(@Optional() @Inject(REDIS_CONFIG_OVERRIDE) configOverride?: QueueRuntimeConfig) {
     this.config = configOverride ?? resolveQueueRuntimeConfig();
   }
 

@@ -73,7 +73,7 @@ export class AuthService {
     private readonly encryptionService: EncryptionService,
     private readonly jwtService: JwtService,
     private readonly auditService: AuditService,
-    private readonly entitlementService?: EntitlementService,
+    @Optional() private readonly entitlementService?: EntitlementService,
     @Optional() private readonly mailerService?: MailerService,
   ) {}
 

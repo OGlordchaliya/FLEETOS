@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Typecheck, Lint, Build, Test & DB Migration Check
+  app-verify:
+    name: App Verify, Unit Tests, MapLibre Smoke, Live Integration & M-01 Restore
     runs-on: ubuntu-latest
 
     services:
@@ -19,7 +19,6 @@ jobs:
         image: postgis/postgis:16-3.4
         env:
           POSTGRES_USER: fleetos
-          # Ephemeral per-run bootstrap password (immediately rotated via openssl below; zero static password in YAML).
           POSTGRES_PASSWORD: ${{ format('boot-{0}-{1}-{2}', github.run_id, github.run_number, github.run_attempt) }}
           POSTGRES_DB: fleetos_test
         ports:
@@ -112,6 +111,7 @@ jobs:
           cat /tmp/smoke.log
 
       - name: Provision ephemeral restricted DB roles, MinIO bucket and run live RLS, PostGIS, Redis & MinIO suite
+        id: live_integration
         run: |
           APP_PW="$(openssl rand -hex 24)"
           AUTH_PW="$(openssl rand -hex 24)"
@@ -199,7 +199,6 @@ jobs:
           OVERALL_EXIT=0
           node -e '
             const fs = require("node:fs");
-            const path = require("node:path");
             const { spawnSync } = require("node:child_process");
             const dir = "apps/api/test/integration";
             const files = fs.readdirSync(dir).filter((f) => f.endsWith(".spec.ts")).sort();
@@ -261,142 +260,6 @@ jobs:
           ' || OVERALL_EXIT=$?
           exit "$OVERALL_EXIT"
 
-      - name: Verify non-root Dockerfiles, compose config, API & Web image builds, runtime smoke, secret hygiene, and dependency audits (M-05)
-        id: docker_audit
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          test -f .dockerignore
-          grep -q "^USER node" apps/api/Dockerfile
-          grep -q "^USER node" apps/web/Dockerfile
-          grep -q "^HEALTHCHECK" apps/api/Dockerfile
-          grep -q "^HEALTHCHECK" apps/web/Dockerfile
-          docker compose config --quiet
-          docker build -f apps/api/Dockerfile -t fleetos-api:ci-check .
-          docker build -f apps/web/Dockerfile -t fleetos-web:ci-check .
-          for IMG in fleetos-api:ci-check fleetos-web:ci-check; do
-            UID_OUT="$(docker run --rm --entrypoint id "$IMG" -u)"
-            if [ "$UID_OUT" = "0" ]; then
-              echo "::error title=Container Root User::${IMG} runs as UID 0!"
-              exit 1
-            fi
-            LEAKED="$(docker run --rm --entrypoint sh "$IMG" -c 'find /app -maxdepth 3 \( -name ".env" -o \( -name ".env.*" ! -name ".env.example" \) -o -name "*.pem" -o -name "*.key" \) 2>/dev/null || true')"
-            if [ -n "$LEAKED" ]; then
-              echo "::error title=Image Secret Hygiene Failed::${IMG} contains unexpected env/key files: ${LEAKED}"
-              exit 1
-            fi
-            echo "Verified ${IMG}: non-root uid=${UID_OUT}, zero .env/key files in /app."
-          done
-          docker run --rm --entrypoint test fleetos-api:ci-check -f apps/api/dist/main.js
-          # Verify stripped fleetos-web runner image boots and serves HTTP 200 without npm/corepack installed
-          docker run -d --name fleetos-web-smoke -p 127.0.0.1:3199:3000 fleetos-web:ci-check
-          WEB_OK=0
-          for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:3199/ >/dev/null 2>&1; then
-              WEB_OK=1
-              break
-            fi
-            sleep 1
-          done
-          docker logs fleetos-web-smoke || true
-          docker rm -f fleetos-web-smoke >/dev/null 2>&1 || true
-          if [ "$WEB_OK" != "1" ]; then
-            echo "::error title=Web Container Boot Failed::fleetos-web:ci-check did not respond HTTP 200 on port 3000"
-            exit 1
-          fi
-          node -e '
-            const fs = require("node:fs");
-            const { spawnSync } = require("node:child_process");
-            const prodRes = spawnSync("npm", ["audit", "--omit=dev", "--json"], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
-            const fullRes = spawnSync("npm", ["audit", "--json"], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
-            const prod = JSON.parse(prodRes.stdout || "{}").metadata?.vulnerabilities || {};
-            const full = JSON.parse(fullRes.stdout || "{}").metadata?.vulnerabilities || {};
-            const msg = `prod(critical=${prod.critical ?? "?"}, high=${prod.high ?? "?"}, moderate=${prod.moderate ?? "?"}, total=${prod.total ?? "?"}) | full(critical=${full.critical ?? "?"}, high=${full.high ?? "?"}, moderate=${full.moderate ?? "?"}, total=${full.total ?? "?"})`;
-            console.log(`::notice title=Dependency Audit::${msg}`);
-            if (process.env.GITHUB_STEP_SUMMARY) {
-              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Dependency Vulnerability Audit\n- Production (\`--omit=dev\`): critical=${prod.critical ?? "?"}, high=${prod.high ?? "?"}, moderate=${prod.moderate ?? "?"}, total=${prod.total ?? "?"}\n- Full (incl. dev): critical=${full.critical ?? "?"}, high=${full.high ?? "?"}, moderate=${full.moderate ?? "?"}, total=${full.total ?? "?"}\n`);
-            }
-            if ((prod.critical ?? 0) > 0 || (full.critical ?? 0) > 0) {
-              console.log(`::error title=Critical Dependency Advisories::${msg}`);
-              process.exit(1);
-            }
-            if ((prod.high ?? 0) > 0) {
-              console.log(`::warning title=High Production Advisories Remain::${msg}`);
-            }
-          '
-
-      - name: Scan production Docker images with pinned Trivy (M-05)
-        id: trivy_scan
-        if: ${{ !cancelled() && steps.docker_audit.outcome == 'success' }}
-        run: |
-          TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
-          mkdir -p /tmp/trivy-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-reports /tmp/trivy-cache
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-api.json fleetos-api:ci-check
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-web.json fleetos-web:ci-check
-          node -e '
-            const fs = require("node:fs");
-            const targets = [
-              ["fleetos-api", "fleetos-api:ci-check", "/tmp/trivy-reports/trivy-api.json", "trivy-api.json"],
-              ["fleetos-web", "fleetos-web:ci-check", "/tmp/trivy-reports/trivy-web.json", "trivy-web.json"],
-            ];
-            let totalCrit = 0;
-            let totalHigh = 0;
-            const summaryLines = ["### Trivy Container Vulnerability Scan (`aquasec/trivy:0.77.0`)"];
-            const noticeParts = [];
-            for (const [shortName, img, file, reportName] of targets) {
-              const data = JSON.parse(fs.readFileSync(file, "utf8"));
-              let crit = 0, high = 0, critFixed = 0, highFixed = 0;
-              const critList = [];
-              const highList = [];
-              for (const r of data.Results || []) {
-                const kind = `${r.Type || r.Class || "unknown"}:${r.Target || ""}`;
-                for (const v of r.Vulnerabilities || []) {
-                  const label = `${v.VulnerabilityID}(${kind}:${v.PkgName}@${v.InstalledVersion}${v.FixedVersion ? "->" + v.FixedVersion : ":unfixed"})`;
-                  if (v.Severity === "CRITICAL") {
-                    crit++;
-                    if (v.FixedVersion) critFixed++;
-                    if (critList.length < 15) critList.push(label);
-                  } else if (v.Severity === "HIGH") {
-                    high++;
-                    if (v.FixedVersion) highFixed++;
-                    if (highList.length < 15) highList.push(label);
-                  }
-                }
-              }
-              totalCrit += crit;
-              totalHigh += high;
-              const line = `${img}: critical=${crit}(fixable=${critFixed}), high=${high}(fixable=${highFixed})`;
-              const preview = [...critList, ...highList].slice(0, 12);
-              const detail = line + (preview.length ? ` [${preview.join(", ")}]` : "");
-              noticeParts.push(detail);
-              console.log(`::notice title=Trivy Scan (${shortName})::${detail.slice(0, 1400)}`);
-              summaryLines.push(`#### ${img} (\`${reportName}\`)`);
-              summaryLines.push(`- critical=${crit} (fixable=${critFixed}), high=${high} (fixable=${highFixed})`);
-              if (critList.length) summaryLines.push(`- CRITICAL: ${critList.join(", ")}`);
-              if (highList.length) summaryLines.push(`- HIGH sample: ${highList.join(", ")}`);
-            }
-            console.log(`::notice title=Trivy Scan Results::${noticeParts.join(" | ").slice(0, 1400)}`);
-            if (process.env.GITHUB_STEP_SUMMARY) {
-              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryLines.join("\n") + "\n");
-            }
-            if (totalCrit > 0) {
-              console.log(`::error title=Trivy Critical Findings::totalCrit=${totalCrit}, totalHigh=${totalHigh} — inspect uploaded JSON artifacts.`);
-              process.exit(1);
-            }
-            if (totalHigh > 0) {
-              console.log(`::warning title=Trivy High Findings::totalHigh=${totalHigh} — inspect uploaded JSON artifacts and remediate before production.`);
-            }
-          '
-
-      - name: Upload Trivy JSON security reports
-        id: upload_trivy
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trivy-container-reports
-          path: /tmp/trivy-reports/
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Execute PostgreSQL/PostGIS backup & isolated restore drill (M-01)
         id: restore_drill
         if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
@@ -428,3 +291,316 @@ jobs:
             exit 1
           }
           cat /tmp/m01.log
+
+  dependency-audit:
+    name: Independent Dependency Security Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install lockfile dependencies
+        run: npm ci
+
+      - name: Execute independent workspace and root dependency audits & severity gate
+        id: audit_policy
+        run: node infra/scripts/ci-dependency-audit.mjs --out-dir /tmp/audit-reports
+
+      - name: Upload dependency audit JSON reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-audit-reports
+          path: /tmp/audit-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+  build-api-image:
+    name: Independent API Container Build & HTTP Smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify API Dockerfile hygiene and build image
+        run: |
+          test -f .dockerignore
+          grep -q "^USER node" apps/api/Dockerfile
+          grep -q "^HEALTHCHECK" apps/api/Dockerfile
+          docker compose config --quiet
+          docker build -f apps/api/Dockerfile -t "fleetos-api:ci-${{ github.run_id }}" .
+
+      - name: Verify non-root UID, zero secret leakage & live HTTP startup on API image
+        run: |
+          IMG="fleetos-api:ci-${{ github.run_id }}"
+          UID_OUT="$(docker run --rm --entrypoint id "$IMG" -u)"
+          if [ "$UID_OUT" = "0" ]; then
+            echo "::error title=API Container Root User::${IMG} runs as UID 0!"
+            exit 1
+          fi
+          LEAKED="$(docker run --rm --entrypoint sh "$IMG" -c 'find /app -maxdepth 3 \( -name ".env" -o \( -name ".env.*" ! -name ".env.example" \) -o -name "*.pem" -o -name "*.key" \) 2>/dev/null || true')"
+          if [ -n "$LEAKED" ]; then
+            echo "::error title=API Image Secret Hygiene Failed::${IMG} contains unexpected env/key files: ${LEAKED}"
+            exit 1
+          fi
+          docker run --rm --entrypoint test "$IMG" -f apps/api/dist/main.js
+          JWT_A="$(openssl rand -hex 32)"
+          JWT_R="$(openssl rand -hex 32)"
+          ENC_K="$(openssl rand -hex 32)"
+          echo "::add-mask::${JWT_A}"
+          echo "::add-mask::${JWT_R}"
+          echo "::add-mask::${ENC_K}"
+          docker run -d --name fleetos-api-smoke \
+            -p 127.0.0.1:4199:4000 \
+            -e NODE_ENV=production \
+            -e CORS_ORIGIN=https://smoke.fleetos.local \
+            -e JWT_ACCESS_SECRET="${JWT_A}" \
+            -e JWT_REFRESH_SECRET="${JWT_R}" \
+            -e INTEGRATION_ENCRYPTION_KEY="${ENC_K}" \
+            -e SKIP_DB_CONNECT=true \
+            -e DATABASE_URL="postgresql://dummy:dummy@127.0.0.1:5432/dummy" \
+            -e AUTH_DATABASE_URL="postgresql://authdummy:authdummy@127.0.0.1:5432/dummy" \
+            -e QUEUE_DRIVER=inline \
+            -e ENABLE_QUEUE_WORKERS=false \
+            -e THROTTLE_AUTH_FAIL_POLICY=closed \
+            -e KMS_PROVIDER=local_env \
+            "$IMG"
+          trap 'docker logs fleetos-api-smoke || true; docker rm -f fleetos-api-smoke >/dev/null 2>&1 || true' EXIT
+          API_OK=0
+          for i in $(seq 1 25); do
+            if curl -fsS http://127.0.0.1:4199/api/v1/health/live >/dev/null 2>&1; then
+              API_OK=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$API_OK" != "1" ]; then
+            echo "::error title=API Container Boot Failed::${IMG} did not respond HTTP 200 on /api/v1/health/live"
+            exit 1
+          fi
+          READY_CODE="$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:4199/api/v1/health/ready)"
+          if [ "$READY_CODE" != "503" ]; then
+            echo "::error title=API Readiness Policy Unexpected::Expected HTTP 503 with SKIP_DB_CONNECT=true, got ${READY_CODE}"
+            exit 1
+          fi
+          echo "Verified ${IMG}: non-root uid=${UID_OUT}, zero /app secrets, HTTP live=200 & fail-closed ready=503."
+
+      - name: Export built API image for isolated Trivy scan
+        run: |
+          mkdir -p /tmp/api-image
+          docker save "fleetos-api:ci-${{ github.run_id }}" | gzip > /tmp/api-image/fleetos-api-image.tar.gz
+
+      - name: Upload API container image artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fleetos-api-image
+          path: /tmp/api-image/fleetos-api-image.tar.gz
+          retention-days: 1
+
+  build-web-image:
+    name: Independent Web Container Build & HTTP Smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify Web Dockerfile hygiene and build image
+        run: |
+          test -f .dockerignore
+          grep -q "^USER node" apps/web/Dockerfile
+          grep -q "^HEALTHCHECK" apps/web/Dockerfile
+          docker compose config --quiet
+          docker build -f apps/web/Dockerfile -t "fleetos-web:ci-${{ github.run_id }}" .
+
+      - name: Verify non-root UID, zero secret leakage & live HTTP startup on Web image
+        run: |
+          IMG="fleetos-web:ci-${{ github.run_id }}"
+          UID_OUT="$(docker run --rm --entrypoint id "$IMG" -u)"
+          if [ "$UID_OUT" = "0" ]; then
+            echo "::error title=Web Container Root User::${IMG} runs as UID 0!"
+            exit 1
+          fi
+          LEAKED="$(docker run --rm --entrypoint sh "$IMG" -c 'find /app -maxdepth 3 \( -name ".env" -o \( -name ".env.*" ! -name ".env.example" \) -o -name "*.pem" -o -name "*.key" \) 2>/dev/null || true')"
+          if [ -n "$LEAKED" ]; then
+            echo "::error title=Web Image Secret Hygiene Failed::${IMG} contains unexpected env/key files: ${LEAKED}"
+            exit 1
+          fi
+          docker run -d --name fleetos-web-smoke -p 127.0.0.1:3199:3000 "$IMG"
+          trap 'docker logs fleetos-web-smoke || true; docker rm -f fleetos-web-smoke >/dev/null 2>&1 || true' EXIT
+          WEB_OK=0
+          for i in $(seq 1 25); do
+            if curl -fsS http://127.0.0.1:3199/ >/dev/null 2>&1; then
+              WEB_OK=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$WEB_OK" != "1" ]; then
+            echo "::error title=Web Container Boot Failed::${IMG} did not respond HTTP 200 on port 3000"
+            exit 1
+          fi
+          echo "Verified ${IMG}: non-root uid=${UID_OUT}, zero /app secrets, live HTTP=200."
+
+      - name: Export built Web image for isolated Trivy scan
+        run: |
+          mkdir -p /tmp/web-image
+          docker save "fleetos-web:ci-${{ github.run_id }}" | gzip > /tmp/web-image/fleetos-web-image.tar.gz
+
+      - name: Upload Web container image artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fleetos-web-image
+          path: /tmp/web-image/fleetos-web-image.tar.gz
+          retention-days: 1
+
+  trivy-api:
+    name: Independent Trivy Scan — API Image
+    runs-on: ubuntu-latest
+    needs: [build-api-image]
+    if: ${{ !cancelled() }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Download built API image
+        if: ${{ needs.build-api-image.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fleetos-api-image
+          path: /tmp/api-image
+
+      - name: Scan API image with pinned Trivy (aquasec/trivy:0.77.0)
+        if: ${{ needs.build-api-image.result == 'success' }}
+        run: |
+          mkdir -p /tmp/trivy-api-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-api-reports /tmp/trivy-cache
+          gunzip -c /tmp/api-image/fleetos-api-image.tar.gz | docker load
+          TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-api-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-api.json "fleetos-api:ci-${{ github.run_id }}"
+
+      - name: Enforce API Trivy HIGH/CRITICAL policy gate
+        if: ${{ needs.build-api-image.result == 'success' }}
+        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-api:ci-${{ github.run_id }}" --report /tmp/trivy-api-reports/trivy-api.json --summary-out /tmp/trivy-api-reports/trivy-api-summary.json
+
+      - name: Record BLOCKED API scan when build failed
+        if: ${{ !cancelled() && needs.build-api-image.result != 'success' }}
+        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-api:ci-${{ github.run_id }}" --mode blocked --reason "build-api-image outcome was ${{ needs.build-api-image.result }}" --summary-out /tmp/trivy-api-reports/trivy-api-summary.json
+
+      - name: Upload Trivy API reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-api-reports
+          path: /tmp/trivy-api-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+  trivy-web:
+    name: Independent Trivy Scan — Web Image
+    runs-on: ubuntu-latest
+    needs: [build-web-image]
+    if: ${{ !cancelled() }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Download built Web image
+        if: ${{ needs.build-web-image.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fleetos-web-image
+          path: /tmp/web-image
+
+      - name: Scan Web image with pinned Trivy (aquasec/trivy:0.77.0)
+        if: ${{ needs.build-web-image.result == 'success' }}
+        run: |
+          mkdir -p /tmp/trivy-web-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-web-reports /tmp/trivy-cache
+          gunzip -c /tmp/web-image/fleetos-web-image.tar.gz | docker load
+          TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-web-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-web.json "fleetos-web:ci-${{ github.run_id }}"
+
+      - name: Enforce Web Trivy HIGH/CRITICAL policy gate
+        if: ${{ needs.build-web-image.result == 'success' }}
+        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-web:ci-${{ github.run_id }}" --report /tmp/trivy-web-reports/trivy-web.json --summary-out /tmp/trivy-web-reports/trivy-web-summary.json
+
+      - name: Record BLOCKED Web scan when build failed
+        if: ${{ !cancelled() && needs.build-web-image.result != 'success' }}
+        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-web:ci-${{ github.run_id }}" --mode blocked --reason "build-web-image outcome was ${{ needs.build-web-image.result }}" --summary-out /tmp/trivy-web-reports/trivy-web-summary.json
+
+      - name: Upload Trivy Web reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-web-reports
+          path: /tmp/trivy-web-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+  release-gate:
+    name: Mandatory Security & Quality Release Gate
+    runs-on: ubuntu-latest
+    needs:
+      - app-verify
+      - dependency-audit
+      - build-api-image
+      - build-web-image
+      - trivy-api
+      - trivy-web
+    if: ${{ !cancelled() }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Download security audit and container scan reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '*-reports'
+          path: /tmp/gate-reports
+          merge-multiple: false
+
+      - name: Evaluate final mandatory release gate
+        env:
+          RESULT_APP_VERIFY: ${{ needs.app-verify.result }}
+          RESULT_DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
+          RESULT_BUILD_API_IMAGE: ${{ needs.build-api-image.result }}
+          RESULT_BUILD_WEB_IMAGE: ${{ needs.build-web-image.result }}
+          RESULT_TRIVY_API: ${{ needs.trivy-api.result }}
+          RESULT_TRIVY_WEB: ${{ needs.trivy-web.result }}
+        run: node infra/scripts/ci-release-gate.mjs /tmp/gate-reports /tmp/release-gate/release-gate-decision.json
+
+      - name: Upload release gate decision artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gate-decision
+          path: /tmp/release-gate/
+          if-no-files-found: warn
+          retention-days: 30

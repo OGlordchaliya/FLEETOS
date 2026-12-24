@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import {
   DistanceUnit,
   GpsIntegrationMode,
@@ -99,6 +99,9 @@ export interface SystemAuditLogRecordInput {
   userAgent: string | null;
 }
 
+export const PRISMA_CLIENT_OPTIONS = Symbol('PRISMA_CLIENT_OPTIONS');
+export const PRISMA_EXPLICIT_AUTH_URL = Symbol('PRISMA_EXPLICIT_AUTH_URL');
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
@@ -107,7 +110,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private connected = false;
   private authConnected = false;
 
-  constructor(optionsArg?: Prisma.PrismaClientOptions, explicitAuthDatabaseUrl?: string) {
+  constructor(
+    @Optional() @Inject(PRISMA_CLIENT_OPTIONS) optionsArg?: Prisma.PrismaClientOptions,
+    @Optional() @Inject(PRISMA_EXPLICIT_AUTH_URL) explicitAuthDatabaseUrl?: string,
+  ) {
     super(optionsArg);
     const authUrl =
       explicitAuthDatabaseUrl?.trim() ??

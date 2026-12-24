@@ -1,7 +1,7 @@
 # FleetOS — Production Readiness Assessment
 
-**Assessment Date:** 2026-12-24 *(Reconciled to Run `#51` / `task-6910` — see [PRODUCTION_READINESS_REPORT.md](./PRODUCTION_READINESS_REPORT.md), [FINAL_SECURITY_POSTURE_REPORT.md](./FINAL_SECURITY_POSTURE_REPORT.md), [MASTER_SECURITY_AUDIT_REPORT.md](./MASTER_SECURITY_AUDIT_REPORT.md), [UPDATED_PROJECT_STATUS.md](./UPDATED_PROJECT_STATUS.md), and [REMAINING_SECURITY_BLOCKERS.md](./REMAINING_SECURITY_BLOCKERS.md))*  
-**Repository / HEAD:** `OGlordchaliya/FLEETOS` (`main`, verified green baseline `97f1f6d` / **CI Run `#52` / `51626354389`**)  
+**Assessment Date:** 2026-12-24 *(Reconciled to 7-job CI refactor + `task-7107` — see [PRODUCTION_READINESS_REPORT.md](./PRODUCTION_READINESS_REPORT.md), [FINAL_SECURITY_POSTURE_REPORT.md](./FINAL_SECURITY_POSTURE_REPORT.md), [MASTER_SECURITY_AUDIT_REPORT.md](./MASTER_SECURITY_AUDIT_REPORT.md), [UPDATED_PROJECT_STATUS.md](./UPDATED_PROJECT_STATUS.md), and [REMAINING_SECURITY_BLOCKERS.md](./REMAINING_SECURITY_BLOCKERS.md))*  
+**Repository / HEAD:** `OGlordchaliya/FLEETOS` (`main`, legacy green **Run `#52`/`#53`**, 7-job CI refactor awaiting **Run `#54`**)  
 **FINAL VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`**
 
 ---
@@ -21,13 +21,13 @@
 | **Mobile App (`apps/mobile`)** | Early (`4/10`) | **No** | Expo Router + `OfflineActionQueue` pass `tsc --noEmit` and **`AUDIT-NEW-03` single-flight refresh + `hydrate()` verified (`mobile-auth.spec.tsx` `3/3`)**, **but** `AUDIT-NEW-10` persistent queue and `J-02`–`J-05` remain open. |
 | **Notifications, Billing & Super Admin** | Early (`5/10`) | **No** | `K-02` RLS + `K-03` read-only `/admin` verified; `K-01` live SMTP `BLOCKED`, `K-04` billing missing. |
 | **Testing, Scale & Accessibility** | Moderate (`5.5/10`) | **No** | Strong `201` unit/component tests + `27/27` CI integration + real Chrome MapLibre WebGL smoke; **missing** Playwright E2E (`L-01`), measured load (`L-02`–`L-04`), and `axe-core` (`L-05`). |
-| **DevOps, Containers, KMS & Supply Chain** | Strong Foundation (`8/10`) | **No** *(KMS/pentest pending)* | `postcss@^8.5.35` & `vitest@^5.1.2` (`full crit 0`), `.dockerignore`, pruned Dockerfiles, `KeyManagementProvider`/`v2`, SHA-pinned CI + **Runs `#51`–`#52` Trivy `critical=0, high=0` on BOTH API & Web**, `M-01` green, & **`AUDIT-NEW-29`** independent CI gating verified in Run `#52`. Remaining: `tar`/`image-size`/`jsdom` upgrades or risk acceptance, live Cloud KMS, external pentest (`M-05`), staging rollout (`M-06`). |
+| **DevOps, Containers, KMS & Supply Chain** | Strong Foundation (`8/10`) | **No** *(Mobile highs & KMS/pentest pending)* | `postcss@^8.5.35`, `vitest@^5.1.2`, **`jsdom@^29.1.1`/`parse5@8.1.1` (`0` dev highs)**, `.dockerignore`, pruned Dockerfiles, **`@Optional() @Inject(...)` DI startup fix (`AUDIT-NEW-30`, `/health/live` `200`)**, **Runs `#51`–`#53` Trivy `critical=0, high=0` API & Web**, `M-01` green, & **7-job isolated CI refactor (`AUDIT-NEW-29`)**. Remaining: **Run `#54`**, `@fleetos/mobile` `tar`/`image-size` (`AUDIT-NEW-31`), live Cloud KMS, external pentest (`M-05`), staging rollout (`M-06`). |
 
 ---
 
 ## 2. Hard Go-Live Blockers (Must Close Before Customer Launch)
 
-1. **`M-05` (Pentest + Mobile/Dev Advisories):** Execute independent external OWASP API Top-10 pentest and upgrade Expo/RN/`jsdom` (or obtain written risk acceptance).
+1. **`M-05` & `AUDIT-NEW-31` (Pentest + Mobile Advisories):** Execute independent external OWASP API Top-10 pentest and resolve `@fleetos/mobile` `tar`/`image-size` (Expo 58/RN 0.89+ upgrade or written Owner exception in `security/owner-security-exceptions.json`); `jsdom`/`parse5` already resolved cleanly (`29.1.1`/`8.1.1`).
 2. **`F-05`:** Live ClamAV daemon (`clamd`) deployed + verified EICAR quarantine & CLEAN download test + prod S3/R2 bucket.
 3. **`KMS` (`AUDIT-NEW-23`):** Provision managed cloud KMS CMK/adapter (`aws_kms`/`gcp_kms`/`azure_keyvault`) + encrypted DB backup storage.
 4. **`D-06` Proxy + `D-04`/`D-05`:** Terminate TLS/mTLS or private APN/VPN in front of TCP ingestion if enabling trackers; complete live OEM/hardware qualification.
