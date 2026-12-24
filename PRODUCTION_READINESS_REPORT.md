@@ -2,8 +2,8 @@
 
 **Assessment Date:** 2026-12-24  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Verified Legacy CI Baselines:** `97f1f6d` (**Run `#52` / `51626354389`**) & `512bb7a` (**Run `#53` / `51630243343`**), `22/22` steps `completed/success`  
-**Local Build/Test/Policy Check:** `task-7107` (`204 passed | 27 skipped`, `0` failed, `5/5` typecheck, `0` lint warnings/errors, `4/4` production builds), `task-7103` live API `/health/live` `200`, `task-7081` `ci-dependency-audit.mjs` **`BLOCKED` exit 1 on `tar` & `image-size`**, **Run `#54`** pending push.  
+**Latest 7-Job Isolated CI Run:** `61aba79` (**Run `#54` / `51636871026`**) — **`5/7` jobs `completed/success`** (`app-verify` `27/27`, Docker API `/health/live` `200`, Web `GET /` `200`, Trivy API/Web `0/0`), **`dependency-audit` & `release-gate` `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`)**, **6** artifacts uploaded. Legacy monolithic baselines: `97f1f6d` (**Run `#52`**) & `512bb7a` (**Run `#53`**), `22/22` steps.  
+**Local Build/Test/Policy Check:** `task-7107` (`204 passed | 27 skipped`, `0` failed, `5/5` typecheck, `0` lint warnings/errors, `4/4` production builds), `task-7103` live API `/health/live` `200`, `task-7081` `ci-dependency-audit.mjs` **`BLOCKED` exit 1 on `tar` & `image-size`**.  
 **FINAL RELEASE VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`** *(Ready for Controlled Internal/Staging Security Review)*
 
 ---
@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | **G-1: Database Isolation & Migration Integrity** | Fail-closed RLS (`29` tables), dual roles (`fleetos_app` / `fleetos_auth`), deterministic migrations & seed | **VERIFIED** (`CI Run #51` Steps `8` & `14`: `27/27` live specs, `0` skipped) | Cleared in CI | Provision prod DB `sslmode=verify-full` (`M-06`) |
 | **G-2: Backup & Restore Verification (`M-01`)** | Verified `pg_dump` -> `.sha256` -> isolated `pg_restore` preserving PostGIS, `FORCE RLS`, roles | **VERIFIED** (`CI Run #51` Step `18`: `postgis=3.4 rls_tables=29 force_rls=29 roles=10`) | Cleared in CI | Scheduled cloud cron + KMS off-site storage (`M-06`) |
-| **G-3: Container Hardening, Startup DI & Trivy Gate (`M-05`, `AUDIT-NEW-30`)** | Non-root `USER node`, `.dockerignore`, stripped package managers, live HTTP boot, `0/0` Trivy in isolated jobs | **IMPLEMENTED** (`Runs #52`–`#53` Trivy `0/0`; `task-7103` API HTTP smoke `200`; isolated `trivy-api`/`trivy-web` awaiting **Run `#54`**) | **Pending Run `#54`** | Clean `build-api-image`, `build-web-image`, `trivy-api`, `trivy-web` |
+| **G-3: Container Hardening, Startup DI & Trivy Gate (`M-05`, `AUDIT-NEW-30`)** | Non-root `USER node`, `.dockerignore`, stripped package managers, live HTTP boot, `0/0` Trivy in isolated jobs | **VERIFIED** (`Run #54`: `build-api-image` `/health/live` `200` + `/ready` `503`, `build-web-image` `GET /` `200`, `trivy-api` `0/0`, `trivy-web` `0/0`) | Cleared in CI | Cloud registry & runtime CD verification (`M-06`) |
 | **G-4: Auth Session Race & SSRF Hardening (`AUDIT-NEW-01..03`, `25..28`)** | Server atomic refresh/reset + Web & Mobile single-flight mutexes + DNS-pinned OEM SSRF protection | **VERIFIED** (`task-7107` + **`CI Runs #52`–`#53`** `phase-g-auth` `1/1`) | Cleared in CI | Live vendor sandboxes (`D-04`/`D-05`) |
 | **G-5: Malware Scanning & S3 Bucket (`F-05`, `M-03`)** | Live `clamd` (`AV_SCANNER=clamav`), EICAR rejection, clean doc download (`200`), private KMS-encrypted S3/R2 | **`BLOCKED`** (`clamd` unprovisioned; docs fail closed `QUARANTINED` `403`) | **YES — HARD BLOCKER** | Live `clamd` health `connected` + EICAR test + prod bucket |
 | **G-6: Cloud Key Management (`AUDIT-NEW-23`)** | Managed KMS envelope/CMK provider (`aws_kms`/`gcp_kms`/`azure_keyvault`) + rotation drill | **`BLOCKED`** (`local_env` AES-256-GCM active; external `KMS_PROVIDER` fails closed) | **YES — HARD BLOCKER** | Live KMS adapter + staging rotation evidence |

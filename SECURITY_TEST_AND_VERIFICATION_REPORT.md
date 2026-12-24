@@ -1,7 +1,8 @@
 # FleetOS — Security Test & Verification Report
 
 **Report Date:** 2026-12-24  
-**Local Host Environment:** Windows, Node.js `v26.13.0` (`npm.cmd`); Docker/`psql`/`redis-server`/`minio`/`clamd` unavailable locally (`B-12` `ACCEPTED_RISK`).
+**Local Host Environment:** Windows, Node.js `v26.13.0` (`npm.cmd`); Docker/`psql`/`redis-server`/`minio`/`clamd` unavailable locally (`B-12` `ACCEPTED_RISK`).  
+**Latest Verified Live CI:** **Run `#54` (`51636871026`, `61aba79`)** — `5/7` isolated jobs `completed/success` (`app-verify` `27/27` live specs + `M-01`, API & Web Docker HTTP boot, Trivy `0/0` API & Web); `dependency-audit` & `release-gate` `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`).
 
 ---
 
@@ -46,3 +47,17 @@ Every locally skipped test resides inside `apps/api/test/integration/*.integrati
 - **Requires Docker/MinIO S3 (+ PG) infrastructure (`2` tests — executable in CI):** `object-storage-minio.integration.spec.ts` (`2`).
 - **Requires PostgreSQL 16 + PostGIS 3.4 (+ Redis) infrastructure (`19` tests — executable in CI):** `phase-e-fleet-ops.integration.spec.ts` (`1`), `phase-fghi-rls.integration.spec.ts` (`1`), `phase-g-auth.integration.spec.ts` (`1` — includes live PG concurrent `requestPasswordReset` + `/auth/refresh` race tests verified in Run `#52`), `phase-i-reports.integration.spec.ts` (`1`), `postgis-spatial.integration.spec.ts` (`3`), `telemetry-pipeline-e2e.integration.spec.ts` (`4`), `tenant-rls.integration.spec.ts` (`8`).
 - **Still Requiring External Credentials / Hardware / Provisioning Outside CI (not runnable anywhere yet):** Live `clamd` EICAR test (`F-05`), live Cloud KMS rotation (`AUDIT-NEW-23`), live Samsara/MyGeotab sandboxes (`D-04`/`D-05`), physical GPS hardware bench (`D-06`), external OWASP pentest (`M-05`), Playwright/load/a11y (`L-01`–`L-05`), and staging rollout (`M-06`).
+
+---
+
+## 3. Live GitHub Actions Run `#54` Verification (`51636871026` on `61aba79`)
+
+| Job | Job ID | Outcome | Verified Evidence |
+|---|---|---|---|
+| `app-verify` | `159609627425` | `success` | **`total=27 passed=27 failed=0 skipped=0 todo=0`**, `M-01` restore `postgis=3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1 rls_tables=29 force_rls=29 roles=10` |
+| `build-api-image` | `159609628109` | `success` | Real API Docker image built & booted; live `/health/live` `200` + `/health/ready` `503` verified (`AUDIT-NEW-30`) |
+| `build-web-image` | `159609627803` | `success` | Real Web Docker image built & booted; live `GET /` `200` verified |
+| `trivy-api` | `159610146453` | `success` | `aquasec/trivy:0.77.0`: `PASS: critical=0(fixable=0), high=0(fixable=0)` |
+| `trivy-web` | `159610490834` | `success` | `aquasec/trivy:0.77.0`: `PASS: critical=0(fixable=0), high=0(fixable=0)` |
+| `dependency-audit` | `159609627918` | `failure` *(Policy Block)* | Intentionally `BLOCKED` on unapproved prod high `@fleetos/mobile` `tar@<=8.0.1` & `image-size@0.6.3 - 2.0.2` (`AUDIT-NEW-31`) |
+| `release-gate` | `159611291242` | `failure` *(Policy Block)* | Intentionally `BLOCKED` (`dependency-audit` failed); uploaded all **6** artifacts (`release-gate-decision`, `dependency-audit-reports`, `trivy-api-reports`, `trivy-web-reports`, `fleetos-api-image`, `fleetos-web-image`) |

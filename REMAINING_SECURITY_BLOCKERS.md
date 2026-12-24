@@ -25,7 +25,7 @@ This document enumerates every security, infrastructure, and external verificati
 
 ## 2. Out-of-Scope Code Items Flagged (Not Modified in This Security Pass)
 
-- **`AUDIT-NEW-10`, `AUDIT-NEW-29` & `AUDIT-NEW-30`:** Mobile `OfflineActionQueue` AsyncStorage persistence (`AUDIT-NEW-10`) remains open; isolated 7-job CI verification (`AUDIT-NEW-29`) and CI API container boot smoke (`AUDIT-NEW-30`) await **Run `#54`**. `AUDIT-NEW-02`, `03`, `24`, `27`, and `28` are **`VERIFIED`**.
+- **`AUDIT-NEW-10`:** Mobile `OfflineActionQueue` `AsyncStorage` persistence remains **`OPEN`**. `AUDIT-NEW-02`, `03`, `24`, `27`, `28`, `29` (**Run `#54`** 7-job isolation), and `30` (**Run `#54`** Docker API HTTP boot) are **`VERIFIED`**.
 - **`L-01` – `L-05`:** Playwright E2E, measured load/5k-vehicle PostGIS/WebSocket storm benchmarks, and `axe-core` accessibility audit.
 - **`B-12` (`ACCEPTED_RISK`):** Local Windows workstation lacks Docker, `psql`, Redis, MinIO, and ClamAV (all 27 live DB/Redis/MinIO tests run in GitHub Actions CI).
 - **`SCOPE-LOCK-01` (`DEFERRED`):** Remote vehicle lock/unlock/immobilization/engine-cutoff commands explicitly remain **out of scope (`0` code)** pending separate authorization, OEM approval, and safety certification.
