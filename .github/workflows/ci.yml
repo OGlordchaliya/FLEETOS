@@ -72,14 +72,17 @@ jobs:
           echo "INTEGRATION_ENCRYPTION_KEY=${INTEGRATION_ENCRYPTION_KEY}" >> "$GITHUB_ENV"
 
       - name: Install dependencies
+        id: install
         run: npm ci
 
       - name: Build shared packages
+        id: shared_build
         run: |
           npm run build --workspace @fleetos/shared-types
           npm run build --workspace @fleetos/map-core
 
       - name: Generate Prisma Client & verify migrations against PostGIS
+        id: migrate
         run: |
           npm run prisma:validate --workspace @fleetos/api
           npm run prisma:generate --workspace @fleetos/api
@@ -259,6 +262,8 @@ jobs:
           exit "$OVERALL_EXIT"
 
       - name: Verify non-root Dockerfiles, compose config, API & Web image builds, runtime smoke, secret hygiene, and dependency audits (M-05)
+        id: docker_audit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           test -f .dockerignore
           grep -q "^USER node" apps/api/Dockerfile
@@ -281,6 +286,7 @@ jobs:
             fi
             echo "Verified ${IMG}: non-root uid=${UID_OUT}, zero .env/key files in /app."
           done
+          docker run --rm --entrypoint test fleetos-api:ci-check -f apps/api/dist/main.js
           # Verify stripped fleetos-web runner image boots and serves HTTP 200 without npm/corepack installed
           docker run -d --name fleetos-web-smoke -p 127.0.0.1:3199:3000 fleetos-web:ci-check
           WEB_OK=0
@@ -319,6 +325,8 @@ jobs:
           '
 
       - name: Scan production Docker images with pinned Trivy (M-05)
+        id: trivy_scan
+        if: ${{ !cancelled() && steps.docker_audit.outcome == 'success' }}
         run: |
           TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
           mkdir -p /tmp/trivy-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-reports /tmp/trivy-cache
@@ -327,14 +335,14 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const targets = [
-              ["fleetos-api:ci-check", "/tmp/trivy-reports/trivy-api.json"],
-              ["fleetos-web:ci-check", "/tmp/trivy-reports/trivy-web.json"],
+              ["fleetos-api", "fleetos-api:ci-check", "/tmp/trivy-reports/trivy-api.json", "trivy-api.json"],
+              ["fleetos-web", "fleetos-web:ci-check", "/tmp/trivy-reports/trivy-web.json", "trivy-web.json"],
             ];
             let totalCrit = 0;
             let totalHigh = 0;
             const summaryLines = ["### Trivy Container Vulnerability Scan (`aquasec/trivy:0.77.0`)"];
             const noticeParts = [];
-            for (const [img, file] of targets) {
+            for (const [shortName, img, file, reportName] of targets) {
               const data = JSON.parse(fs.readFileSync(file, "utf8"));
               let crit = 0, high = 0, critFixed = 0, highFixed = 0;
               const critList = [];
@@ -358,10 +366,13 @@ jobs:
               totalHigh += high;
               const line = `${img}: critical=${crit}(fixable=${critFixed}), high=${high}(fixable=${highFixed})`;
               const preview = [...critList, ...highList].slice(0, 12);
-              noticeParts.push(line + (preview.length ? ` [${preview.join(", ")}]` : ""));
-              summaryLines.push(`- \`${img}\`: critical=${crit} (fixable=${critFixed}), high=${high} (fixable=${highFixed})`);
-              if (critList.length) summaryLines.push(`  - CRITICAL: ${critList.join(", ")}`);
-              if (highList.length) summaryLines.push(`  - HIGH sample: ${highList.join(", ")}`);
+              const detail = line + (preview.length ? ` [${preview.join(", ")}]` : "");
+              noticeParts.push(detail);
+              console.log(`::notice title=Trivy Scan (${shortName})::${detail.slice(0, 1400)}`);
+              summaryLines.push(`#### ${img} (\`${reportName}\`)`);
+              summaryLines.push(`- critical=${crit} (fixable=${critFixed}), high=${high} (fixable=${highFixed})`);
+              if (critList.length) summaryLines.push(`- CRITICAL: ${critList.join(", ")}`);
+              if (highList.length) summaryLines.push(`- HIGH sample: ${highList.join(", ")}`);
             }
             console.log(`::notice title=Trivy Scan Results::${noticeParts.join(" | ").slice(0, 1400)}`);
             if (process.env.GITHUB_STEP_SUMMARY) {
@@ -377,7 +388,8 @@ jobs:
           '
 
       - name: Upload Trivy JSON security reports
-        if: always()
+        id: upload_trivy
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy-container-reports
@@ -386,6 +398,8 @@ jobs:
           retention-days: 30
 
       - name: Execute PostgreSQL/PostGIS backup & isolated restore drill (M-01)
+        id: restore_drill
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         run: |
           export BACKUP_DIR=/tmp/fleetos-backups
           mkdir -p "$BACKUP_DIR"

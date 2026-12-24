@@ -15,7 +15,11 @@ import {
   Panel,
   StatusBadge,
 } from '@/components/ui/DesignSystem';
-import { API_BASE_URL, ApiClientError } from '@/lib/api-client';
+import {
+  API_BASE_URL,
+  ApiClientError,
+  refreshAccessTokenSingleFlight,
+} from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 
 function buildReportQueryString(from: string, to: string): string {
@@ -38,7 +42,7 @@ function buildReportQueryString(from: string, to: string): string {
 }
 
 export default function ReportsPage() {
-  const { apiCall, hasPermission, refreshSession, session } = useAuth();
+  const { apiCall, applyAccessToken, hasPermission, session } = useAuth();
   const [reportType, setReportType] = useState<ReportType>(ReportType.FLEET_UTILIZATION);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -85,21 +89,10 @@ export default function ReportsPage() {
 
       let res = await executeDownload(session.accessToken);
       if (res.status === 401) {
-        const refreshRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({}),
-        });
-        if (refreshRes.ok) {
-          const refreshed = (await refreshRes.json()) as {
-            status?: string;
-            accessToken?: string;
-          };
-          if (refreshed.status === 'AUTHENTICATED' && refreshed.accessToken) {
-            res = await executeDownload(refreshed.accessToken);
-            void refreshSession();
-          }
+        const nextToken = await refreshAccessTokenSingleFlight(session.accessToken);
+        if (nextToken) {
+          applyAccessToken?.(nextToken);
+          res = await executeDownload(nextToken);
         }
       }
       if (!res.ok) {

@@ -40,6 +40,123 @@ export async function clearTokens(): Promise<void> {
   ]);
 }
 
+export interface RotatedMobileTokens {
+  accessToken: string;
+  refreshToken: string;
+}
+
+const MOBILE_REQUEST_TIMEOUT_MS = 10_000;
+const MOBILE_REFRESH_COALESCE_TTL_MS = 5_000;
+
+let mobileSessionGeneration = 0;
+let inflightMobileRefresh: Promise<RotatedMobileTokens | null> | null = null;
+let lastRotatedMobileTokens: {
+  generation: number;
+  staleRefreshToken: string;
+  tokens: RotatedMobileTokens;
+  rotatedAt: number;
+} | null = null;
+
+function createTimeoutFetchOptions(timeoutMs: number): {
+  signal: AbortSignal | undefined;
+  cleanup: () => void;
+} {
+  if (typeof AbortController === 'undefined') {
+    return { signal: undefined, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => clearTimeout(timer),
+  };
+}
+
+/**
+ * Clears cached single-flight mobile refresh state on login/logout boundaries
+ * and between isolated unit tests.
+ */
+export function resetMobileAuthRefreshState(): void {
+  mobileSessionGeneration += 1;
+  inflightMobileRefresh = null;
+  lastRotatedMobileTokens = null;
+}
+
+/**
+ * Coalesces concurrent /auth/refresh calls on React Native so simultaneous 401 responses
+ * share one refresh-token rotation and never resend an already-spent token (AUDIT-NEW-03).
+ */
+export async function refreshMobileTokensSingleFlight(
+  refreshToken: string,
+  onTokensRotated?: (accessToken: string, refreshToken: string) => Promise<void>,
+): Promise<RotatedMobileTokens | null> {
+  if (
+    lastRotatedMobileTokens &&
+    lastRotatedMobileTokens.generation === mobileSessionGeneration &&
+    lastRotatedMobileTokens.staleRefreshToken === refreshToken &&
+    Date.now() - lastRotatedMobileTokens.rotatedAt < MOBILE_REFRESH_COALESCE_TTL_MS
+  ) {
+    return lastRotatedMobileTokens.tokens;
+  }
+
+  if (!inflightMobileRefresh) {
+    const startGeneration = mobileSessionGeneration;
+    inflightMobileRefresh = (async () => {
+      const timeout = createTimeoutFetchOptions(MOBILE_REQUEST_TIMEOUT_MS);
+      try {
+        const refreshRes = await fetch(`${MOBILE_API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ refreshToken }),
+          signal: timeout.signal,
+        });
+
+        if (!refreshRes.ok) {
+          return null;
+        }
+
+        const refreshed = (await refreshRes.json()) as {
+          status?: string;
+          accessToken?: string;
+          refreshToken?: string;
+        };
+        if (
+          refreshed.status === 'AUTHENTICATED' &&
+          refreshed.accessToken &&
+          refreshed.refreshToken &&
+          mobileSessionGeneration === startGeneration
+        ) {
+          const rotated: RotatedMobileTokens = {
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken,
+          };
+          lastRotatedMobileTokens = {
+            generation: startGeneration,
+            staleRefreshToken: refreshToken,
+            tokens: rotated,
+            rotatedAt: Date.now(),
+          };
+          await onTokensRotated?.(rotated.accessToken, rotated.refreshToken);
+          return rotated;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        timeout.cleanup();
+        inflightMobileRefresh = null;
+      }
+    })();
+  }
+
+  return inflightMobileRefresh;
+}
+
 export async function mobileApiRequest<T>(
   path: string,
   options: {
@@ -55,11 +172,17 @@ export async function mobileApiRequest<T>(
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    return fetch(`${MOBILE_API_BASE_URL}${path}`, {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
+    const timeout = createTimeoutFetchOptions(MOBILE_REQUEST_TIMEOUT_MS);
+    try {
+      return await fetch(`${MOBILE_API_BASE_URL}${path}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: timeout.signal,
+      });
+    } finally {
+      timeout.cleanup();
+    }
   };
 
   let res: Response;
@@ -74,25 +197,19 @@ export async function mobileApiRequest<T>(
   }
 
   if (res.status === 401 && options.refreshToken && !path.startsWith('/auth/refresh')) {
-    const refreshRes = await fetch(`${MOBILE_API_BASE_URL}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: options.refreshToken }),
-    });
-
-    if (refreshRes.ok) {
-      const refreshed = (await refreshRes.json()) as {
-        status?: string;
-        accessToken?: string;
-        refreshToken?: string;
-      };
-      if (
-        refreshed.status === 'AUTHENTICATED' &&
-        refreshed.accessToken &&
-        refreshed.refreshToken
-      ) {
-        await options.onTokensRotated?.(refreshed.accessToken, refreshed.refreshToken);
-        res = await execute(refreshed.accessToken);
+    const rotated = await refreshMobileTokensSingleFlight(
+      options.refreshToken,
+      options.onTokensRotated,
+    );
+    if (rotated) {
+      try {
+        res = await execute(rotated.accessToken);
+      } catch {
+        throw new MobileApiError(0, {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Network unavailable. Check connectivity and retry.',
+          timestamp: new Date().toISOString(),
+        });
       }
     }
   }

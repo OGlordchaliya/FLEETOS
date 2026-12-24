@@ -2,12 +2,14 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionCode, ReportType, type ReportResponse } from '@fleetos/shared-types';
+import { resetWebAuthRefreshState } from '../src/lib/api-client';
 import ReportsPage from '../src/app/reports/page';
 
 const harness = vi.hoisted(() => ({
   apiCall: vi.fn(),
   hasPermission: vi.fn(),
   refreshSession: vi.fn(),
+  applyAccessToken: vi.fn(),
 }));
 
 vi.mock('@/lib/auth-context', () => ({
@@ -19,6 +21,7 @@ vi.mock('@/lib/auth-context', () => ({
     hasPermission: harness.hasPermission,
     apiCall: harness.apiCall,
     refreshSession: harness.refreshSession,
+    applyAccessToken: harness.applyAccessToken,
   }),
 }));
 
@@ -40,6 +43,7 @@ describe('ReportsPage Date Range & CSV Export Auth Refresh', () => {
   const revokeObjectUrlMock = vi.fn();
 
   beforeEach(() => {
+    resetWebAuthRefreshState();
     harness.hasPermission.mockImplementation((perm: PermissionCode) => perm === PermissionCode.REPORTS_EXPORT);
     harness.apiCall.mockResolvedValue(REPORT_FIXTURE);
     harness.refreshSession.mockResolvedValue(undefined);
@@ -51,6 +55,7 @@ describe('ReportsPage Date Range & CSV Export Auth Refresh', () => {
   });
 
   afterEach(() => {
+    resetWebAuthRefreshState();
     cleanup();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
@@ -99,6 +104,39 @@ describe('ReportsPage Date Range & CSV Export Auth Refresh', () => {
     expect((fetchMock.mock.calls[2]?.[1] as { headers?: Record<string, string> })?.headers?.Authorization).toBe(
       'Bearer fresh-jwt',
     );
-    expect(harness.refreshSession).toHaveBeenCalledTimes(1);
+    expect(harness.applyAccessToken).toHaveBeenCalledWith('fresh-jwt');
+    expect(harness.refreshSession).not.toHaveBeenCalled();
+  });
+
+  it('coalesces concurrent CSV + PDF export 401 refreshes into a single /auth/refresh request (AUDIT-NEW-02)', async () => {
+    let refreshCount = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/auth/refresh')) {
+        refreshCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return new Response(JSON.stringify({ status: 'AUTHENTICATED', accessToken: 'single-flight-jwt' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (authHeader !== 'Bearer single-flight-jwt') {
+        return new Response(JSON.stringify({ message: 'Expired' }), { status: 401 });
+      }
+      return new Response('col\nval', { status: 200, headers: { 'Content-Type': 'text/csv' } });
+    });
+
+    render(<ReportsPage />);
+    await screen.findByText('Fleet Utilization Report');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }));
+
+    await waitFor(() => {
+      expect(harness.applyAccessToken).toHaveBeenCalledWith('single-flight-jwt');
+      expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+    });
+    expect(refreshCount).toBe(1);
+    expect(harness.refreshSession).not.toHaveBeenCalled();
   });
 });

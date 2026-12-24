@@ -1,0 +1,33 @@
+# FleetOS — Production Readiness Report
+
+**Assessment Date:** 2026-12-24  
+**Repository:** `OGlordchaliya/FLEETOS` (`main`)  
+**Verified Green CI Baseline:** `ce32096b1c89fff5cccd6ef3c9b80ae7630dd2af` (**CI Run `#51` / `51608110313`**, `22/22` steps `completed/success`)  
+**Local Post-Remediation Build/Test Check:** `task-6910` (`prisma validate` PASS, `typecheck` `5/5`, `lint` `0` warnings/errors, `build` `4/4` / `25/25` routes, `45 passed | 10 skipped` files / **`201 passed | 27 skipped`** tests, `0` failed; `@fleetos/mobile` `3/3` now covered)  
+**FINAL RELEASE VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`** *(Ready for Controlled Internal/Staging Security Review After Run `#52`)*
+
+---
+
+## 1. Go-Live Gate Matrix (`Blocking vs Non-Blocking`)
+
+| Gate | Requirement | Current State | Blocking Go-Live? | Required Evidence to Clear |
+|---|---|---|---|---|
+| **G-1: Database Isolation & Migration Integrity** | Fail-closed RLS (`29` tables), dual roles (`fleetos_app` / `fleetos_auth`), deterministic migrations & seed | **VERIFIED** (`CI Run #51` Steps `8` & `14`: `27/27` live specs, `0` skipped) | Cleared in CI | Provision prod DB `sslmode=verify-full` (`M-06`) |
+| **G-2: Backup & Restore Verification (`M-01`)** | Verified `pg_dump` -> `.sha256` -> isolated `pg_restore` preserving PostGIS, `FORCE RLS`, roles | **VERIFIED** (`CI Run #51` Step `18`: `postgis=3.4 rls_tables=29 force_rls=29 roles=10`) | Cleared in CI | Scheduled cloud cron + KMS off-site storage (`M-06`) |
+| **G-3: Container Hardening & Trivy Gate (`M-05`, `AUDIT-NEW-11`)** | Non-root `USER node`, `.dockerignore`, stripped package managers, `critical=0, high=0` container scan | **VERIFIED** (`CI Run #51` Step `16`: `0` crit / `0` high API & Web) | Cleared in CI | Re-verify after `.github/workflows/ci.yml` Run `#52` |
+| **G-4: Auth Session Race & SSRF Hardening (`AUDIT-NEW-01..03`, `25..28`)** | Server atomic refresh/reset + Web & Mobile single-flight mutexes + DNS-pinned OEM SSRF protection | **VERIFIED Locally (`task-6910`)** + server refresh verified in Run `#51` | Pending **Run `#52`** | Green Run `#52` confirming `AUDIT-NEW-27` live PG & `AUDIT-NEW-29` CI gating |
+| **G-5: Malware Scanning & S3 Bucket (`F-05`, `M-03`)** | Live `clamd` (`AV_SCANNER=clamav`), EICAR rejection, clean doc download (`200`), private KMS-encrypted S3/R2 | **`BLOCKED`** (`clamd` unprovisioned; docs fail closed `QUARANTINED` `403`) | **YES — HARD BLOCKER** | Live `clamd` health `connected` + EICAR test + prod bucket |
+| **G-6: Cloud Key Management (`AUDIT-NEW-23`)** | Managed KMS envelope/CMK provider (`aws_kms`/`gcp_kms`/`azure_keyvault`) + rotation drill | **`BLOCKED`** (`local_env` AES-256-GCM active; external `KMS_PROVIDER` fails closed) | **YES — HARD BLOCKER** | Live KMS adapter + staging rotation evidence |
+| **G-7: Independent Penetration Test (`M-05`)** | External OWASP API Top-10 & Web security test against deployed staging | **`OPEN`** (Internal 15-category review documented; zero external test run) | **YES — HARD BLOCKER** | Signed external pentest report + fix verification |
+| **G-8: Dependency Advisories (`M-05`, `AUDIT-NEW-24`)** | `0` runtime critical/high advisories in deployed API/Web; document/triage remaining tooling advisories | API & Web prod **`0 crit / 0 high`**; `tar` & `image-size` (mobile) + `jsdom`/`parse5` (dev) remain | **YES (Risk Acceptance or Expo/jsdom Upgrade)** | Upgrade Expo SDK / `jsdom` OR written Owner risk acceptance |
+| **G-9: Transactional Email & Billing (`K-01`, `K-04`, `AUDIT-NEW-04`)** | Live TLS/AUTH SMTP relay (`verification`, `password reset`, `invitations`) & subscription billing webhooks | `K-01` **`BLOCKED`**; `K-04` **`OPEN`** | **YES — HARD BLOCKER** | Staging SMTP delivery proof + billing webhook implementation |
+| **G-10: GPS Hardware / OEM / TCP TLS (`D-04`, `D-05`, `D-06`, `SCOPE-LOCK-01`)** | Verified live vendor credentials, physical tracker captures, TLS/mTLS proxy / private APN (`TCP_INGEST_ENABLED` gated) | `D-04`, `D-05`, `D-06` **`BLOCKED`**; `SCOPE-LOCK-01` **`DEFERRED`** (`0` code) | **Conditional (Webhooks Ready; Hardware/OEM Blocked)** | Vendor sandboxes + physical device logs + TLS proxy config |
+| **G-11: E2E, Scale & Accessibility (`L-01`–`L-05`)** | Playwright browser E2E, 5k-vehicle PostGIS & WS storm load benchmarks, `axe-core` accessibility | `L-01`, `L-03`–`L-05` **`OPEN`**; `L-02` harness unexecuted | **YES — HARD BLOCKER** | Staging E2E + measured load & a11y pass |
+| **G-12: Staging Rollout & Owner Approvals (`M-06`)** | Cloud staging deployment + rollback drill + explicit Owner `ACCEPTED` sign-offs (`C`, `D-St2`) | Staging absent (`OPEN`); `0` `ACCEPTED` owner sign-offs | **YES — HARD BLOCKER** | Staging rollback log + signed acceptance |
+
+---
+
+## 2. Explicit Scope Boundaries Maintained
+- **Phase E:** **NOT STARTED** (`0` Phase E modules modified or initiated).
+- **Remote Vehicle Locking / Immobilization (`SCOPE-LOCK-01`):** **`DEFERRED`** (`0` implementation lines anywhere in API, Web, Mobile, DB, or GPS adapters).
+- **Unmodified Pre-Existing User File:** `apps/api/tsconfig.build.json` preserved untouched/unstaged throughout.

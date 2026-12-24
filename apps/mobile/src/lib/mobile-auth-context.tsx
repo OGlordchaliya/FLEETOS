@@ -11,6 +11,7 @@ import {
   clearTokens,
   loadTokens,
   mobileApiRequest,
+  resetMobileAuthRefreshState,
   saveTokens,
 } from './mobile-api';
 
@@ -42,16 +43,26 @@ export function MobileAuthProvider({ children }: { children: React.ReactNode }) 
   const [loading, setLoading] = useState(true);
 
   const hydrate = useCallback(async (accessToken: string, refreshToken: string) => {
+    let effectiveAccess = accessToken;
+    let effectiveRefresh = refreshToken;
     const me = await mobileApiRequest<{
       user: UserSummary;
       activeOrganization: OrganizationSummary;
       role: Role;
       permissions: readonly PermissionCode[];
-    }>('/auth/me', { accessToken, refreshToken });
-
-    setSession({
+    }>('/auth/me', {
       accessToken,
       refreshToken,
+      onTokensRotated: async (nextAccess, nextRefresh) => {
+        effectiveAccess = nextAccess;
+        effectiveRefresh = nextRefresh;
+        await saveTokens(nextAccess, nextRefresh);
+      },
+    });
+
+    setSession({
+      accessToken: effectiveAccess,
+      refreshToken: effectiveRefresh,
       user: me.user,
       activeOrganization: me.activeOrganization,
       role: me.role,
@@ -82,6 +93,7 @@ export function MobileAuthProvider({ children }: { children: React.ReactNode }) 
 
   const login = useCallback(
     async (payload: LoginRequest): Promise<LoginOutcome> => {
+      resetMobileAuthRefreshState();
       const outcome = await mobileApiRequest<LoginOutcome>('/auth/login', {
         method: 'POST',
         body: payload,
@@ -96,6 +108,7 @@ export function MobileAuthProvider({ children }: { children: React.ReactNode }) 
   );
 
   const logout = useCallback(async () => {
+    resetMobileAuthRefreshState();
     if (session) {
       try {
         await mobileApiRequest('/auth/logout', {

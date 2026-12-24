@@ -1,6 +1,6 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { MembershipStatus, OrganizationStatus, RoleCode, UserStatus } from '@prisma/client';
+import { AuthTokenType, MembershipStatus, OrganizationStatus, RoleCode, UserStatus } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { AuditService } from '../../src/audit/audit.service';
 import { AuthService } from '../../src/auth/auth.service';
@@ -331,5 +331,63 @@ describe('AuthService Security Flows', () => {
     await expect(
       authService.refresh('valid-token-suspended-org', { ipAddress: '127.0.0.1', userAgent: 'vitest' }),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('AUDIT-NEW-27: requestPasswordReset atomically locks user row and invalidates prior unused reset tokens', async () => {
+    const ops: string[] = [];
+    const executeRaw = vi.fn(async () => {
+      ops.push('lock_user');
+      return 1;
+    });
+    const updateMany = vi.fn(async () => {
+      ops.push('invalidate_prior');
+      return { count: 1 };
+    });
+    const create = vi.fn(async () => {
+      ops.push('create_new');
+      return { id: 'tok-new' };
+    });
+    const auditRecord = vi.fn(async () => {
+      ops.push('audit');
+    });
+
+    const authDb = {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', status: UserStatus.ACTIVE }),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          $executeRaw: executeRaw,
+          authToken: { updateMany, create },
+        }),
+      ),
+    };
+
+    const authService = new AuthService(
+      { getAuthClient: () => authDb } as unknown as PrismaService,
+      passwordService,
+      encryptionService,
+      jwtService,
+      { record: auditRecord } as unknown as AuditService,
+    );
+
+    const out = await authService.requestPasswordReset('Owner@Acme.com', {
+      ipAddress: '127.0.0.1',
+      userAgent: 'vitest',
+    });
+
+    expect(out).toEqual({ accepted: true });
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: '11111111-1111-4111-8111-111111111111',
+          type: AuthTokenType.PASSWORD_RESET,
+          usedAt: null,
+        },
+      }),
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(ops).toEqual(['lock_user', 'invalidate_prior', 'create_new', 'audit']);
   });
 });

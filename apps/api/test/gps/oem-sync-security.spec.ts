@@ -261,9 +261,12 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
   });
 
   it('blocks CGNAT, IPv4-mapped IPv6, decimal/hex SSRF hosts and sets redirect: error on OEM fetch', async () => {
-    const { assertAllowedOemBaseUrl, executeOemJsonRequest } = await import(
-      '../../src/gps/adapters/oem-http-client'
-    );
+    const {
+      assertAllowedOemBaseUrl,
+      executeOemJsonRequest,
+      isPublicIpAddress,
+      resolveAndAssertPublicHost,
+    } = await import('../../src/gps/adapters/oem-http-client');
     for (const badUrl of [
       'https://100.64.0.1/api',
       'https://[::ffff:127.0.0.1]/api',
@@ -272,6 +275,23 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
     ]) {
       expect(() => assertAllowedOemBaseUrl(badUrl)).toThrow();
     }
+
+    // DNS rebinding / dual-record / IPv4-mapped / NAT64 / CGNAT / link-local IP validation
+    expect(isPublicIpAddress('52.20.10.5')).toBe(true);
+    expect(isPublicIpAddress('169.254.169.254')).toBe(false);
+    expect(isPublicIpAddress('100.64.10.1')).toBe(false);
+    expect(isPublicIpAddress('::ffff:127.0.0.1')).toBe(false);
+    expect(isPublicIpAddress('::ffff:7f00:1')).toBe(false);
+    expect(isPublicIpAddress('64:ff9b::127.0.0.1')).toBe(false);
+    expect(isPublicIpAddress('2002:0a00:0001::1')).toBe(false);
+
+    // Rejects hostname when DNS returns any private/internal address (even alongside a public IP)
+    await expect(
+      resolveAndAssertPublicHost('rebind.attacker.example', async () => [
+        { address: '52.20.10.5', family: 4 },
+        { address: '169.254.169.254', family: 4 },
+      ]),
+    ).rejects.toThrow(/private or non-routable/i);
 
     const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     await executeOemJsonRequest('TestOEM', {
@@ -283,5 +303,56 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
       'https://api.samsara.com/test',
       expect.objectContaining({ redirect: 'error' }),
     );
+  });
+
+  it('pins validated DNS IP during live socket connection and rejects HTTP redirects in executeOemJsonRequest', async () => {
+    const http = await import('node:http');
+    const { executeOemJsonRequest } = await import('../../src/gps/adapters/oem-http-client');
+
+    // Attacker host resolves to 169.254.169.254 -> blocked BEFORE any socket connection or fetch call
+    const lookupPrivate = vi.fn(async () => [{ address: '169.254.169.254', family: 4 as const }]);
+    await expect(
+      executeOemJsonRequest('TestOEM', {
+        method: 'GET',
+        url: 'https://rebind.samsara.com/fleet/vehicles',
+        lookupFn: lookupPrivate,
+      }),
+    ).rejects.toThrow(/private or non-routable/i);
+    expect(lookupPrivate).toHaveBeenCalledWith('rebind.samsara.com');
+
+    // Real socket test over loopback confirming pinned transport works for JSON and blocks 302 metadata redirects
+    const server = http.createServer((req, res) => {
+      if (req.url === '/redirect') {
+        res.statusCode = 302;
+        res.setHeader('Location', 'http://169.254.169.254/latest/meta-data');
+        res.end();
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ ok: true, socket: 'real' }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    try {
+      const okData = await executeOemJsonRequest<{ ok: boolean; socket: string }>('TestOEM', {
+        method: 'GET',
+        url: `http://127.0.0.1:${address.port}/ok`,
+        allowInsecureLoopback: true,
+        maxRetries: 0,
+      });
+      expect(okData).toEqual({ ok: true, socket: 'real' });
+
+      await expect(
+        executeOemJsonRequest('TestOEM', {
+          method: 'GET',
+          url: `http://127.0.0.1:${address.port}/redirect`,
+          allowInsecureLoopback: true,
+          maxRetries: 0,
+        }),
+      ).rejects.toThrow(/redirect/i);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

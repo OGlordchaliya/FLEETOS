@@ -26,6 +26,104 @@ export interface ApiRequestOptions {
   onTokenRefreshed?: (nextToken: string) => void;
 }
 
+export interface RefreshOutcomePayload {
+  status?: string;
+  accessToken?: string;
+}
+
+const REFRESH_COALESCE_TTL_MS = 5_000;
+
+let sessionGeneration = 0;
+let inflightRefresh: Promise<RefreshOutcomePayload | null> | null = null;
+let lastRotatedAccessToken: {
+  generation: number;
+  staleAccessToken: string;
+  freshAccessToken: string;
+  rotatedAt: number;
+} | null = null;
+
+/**
+ * Resets cached single-flight refresh state on explicit login/logout/org-switch
+ * boundaries (and between isolated unit tests) so stale tokens cannot bleed across sessions.
+ */
+export function resetWebAuthRefreshState(): void {
+  sessionGeneration += 1;
+  inflightRefresh = null;
+  lastRotatedAccessToken = null;
+}
+
+/**
+ * Deduplicates concurrent POST /auth/refresh calls across `apiRequest`, `AuthProvider`,
+ * and report downloads so parallel 401 responses never trigger refresh-token reuse revocation.
+ */
+export async function refreshWebSessionSingleFlight(
+  staleAccessToken?: string | null,
+): Promise<RefreshOutcomePayload | null> {
+  if (
+    staleAccessToken &&
+    lastRotatedAccessToken &&
+    lastRotatedAccessToken.generation === sessionGeneration &&
+    lastRotatedAccessToken.staleAccessToken === staleAccessToken &&
+    Date.now() - lastRotatedAccessToken.rotatedAt < REFRESH_COALESCE_TTL_MS
+  ) {
+    return { status: 'AUTHENTICATED', accessToken: lastRotatedAccessToken.freshAccessToken };
+  }
+
+  if (!inflightRefresh) {
+    const startGeneration = sessionGeneration;
+    inflightRefresh = (async () => {
+      try {
+        const refreshRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          credentials: 'include',
+          body: JSON.stringify({}),
+          cache: 'no-store',
+        });
+
+        if (!refreshRes.ok) {
+          return null;
+        }
+
+        const payload = (await refreshRes.json()) as RefreshOutcomePayload;
+        if (
+          payload.status === 'AUTHENTICATED' &&
+          payload.accessToken &&
+          staleAccessToken &&
+          sessionGeneration === startGeneration
+        ) {
+          lastRotatedAccessToken = {
+            generation: startGeneration,
+            staleAccessToken,
+            freshAccessToken: payload.accessToken,
+            rotatedAt: Date.now(),
+          };
+        }
+        return payload;
+      } catch {
+        return null;
+      } finally {
+        inflightRefresh = null;
+      }
+    })();
+  }
+
+  return inflightRefresh;
+}
+
+export async function refreshAccessTokenSingleFlight(
+  staleAccessToken?: string | null,
+): Promise<string | null> {
+  const refreshed = await refreshWebSessionSingleFlight(staleAccessToken);
+  if (refreshed?.status === 'AUTHENTICATED' && refreshed.accessToken) {
+    return refreshed.accessToken;
+  }
+  return null;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {},
@@ -53,22 +151,10 @@ export async function apiRequest<T>(
   let response = await execute(options.accessToken);
 
   if (response.status === 401 && options.accessToken && !path.startsWith('/auth/refresh')) {
-    const refreshRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({}),
-    });
-
-    if (refreshRes.ok) {
-      const refreshed = (await refreshRes.json()) as {
-        status?: string;
-        accessToken?: string;
-      };
-      if (refreshed.status === 'AUTHENTICATED' && refreshed.accessToken) {
-        options.onTokenRefreshed?.(refreshed.accessToken);
-        response = await execute(refreshed.accessToken);
-      }
+    const nextToken = await refreshAccessTokenSingleFlight(options.accessToken);
+    if (nextToken) {
+      options.onTokenRefreshed?.(nextToken);
+      response = await execute(nextToken);
     }
   }
 

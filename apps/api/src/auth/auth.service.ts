@@ -730,22 +730,41 @@ export class AuthService {
 
     const rawToken = this.encryptionService.generateOpaqueToken(32);
     const tokenHash = this.encryptionService.hashOpaqueToken(rawToken);
-    await this.authDb.authToken.create({
-      data: {
-        userId: user.id,
-        type: AuthTokenType.PASSWORD_RESET,
-        tokenHash,
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-      },
-    });
+    const issuedAt = new Date();
+    const expiresAt = new Date(issuedAt.getTime() + 60 * 60 * 1000);
 
-    await this.auditService.record({
-      organizationId: null,
-      actorUserId: user.id,
-      action: 'AUTH_PASSWORD_RESET_REQUESTED',
-      resourceType: 'AuthToken',
-      ipAddress: meta.ipAddress,
-      userAgent: meta.userAgent,
+    await this.authDb.$transaction(async (tx) => {
+      // Lock the user row to serialize concurrent password-reset issuances so only one unused token remains active.
+      if (typeof tx.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT id FROM "users" WHERE id = ${user.id}::uuid FOR UPDATE`;
+      }
+      await tx.authToken.updateMany({
+        where: {
+          userId: user.id,
+          type: AuthTokenType.PASSWORD_RESET,
+          usedAt: null,
+        },
+        data: { usedAt: issuedAt },
+      });
+      await tx.authToken.create({
+        data: {
+          userId: user.id,
+          type: AuthTokenType.PASSWORD_RESET,
+          tokenHash,
+          expiresAt,
+        },
+      });
+      await this.auditService.record(
+        {
+          organizationId: null,
+          actorUserId: user.id,
+          action: 'AUTH_PASSWORD_RESET_REQUESTED',
+          resourceType: 'AuthToken',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
     });
 
     // Decouple SMTP latency from HTTP response path to prevent timing-based account enumeration (AUDIT-NEW-05).
@@ -789,6 +808,9 @@ export class AuthService {
     const newHash = await this.passwordService.hash(newPassword);
 
     await this.authDb.$transaction(async (tx) => {
+      if (typeof tx.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT id FROM "users" WHERE id = ${record.userId}::uuid FOR UPDATE`;
+      }
       // Atomic single-use token claim prevents concurrent password-reset replay (AUDIT-NEW-01).
       const consumed = await tx.authToken.updateMany({
         where: {
@@ -802,6 +824,15 @@ export class AuthService {
       if (consumed.count !== 1) {
         throw new BadRequestException('Invalid or expired password reset token.');
       }
+      await tx.authToken.updateMany({
+        where: {
+          userId: record.userId,
+          type: AuthTokenType.PASSWORD_RESET,
+          usedAt: null,
+          id: { not: record.id },
+        },
+        data: { usedAt: new Date() },
+      });
       await tx.user.update({
         where: { id: record.userId },
         data: {

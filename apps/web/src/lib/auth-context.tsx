@@ -11,7 +11,12 @@ import type {
   Role,
   UserSummary,
 } from '@fleetos/shared-types';
-import { apiRequest, type ApiRequestOptions } from './api-client';
+import {
+  apiRequest,
+  refreshWebSessionSingleFlight,
+  resetWebAuthRefreshState,
+  type ApiRequestOptions,
+} from './api-client';
 
 export interface AuthSessionState {
   accessToken: string;
@@ -27,6 +32,7 @@ interface AuthContextValue {
   loading: boolean;
   hasPermission: (permission: PermissionCode) => boolean;
   apiCall: <T>(path: string, options?: Omit<ApiRequestOptions, 'accessToken' | 'onTokenRefreshed'>) => Promise<T>;
+  applyAccessToken?: (nextToken: string) => void;
   login: (payload: LoginRequest) => Promise<LoginOutcome>;
   register: (payload: RegisterRequest) => Promise<LoginOutcome>;
   logout: () => Promise<void>;
@@ -74,11 +80,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     try {
-      const outcome = await apiRequest<LoginOutcome>('/auth/refresh', {
-        method: 'POST',
-        body: {},
-      });
-      if (outcome.status === 'AUTHENTICATED') {
+      const outcome = await refreshWebSessionSingleFlight();
+      if (outcome?.status === 'AUTHENTICATED' && outcome.accessToken) {
         const nextSession = await hydrateMe(outcome.accessToken);
         setSession(nextSession);
       } else {
@@ -129,6 +132,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (payload: LoginRequest): Promise<LoginOutcome> => {
+      resetWebAuthRefreshState();
       const outcome = await apiRequest<LoginOutcome>('/auth/login', {
         method: 'POST',
         body: payload,
@@ -140,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const register = useCallback(
     async (payload: RegisterRequest): Promise<LoginOutcome> => {
+      resetWebAuthRefreshState();
       const outcome = await apiRequest<LoginOutcome>('/auth/register', {
         method: 'POST',
         body: payload,
@@ -150,6 +155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    resetWebAuthRefreshState();
     if (session?.accessToken) {
       try {
         await apiRequest('/auth/logout', {
@@ -167,6 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const switchOrganization = useCallback(
     async (organizationId: string) => {
       if (!session) return;
+      resetWebAuthRefreshState();
       const res = await apiRequest<{ accessToken: string }>('/organizations/switch', {
         method: 'POST',
         body: { organizationId },
@@ -179,6 +186,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [hydrateMe, session],
   );
 
+  const applyAccessToken = useCallback((nextToken: string) => {
+    setSession((prev) => (prev ? { ...prev, accessToken: nextToken } : null));
+  }, []);
+
   const apiCall = useCallback(
     async <T,>(
       path: string,
@@ -187,12 +198,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return apiRequest<T>(path, {
         ...options,
         accessToken: session?.accessToken ?? null,
-        onTokenRefreshed: (nextToken) => {
-          setSession((prev) => (prev ? { ...prev, accessToken: nextToken } : null));
-        },
+        onTokenRefreshed: applyAccessToken,
       });
     },
-    [session],
+    [applyAccessToken, session],
   );
 
   const hasPermission = useCallback(
@@ -209,6 +218,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         hasPermission,
         apiCall,
+        applyAccessToken,
         login,
         register,
         logout,

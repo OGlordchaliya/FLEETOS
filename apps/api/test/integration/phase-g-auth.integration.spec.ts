@@ -158,6 +158,20 @@ describeDb('Phase G Live PostgreSQL Auth, Refresh Rotation, Reuse Detection & Se
     expect(foundExpired?.organizationId).toBe(reg.activeOrganization.id);
     expect(foundExpired?.expiresAt.getTime()).toBeLessThan(Date.now());
 
+    // AUDIT-NEW-27: Concurrent password-reset requests for the same user must leave ONLY ONE unused reset token active.
+    await Promise.all([
+      authService.requestPasswordReset(email, meta),
+      authService.requestPasswordReset(email, meta),
+    ]);
+    const activeResetTokens = await adminPrisma.authToken.findMany({
+      where: {
+        userId: reg.user.id,
+        type: 'PASSWORD_RESET',
+        usedAt: null,
+      },
+    });
+    expect(activeResetTokens).toHaveLength(1);
+
     // AUDIT-NEW-01: Concurrent single-use password-reset token replay must allow EXACTLY 1 of 2 requests.
     const rawResetToken = encryptionService.generateOpaqueToken(32);
     const resetHash = encryptionService.hashOpaqueToken(rawResetToken);
@@ -177,6 +191,14 @@ describeDb('Phase G Live PostgreSQL Auth, Refresh Rotation, Reuse Detection & Se
     const rejectedCount = concurrentReset.filter((r) => r.status === 'rejected').length;
     expect(fulfilledCount).toBe(1);
     expect(rejectedCount).toBe(1);
+    const remainingResetTokens = await adminPrisma.authToken.findMany({
+      where: {
+        userId: reg.user.id,
+        type: 'PASSWORD_RESET',
+        usedAt: null,
+      },
+    });
+    expect(remainingResetTokens).toHaveLength(0);
 
     // AUDIT-NEW-25: Concurrent /auth/refresh race with identical token MUST allow <=1 and revoke ALL sessions on contention.
     // Either ConcurrentPass#2026A! or ConcurrentPass#2026B! may win the concurrent reset race above.

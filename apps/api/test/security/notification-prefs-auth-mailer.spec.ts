@@ -119,6 +119,7 @@ describe('Wave 3: Notification Preferences & Auth Mailer Wiring (K-01 / K-02)', 
     const rawToken = 'a'.repeat(64);
     const tokenHash = 'b'.repeat(64);
     const authTokenCreate = vi.fn().mockResolvedValue({ id: 'tok-1' });
+    const authTokenUpdateMany = vi.fn().mockResolvedValue({ count: 0 });
     const userFindUnique = vi.fn().mockResolvedValue({ id: auth.userId, status: UserStatus.ACTIVE });
     const sendMail = vi.fn().mockResolvedValue({ sent: true, status: 'sent', messageId: 'msg-1' });
     const mailer = {
@@ -126,12 +127,16 @@ describe('Wave 3: Notification Preferences & Auth Mailer Wiring (K-01 / K-02)', 
       sendTransactionalEmail: sendMail,
     } as unknown as MailerService;
 
+    const authClient = {
+      authToken: { create: authTokenCreate, updateMany: authTokenUpdateMany },
+      user: { findUnique: userFindUnique },
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(authClient)),
+    };
+
     const service = new AuthService(
       {
-        getAuthClient: () => ({
-          authToken: { create: authTokenCreate },
-          user: { findUnique: userFindUnique },
-        }),
+        getAuthClient: () => authClient,
       } as unknown as PrismaService,
       {} as PasswordService,
       {

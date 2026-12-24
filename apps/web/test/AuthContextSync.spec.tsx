@@ -2,6 +2,7 @@ import React from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermissionCode, Role } from '@fleetos/shared-types';
+import { apiRequest, resetWebAuthRefreshState } from '../src/lib/api-client';
 import { AuthProvider, useAuth } from '../src/lib/auth-context';
 
 class MockBroadcastChannel {
@@ -115,5 +116,53 @@ describe('AuthProvider Cross-Tab Sync (G-03)', () => {
       listenerChannel.onmessage?.(new MessageEvent('message', { data: { type: 'logout' } }));
     });
     expect(screen.getByTestId('org-id').textContent).toBe('none');
+  });
+
+  it('AUDIT-NEW-02: deduplicates concurrent 401 refresh calls in apiRequest into one /auth/refresh flight', async () => {
+    resetWebAuthRefreshState();
+    let refreshCalls = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/auth/refresh')) {
+        refreshCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return new Response(
+          JSON.stringify({ status: 'AUTHENTICATED', accessToken: 'rotated-tok-1' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (authHeader !== 'Bearer rotated-tok-1') {
+        return new Response(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Expired' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, path: String(url) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const refreshedTokens: string[] = [];
+    const results = await Promise.all([
+      apiRequest<{ ok: boolean }>('/vehicles', {
+        accessToken: 'stale-tok-1',
+        onTokenRefreshed: (t) => refreshedTokens.push(t),
+      }),
+      apiRequest<{ ok: boolean }>('/drivers', {
+        accessToken: 'stale-tok-1',
+        onTokenRefreshed: (t) => refreshedTokens.push(t),
+      }),
+      apiRequest<{ ok: boolean }>('/alerts', {
+        accessToken: 'stale-tok-1',
+        onTokenRefreshed: (t) => refreshedTokens.push(t),
+      }),
+    ]);
+
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(refreshCalls).toBe(1);
+    expect(refreshedTokens).toEqual(['rotated-tok-1', 'rotated-tok-1', 'rotated-tok-1']);
+    resetWebAuthRefreshState();
   });
 });

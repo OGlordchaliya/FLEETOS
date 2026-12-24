@@ -19,12 +19,15 @@
 
 ---
 
-## 2. Automated Trivy Scan Evidence (`Run #49` Executed & `Run #50` Hardened)
+## 2. Automated Trivy Scan Evidence (`Run #49` Diagnosed -> `Run #51` Clean `0/0`)
 
 - **Pinned Scanner Digest:** `aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36`.
-- **Run `#49` (`50744475562`, `a90868d`) Actual Scan Output:**
-  - `fleetos-api:ci-check`: **`critical=1 (fixable=1), high=37 (fixable=37)`**
-  - `fleetos-web:ci-check`: **`critical=1 (fixable=1), high=37 (fixable=37)`**
-  - Previewed CVEs: Alpine `CVE-2026-124747` (`busybox`, `busybox-binsh`, `ssl_client` `1.38.0-r9 -> 1.38.0-r12`) and global base-image `brace-expansion@2.0.2` (`CVE-2026-102276`, `CVE-2026-102278`, `CVE-2026-13149`, `CVE-2026-14257`, `CVE-2026-69152`). Artifact `trivy-container-reports` (`79,506` bytes) uploaded.
-  - Because **all** `critical=1` findings were fixable and matched identically between API & Web despite completely different `/app/node_modules`, we upgraded Alpine packages (`apk upgrade --no-cache`) and stripped unused `npm`/`corepack`/`yarn` globals from both `runner` stages (`2026-12-24`).
-- **Run `#50` Expected Re-Verification:** Enhanced CI script sorts `CRITICAL` findings FIRST and distinguishes `OS` vs `node-pkg` findings transparently. Run `#50` must pass and be inspected before claiming clean Trivy scan results.
+- **Run `#49` (`50744475562`, `a90868d`, `2026-12-21`) Actual Scan Output (Baseline Diagnosis):**
+  - `fleetos-api:ci-check`: `critical=1 (fixable=1), high=37 (fixable=37)`
+  - `fleetos-web:ci-check`: `critical=1 (fixable=1), high=37 (fixable=37)`
+  - Previewed CVEs: Alpine `CVE-2026-124747` (`busybox`, `busybox-binsh`, `ssl_client` `1.38.0-r9 -> 1.38.0-r12`) and global base-image `brace-expansion@2.0.2`. Artifact `trivy-container-reports` (`79,506` bytes) uploaded.
+- **Run `#51` (`51608110313`, `ce32096`, `2026-12-24`) Post-Remediation Verified Clean Output:**
+  - `fleetos-api:ci-check`: **`critical=0 (fixable=0), high=0 (fixable=0)`**
+  - `fleetos-web:ci-check`: **`critical=0 (fixable=0), high=0 (fixable=0)`**
+  - `trivy-container-reports` artifact uploaded (`27,990` bytes, `expired=False`), live `fleetos-web:ci-check` booted and returned HTTP `200`, zero `/app` leaked env/key files, non-root `USER node` (`UID != 0`).
+- **Run `#52` Enhancement (`AUDIT-NEW-29`):** `.github/workflows/ci.yml` now executes Docker/Trivy scans independently of Step `14` integration results (`if: ${{ !cancelled() && steps.install.outcome == 'success' }}`), verifies `apps/api/dist/main.js`, and emits separate `fleetos-api` and `fleetos-web` Trivy notices and markdown summary blocks.
