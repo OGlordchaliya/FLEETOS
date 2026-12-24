@@ -1,4 +1,5 @@
 import { UnauthorizedException } from '@nestjs/common';
+import type { LoginOutcome } from '@fleetos/shared-types';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -178,7 +179,13 @@ describeDb('Phase G Live PostgreSQL Auth, Refresh Rotation, Reuse Detection & Se
     expect(rejectedCount).toBe(1);
 
     // AUDIT-NEW-25: Concurrent /auth/refresh race with identical token MUST allow <=1 and revoke ALL sessions on contention.
-    const login5 = await authService.login({ email, password: 'ConcurrentPass#2026A!' }, meta);
+    // Either ConcurrentPass#2026A! or ConcurrentPass#2026B! may win the concurrent reset race above.
+    let login5: LoginOutcome;
+    try {
+      login5 = await authService.login({ email, password: 'ConcurrentPass#2026A!' }, meta);
+    } catch {
+      login5 = await authService.login({ email, password: 'ConcurrentPass#2026B!' }, meta);
+    }
     expect(login5.status).toBe('AUTHENTICATED');
     if (login5.status !== 'AUTHENTICATED') throw new Error('Expected AUTHENTICATED');
     const concurrentRefresh = await Promise.allSettled([
