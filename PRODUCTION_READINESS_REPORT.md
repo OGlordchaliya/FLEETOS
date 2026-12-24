@@ -2,9 +2,9 @@
 
 **Assessment Date:** 2026-12-24  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Verified Green CI Baseline:** `ce32096b1c89fff5cccd6ef3c9b80ae7630dd2af` (**CI Run `#51` / `51608110313`**, `22/22` steps `completed/success`)  
-**Local Post-Remediation Build/Test Check:** `task-6910` (`prisma validate` PASS, `typecheck` `5/5`, `lint` `0` warnings/errors, `build` `4/4` / `25/25` routes, `45 passed | 10 skipped` files / **`201 passed | 27 skipped`** tests, `0` failed; `@fleetos/mobile` `3/3` now covered)  
-**FINAL RELEASE VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`** *(Ready for Controlled Internal/Staging Security Review After Run `#52`)*
+**Verified Green CI Baseline:** `97f1f6dfe87ff4c5b963e369791535e020d40764` (**CI Run `#52` / `51626354389`**, `22/22` steps `completed/success`, `27/27` live specs `0` skipped, split API & Web Trivy `0/0`, `M-01` restore green)  
+**Local Build/Test Check:** `task-6910` (`prisma validate` PASS, `typecheck` `5/5`, `lint` `0` warnings/errors, `build` `4/4` / `25/25` routes, `45 passed | 10 skipped` files / **`201 passed | 27 skipped`** tests, `0` failed; `@fleetos/mobile` `3/3` covered)  
+**FINAL RELEASE VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`** *(Ready for Controlled Internal/Staging Security Review)*
 
 ---
 
@@ -14,8 +14,8 @@
 |---|---|---|---|---|
 | **G-1: Database Isolation & Migration Integrity** | Fail-closed RLS (`29` tables), dual roles (`fleetos_app` / `fleetos_auth`), deterministic migrations & seed | **VERIFIED** (`CI Run #51` Steps `8` & `14`: `27/27` live specs, `0` skipped) | Cleared in CI | Provision prod DB `sslmode=verify-full` (`M-06`) |
 | **G-2: Backup & Restore Verification (`M-01`)** | Verified `pg_dump` -> `.sha256` -> isolated `pg_restore` preserving PostGIS, `FORCE RLS`, roles | **VERIFIED** (`CI Run #51` Step `18`: `postgis=3.4 rls_tables=29 force_rls=29 roles=10`) | Cleared in CI | Scheduled cloud cron + KMS off-site storage (`M-06`) |
-| **G-3: Container Hardening & Trivy Gate (`M-05`, `AUDIT-NEW-11`)** | Non-root `USER node`, `.dockerignore`, stripped package managers, `critical=0, high=0` container scan | **VERIFIED** (`CI Run #51` Step `16`: `0` crit / `0` high API & Web) | Cleared in CI | Re-verify after `.github/workflows/ci.yml` Run `#52` |
-| **G-4: Auth Session Race & SSRF Hardening (`AUDIT-NEW-01..03`, `25..28`)** | Server atomic refresh/reset + Web & Mobile single-flight mutexes + DNS-pinned OEM SSRF protection | **VERIFIED Locally (`task-6910`)** + server refresh verified in Run `#51` | Pending **Run `#52`** | Green Run `#52` confirming `AUDIT-NEW-27` live PG & `AUDIT-NEW-29` CI gating |
+| **G-3: Container Hardening & Trivy Gate (`M-05`, `AUDIT-NEW-11`)** | Non-root `USER node`, `.dockerignore`, stripped package managers, `critical=0, high=0` container scan | **VERIFIED** (`CI Run #52` Step `16`: split API & Web `0` crit / `0` high) | Cleared in CI | Re-verify after any future dep/base change |
+| **G-4: Auth Session Race & SSRF Hardening (`AUDIT-NEW-01..03`, `25..28`)** | Server atomic refresh/reset + Web & Mobile single-flight mutexes + DNS-pinned OEM SSRF protection | **VERIFIED** (`task-6910` + **`CI Run #52`** `phase-g-auth` `1/1`) | Cleared in CI | Live vendor sandboxes (`D-04`/`D-05`) |
 | **G-5: Malware Scanning & S3 Bucket (`F-05`, `M-03`)** | Live `clamd` (`AV_SCANNER=clamav`), EICAR rejection, clean doc download (`200`), private KMS-encrypted S3/R2 | **`BLOCKED`** (`clamd` unprovisioned; docs fail closed `QUARANTINED` `403`) | **YES — HARD BLOCKER** | Live `clamd` health `connected` + EICAR test + prod bucket |
 | **G-6: Cloud Key Management (`AUDIT-NEW-23`)** | Managed KMS envelope/CMK provider (`aws_kms`/`gcp_kms`/`azure_keyvault`) + rotation drill | **`BLOCKED`** (`local_env` AES-256-GCM active; external `KMS_PROVIDER` fails closed) | **YES — HARD BLOCKER** | Live KMS adapter + staging rotation evidence |
 | **G-7: Independent Penetration Test (`M-05`)** | External OWASP API Top-10 & Web security test against deployed staging | **`OPEN`** (Internal 15-category review documented; zero external test run) | **YES — HARD BLOCKER** | Signed external pentest report + fix verification |

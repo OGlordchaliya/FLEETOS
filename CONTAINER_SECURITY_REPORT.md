@@ -30,4 +30,4 @@
   - `fleetos-api:ci-check`: **`critical=0 (fixable=0), high=0 (fixable=0)`**
   - `fleetos-web:ci-check`: **`critical=0 (fixable=0), high=0 (fixable=0)`**
   - `trivy-container-reports` artifact uploaded (`27,990` bytes, `expired=False`), live `fleetos-web:ci-check` booted and returned HTTP `200`, zero `/app` leaked env/key files, non-root `USER node` (`UID != 0`).
-- **Run `#52` Enhancement (`AUDIT-NEW-29`):** `.github/workflows/ci.yml` now executes Docker/Trivy scans independently of Step `14` integration results (`if: ${{ !cancelled() && steps.install.outcome == 'success' }}`), verifies `apps/api/dist/main.js`, and emits separate `fleetos-api` and `fleetos-web` Trivy notices and markdown summary blocks.
+- **Run `#52` (`51626354389`, `97f1f6d`, `2026-12-24`) Independent Gating & Split Summaries Verified:** Passed `22/22` steps with separate `Trivy Scan (fleetos-api)` and `Trivy Scan (fleetos-web)` notices (**`critical=0(fixable=0), high=0(fixable=0)`** each), `trivy-container-reports` (`28,002` bytes, `expired=false`), `apps/api/dist/main.js` check, and live `fleetos-web` HTTP `200`.
