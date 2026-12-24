@@ -1,7 +1,7 @@
 # FleetOS — Production Readiness Assessment
 
-**Assessment Date:** 2026-12-17  
-**Repository / HEAD:** `OGlordchaliya/FLEETOS` (`main` @ `3ca189d`)  
+**Assessment Date:** 2026-12-24 *(Reconciled from historical `2026-12-17` snapshot — see [MASTER_SECURITY_AUDIT_REPORT.md](./MASTER_SECURITY_AUDIT_REPORT.md), [UPDATED_PROJECT_STATUS.md](./UPDATED_PROJECT_STATUS.md), and [REMAINING_SECURITY_BLOCKERS.md](./REMAINING_SECURITY_BLOCKERS.md))*  
+**Repository / HEAD:** `OGlordchaliya/FLEETOS` (`main`, reconciled after `a90868d` / CI Run `#49` -> Run `#50` pending push)  
 **FINAL VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`**
 
 ---
@@ -10,29 +10,30 @@
 
 | Domain | Rating | Ready for Prod? | Key Justification |
 |---|---|---|---|
-| **Multi-Tenant DB Security & RLS** | Strong (`8.5/10`) | Yes *(CI-verified)* | `29` `FORCE RLS` tables, `fleetos_app` vs `fleetos_auth` split, `SECURITY DEFINER` pinned `search_path`/`REVOKE`, strict `M-01` restore drill (`49883347111`). Minor backup checksum/encryption hardening pending. |
-| **Core Auth, Sessions & Invitations** | **Needs Fix (`5.5/10`)** | **No** | Solid Argon2id/MFA/JWT foundation, **but** blocked by `AUDIT-NEW-01` (token TOCTOU race), `AUDIT-NEW-02` (web concurrent refresh / `/reports` double refresh), `AUDIT-NEW-03` (mobile startup token loss), `AUDIT-NEW-04` (dropped invite token), `AUDIT-NEW-05` (reset timing), and `AUDIT-NEW-06` (plaintext SMTP). |
-| **Core Fleet Ops (Web/API)** | Strong (`8/10`) | Mostly | `E-01`–`E-08` real DB/API/UI flows verified (`151` local tests + CI `phase-e-fleet-ops`). Affected by `AUDIT-NEW-02` session race on multi-call pages. |
-| **Mapping, PostGIS & Live Tracking** | Strong (`8.5/10`) | Technically ready *(Owner sign-off pending)* | MapLibre GL JS, PostGIS GiST, WS tenant isolation, `C-14`–`C-20` verified. `AUDIT-NEW-17` geofence alert atomicity minor gap; 5k-vehicle scale (`L-03`) & WS storm (`L-04`) unbenchmarked. |
-| **GPS / IoT Hardware Integrations** | Partial (`5/10`) | Webhooks only | `SIMULATOR`, `GENERIC_WEBHOOK`, `THIRD_PARTY_WEBHOOK` verified (`D-08`). `TCP`/`UDP`/`MQTT`/`HTTP_POLL`, Samsara (`D-04`), Geotab (`D-05`), and physical hardware (`D-06`) remain `BLOCKED`. |
-| **Documents & Malware Protection** | Partial (`6/10`) | **No** *(until `F-05`)* | SigV4 S3/MinIO & magic-byte checks verified (`F-01`–`F-03`), **but** uploads stay fail-closed `QUARANTINED` (`403`) until live ClamAV (`F-05`) runs. `AUDIT-NEW-13` & `AUDIT-NEW-16` open. |
-| **AI Fleet Assistant** | Good (`7/10`) | Deterministic only | Strong RBAC tool allowlist & guardrails. External `AI_API_KEY` (`H-01`) absent, so runs `deterministic_tool` only. `AUDIT-NEW-15` minor cleanup. |
-| **Reports & Exports** | Partial (`6/10`) | **No** *(large fleets)* | `I-01`–`I-04` verified, **but** `AUDIT-NEW-08` exposes inline fake-async export jobs, `COMPLETED` with `storageKey: null`, unreachable `cancelJob()`, no 24h S3 reaper, and unbounded `findMany` RAM buffering. |
-| **Mobile App (`apps/mobile`)** | Early (`3/10`) | **No** | 8 screens + SecureStore exist (`tsc` passes), **but** `AUDIT-NEW-03` (logout bug), `AUDIT-NEW-10` (volatile unwired queue, `0` tests), and `J-02`–`J-05` remain open. |
-| **Notifications, Billing & Super Admin** | Early (`4.5/10`) | **No** | `K-02` RLS saved (`AUDIT-NEW-07` unwired), `K-03` read-only `/admin` works, `K-01` plaintext SMTP `BLOCKED`, `K-04` billing missing (`AUDIT-NEW-09` unenforced trial/status/retention). |
-| **Testing, Scale & Accessibility** | Early (`3.5/10`) | **No** | Strong unit/integration suites; **missing** Playwright E2E (`L-01`), measured load (`L-02`), 5k spatial (`L-03`), WS storm (`L-04`), `axe-core` (`L-05`). |
-| **DevOps, Containers & Supply Chain** | Partial (`5.5/10`) | **No** | Non-root Dockerfiles, `/metrics` fail-closed, atomic Lua throttling, strict `M-01` drill. **Missing:** pruned prod images & readiness healthchecks (`AUDIT-NEW-11`), CI `permissions`/SHA-pins/Docker builds (`AUDIT-NEW-12`), Trivy + external pentest + `3` high CVEs (`M-05`), staging rollout (`M-06`). |
+| **Multi-Tenant DB Security & RLS** | Strong (`9/10`) | Yes *(CI-verified)* | `29` `FORCE RLS` tables, `fleetos_app` vs `fleetos_auth` split, `SECURITY DEFINER` pinned `search_path`/`REVOKE`, `fn_gps_resolve_tcp_device_by_imei` (`42501` deny on `fleetos_app`), strict `M-01` restore drill (`#48` `postgis=3.4 rls_tables=29 force_rls=29 roles=10`). |
+| **Core Auth, Sessions & Invitations** | Strong Backend (`8.5/10`) / **Web & Mobile Pending** | **No** | Backend Argon2id/MFA/JWT (`HS256` pinned), atomic single-use tokens (`AUDIT-NEW-01`), atomic `/auth/refresh` race protection (`AUDIT-NEW-25`), and suspended-org refresh block (`AUDIT-NEW-26`) verified (`194 passed \| 27 skipped`). **Still blocked by** web/mobile concurrent refresh mutexes (`AUDIT-NEW-02`/`03`), invite/reset live SMTP (`AUDIT-NEW-04`/`K-01`). |
+| **Core Fleet Ops (Web/API)** | Strong (`8.5/10`) | Mostly | `E-01`–`E-08` real DB/API/UI flows verified (`194` local unit/component tests + CI `#46`–`#49` `27/27` live specs). Affected by `AUDIT-NEW-02` client session race. |
+| **Mapping, PostGIS & Live Tracking** | Strong (`8.5/10`) | Technically ready *(Owner sign-off pending)* | MapLibre GL JS, PostGIS GiST, WS tenant isolation (`C-20`), bounded caches (`C-19`), verified in CI `#46`–`#49`. 5k-vehicle scale (`L-03`) & WS storm (`L-04`) unbenchmarked. |
+| **GPS / IoT Hardware Integrations** | Partial (`5.5/10`) | Webhooks only | `SIMULATOR`, `GENERIC_WEBHOOK`, `THIRD_PARTY_WEBHOOK` (`D-08`) verified; `D-04` Samsara (`samsara.adapter.ts`), `D-05` Geotab (`geotab.adapter.ts`), `D-06` Teltonika Codec 8/8E + loopback `TcpTelemetryGateway` + `redirect: 'error'` SSRF & pre-auth `handshakeTimeoutMs` (`10s`) unit-verified. Live OEM sandboxes (`D-04`/`D-05`), TLS/mTLS proxy, and physical hardware (`D-06`) remain `BLOCKED`; `SCOPE-LOCK-01` `DEFERRED`. |
+| **Documents & Malware Protection** | Partial (`6.5/10`) | **No** *(until `F-05`)* | SigV4 S3/MinIO (`2/2` CI specs) & magic-byte checks verified; `ClamAvTcpScanner` hardened (`8 KB` cap, `zPING`/`PONG` health probe -> `503`), **but** uploads stay fail-closed `QUARANTINED` (`403`) until live `clamd` (`F-05`) runs. |
+| **AI Fleet Assistant** | Good (`7.5/10`) | Deterministic only | Strong RBAC tool allowlist, `AUDIT-NEW-15` fixed (`x-goog-api-key` + quota charge). External `AI_API_KEY` (`H-01`) absent (`deterministic_tool` only). |
+| **Reports & Exports** | Partial (`6.5/10`) | **No** *(large fleets)* | `I-01`–`I-04` verified (`REPORT_MAX_ROWS`, S3 cleanup reaper); inline export worker scaling (`AUDIT-NEW-08`) remains future queue optimization. |
+| **Mobile App (`apps/mobile`)** | Early (`3/10`) | **No** | Expo Router + `OfflineActionQueue` pass `tsc --noEmit`, **but** `AUDIT-NEW-03`, `AUDIT-NEW-10`, and `J-02`–`J-05` remain open. |
+| **Notifications, Billing & Super Admin** | Early (`5/10`) | **No** | `K-02` RLS + `K-03` read-only `/admin` verified; `K-01` live SMTP `BLOCKED`, `K-04` billing missing. |
+| **Testing, Scale & Accessibility** | Moderate (`5/10`) | **No** | Strong `194` unit + `27/27` CI integration + real Chrome MapLibre WebGL smoke; **missing** Playwright E2E (`L-01`), measured load (`L-02`–`L-04`), and `axe-core` (`L-05`). |
+| **DevOps, Containers, KMS & Supply Chain** | Hardening in Progress (`7.5/10`) | **No** *(Run `#50` & pentest pending)* | `postcss@^8.5.35` & `vitest@^5.1.2` fixed (`full crit 0`), `.dockerignore`, pruned Dockerfiles, `KeyManagementProvider`/`v2` rotation, SHA-pinned CI + Trivy wired (`Run #49` caught Alpine/npm CVEs -> `apk upgrade` + stripped `npm`/`corepack`/`yarn` in `2026-12-24` Dockerfiles). Remaining: Run `#50` Trivy check, `tar`/`image-size` Expo upgrade, live Cloud KMS, external pentest (`M-05`), staging rollout (`M-06`). |
 
 ---
 
 ## 2. Hard Go-Live Blockers (Must Close Before Customer Launch)
 
-1. **`AUDIT-NEW-01`** — Atomic single-use token consumption (prevent TOCTOU replay).
-2. **`AUDIT-NEW-02` & `AUDIT-NEW-03`** — Web & mobile concurrent/startup refresh-token rotation bugs.
-3. **`AUDIT-NEW-04` & `AUDIT-NEW-06` + `K-01`** — TLS/AUTH SMTP relay + invitation delivery wired end-to-end.
-4. **`F-05`** — Live ClamAV daemon + verified EICAR quarantine test (plus prod S3/R2 bucket).
-5. **`M-05`** — Triage/remediate `3` high advisories (`tar`, `image-size`, `postcss`), pinned Trivy scan, and external OWASP API Top-10 pentest.
-6. **`AUDIT-NEW-08`** — Real BullMQ-backed bounded-RAM report exports + honest status + S3 cleanup.
-7. **`L-01` + `L-02`–`L-04` + `L-05`** — Full Playwright E2E, measured load/spatial/WS benchmarks, and accessibility pass.
-8. **`M-06`** — Provisioned cloud staging rollout, TLS, secret manager/KMS, off-host encrypted backups, and executed rollback drill.
-9. **Commercial Scope Gates (if promised at launch):** `D-04`–`D-06` (OEM/hardware), `K-04`/`AUDIT-NEW-09` (billing & subscription enforcement), `H-01` (live LLM key), `J-01`–`J-05` (mobile).
+1. **`M-05` (Trivy + Pentest + Mobile Advisories)** — Verify Trivy Run `#50` clean/triaged, resolve or owner-accept `tar`/`image-size`, and complete independent external OWASP API Top-10 pentest.
+2. **`F-05`** — Live ClamAV daemon (`clamd`) deployed + verified EICAR quarantine & CLEAN download test + prod S3/R2 bucket.
+3. **`KMS` (`AUDIT-NEW-23`)** — Provision managed cloud KMS CMK/adapter (`aws_kms`/`gcp_kms`/`azure_keyvault`) + encrypted DB backup storage.
+4. **`D-06` Proxy + `D-04`/`D-05`** — Terminate TLS/mTLS or private APN/VPN in front of TCP ingestion if enabling trackers; complete live OEM/hardware qualification.
+5. **`AUDIT-NEW-02` & `AUDIT-NEW-03`** — Web & mobile concurrent/startup refresh-token client mutexes.
+6. **`K-01` & `AUDIT-NEW-04`** — Live TLS/AUTH SMTP relay + invitation delivery wired end-to-end.
+7. **`AUDIT-NEW-08`** — BullMQ-backed streaming report exports for very large fleets.
+8. **`L-01` – `L-05`** — Full Playwright E2E, measured load/spatial/WS benchmarks, and accessibility pass.
+9. **`M-06`** — Provisioned cloud staging rollout, TLS ingress, secret manager, off-host encrypted backups, and executed rollback drill.
+10. **Governance** — Explicit Project Owner approval signatures for Phase C, Phase D Stage 2, and release readiness (`SCOPE-LOCK-01` remains `DEFERRED`).

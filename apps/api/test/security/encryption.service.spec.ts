@@ -87,14 +87,44 @@ describe('EncryptionService', () => {
     ).toThrow(/Unknown encryption key version/);
   });
 
-  it('fails closed when unprovisioned external KMS_PROVIDER is requested', () => {
+  it('fails closed when unprovisioned external KMS_PROVIDER is requested and verifies multi-key rotation & corrupt v2 payload rejection', () => {
     const prev = process.env.KMS_PROVIDER;
+    const prevKeyId = process.env.KMS_KEY_ID;
     try {
       process.env.KMS_PROVIDER = 'aws_kms';
+      delete process.env.KMS_KEY_ID;
+      expect(() => getSecurityConfig()).toThrow(/KMS_KEY_ID/);
+
+      process.env.KMS_KEY_ID = 'arn:aws:kms:us-east-1:000000000000:key/test';
       expect(() => getSecurityConfig()).toThrow(/aws_kms/);
     } finally {
       if (prev === undefined) delete process.env.KMS_PROVIDER;
       else process.env.KMS_PROVIDER = prev;
+      if (prevKeyId === undefined) delete process.env.KMS_KEY_ID;
+      else process.env.KMS_KEY_ID = prevKeyId;
     }
+
+    const k1 = Buffer.from('1111111111111111111111111111111111111111111111111111111111111111', 'hex');
+    const k2 = Buffer.from('2222222222222222222222222222222222222222222222222222222222222222', 'hex');
+    const k3 = Buffer.from('3333333333333333333333333333333333333333333333333333333333333333', 'hex');
+    const svc2 = new EncryptionService(new EnvKeyringProvider({ activeKeyId: 'k2', activeKey: k2, previousKeys: [{ keyId: 'k1', key: k1 }] }));
+    const c2 = svc2.encryptSecret('geotab-cred', 'org-1:GEOTAB');
+
+    const svc3 = new EncryptionService(
+      new EnvKeyringProvider({
+        activeKeyId: 'k3',
+        activeKey: k3,
+        previousKeys: [{ keyId: 'k2', key: k2 }, { keyId: 'k1', key: k1 }],
+      }),
+    );
+    expect(svc3.needsRotation(c2)).toBe(true);
+    const c3 = svc3.rotateEncryptedSecret(c2, 'org-1:GEOTAB');
+    expect(c3.startsWith('v2:k3:')).toBe(true);
+    expect(svc3.decryptSecret(c3, 'org-1:GEOTAB')).toBe('geotab-cred');
+
+    // Tampered auth tag must fail closed
+    const parts = c3.split(':');
+    parts[3] = '00'.repeat(16);
+    expect(() => svc3.decryptSecret(parts.join(':'), 'org-1:GEOTAB')).toThrow();
   });
 });

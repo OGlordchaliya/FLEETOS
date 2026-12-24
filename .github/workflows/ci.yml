@@ -258,7 +258,7 @@ jobs:
           ' || OVERALL_EXIT=$?
           exit "$OVERALL_EXIT"
 
-      - name: Verify non-root Dockerfiles, compose config, API & Web image builds, secret hygiene, and dependency audits (M-05)
+      - name: Verify non-root Dockerfiles, compose config, API & Web image builds, runtime smoke, secret hygiene, and dependency audits (M-05)
         run: |
           test -f .dockerignore
           grep -q "^USER node" apps/api/Dockerfile
@@ -281,6 +281,22 @@ jobs:
             fi
             echo "Verified ${IMG}: non-root uid=${UID_OUT}, zero .env/key files in /app."
           done
+          # Verify stripped fleetos-web runner image boots and serves HTTP 200 without npm/corepack installed
+          docker run -d --name fleetos-web-smoke -p 127.0.0.1:3199:3000 fleetos-web:ci-check
+          WEB_OK=0
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3199/ >/dev/null 2>&1; then
+              WEB_OK=1
+              break
+            fi
+            sleep 1
+          done
+          docker logs fleetos-web-smoke || true
+          docker rm -f fleetos-web-smoke >/dev/null 2>&1 || true
+          if [ "$WEB_OK" != "1" ]; then
+            echo "::error title=Web Container Boot Failed::fleetos-web:ci-check did not respond HTTP 200 on port 3000"
+            exit 1
+          fi
           node -e '
             const fs = require("node:fs");
             const { spawnSync } = require("node:child_process");
@@ -321,26 +337,31 @@ jobs:
             for (const [img, file] of targets) {
               const data = JSON.parse(fs.readFileSync(file, "utf8"));
               let crit = 0, high = 0, critFixed = 0, highFixed = 0;
-              const top = [];
+              const critList = [];
+              const highList = [];
               for (const r of data.Results || []) {
+                const kind = `${r.Type || r.Class || "unknown"}:${r.Target || ""}`;
                 for (const v of r.Vulnerabilities || []) {
+                  const label = `${v.VulnerabilityID}(${kind}:${v.PkgName}@${v.InstalledVersion}${v.FixedVersion ? "->" + v.FixedVersion : ":unfixed"})`;
                   if (v.Severity === "CRITICAL") {
                     crit++;
                     if (v.FixedVersion) critFixed++;
+                    if (critList.length < 15) critList.push(label);
                   } else if (v.Severity === "HIGH") {
                     high++;
                     if (v.FixedVersion) highFixed++;
-                  }
-                  if (top.length < 8) {
-                    top.push(`${v.VulnerabilityID}(${v.Severity}:${v.PkgName}@${v.InstalledVersion}${v.FixedVersion ? "->" + v.FixedVersion : ":unfixed"})`);
+                    if (highList.length < 15) highList.push(label);
                   }
                 }
               }
               totalCrit += crit;
               totalHigh += high;
               const line = `${img}: critical=${crit}(fixable=${critFixed}), high=${high}(fixable=${highFixed})`;
-              noticeParts.push(line + (top.length ? ` [${top.join(", ")}]` : ""));
+              const preview = [...critList, ...highList].slice(0, 12);
+              noticeParts.push(line + (preview.length ? ` [${preview.join(", ")}]` : ""));
               summaryLines.push(`- \`${img}\`: critical=${crit} (fixable=${critFixed}), high=${high} (fixable=${highFixed})`);
+              if (critList.length) summaryLines.push(`  - CRITICAL: ${critList.join(", ")}`);
+              if (highList.length) summaryLines.push(`  - HIGH sample: ${highList.join(", ")}`);
             }
             console.log(`::notice title=Trivy Scan Results::${noticeParts.join(" | ").slice(0, 1400)}`);
             if (process.env.GITHUB_STEP_SUMMARY) {

@@ -117,7 +117,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
     await this.authService.logout(auth, extractClientMeta(req));
-    res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+    this.clearRefreshCookie(res);
   }
 
   @Post('logout-all')
@@ -130,7 +130,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<{ revokedCount: number }> {
     const result = await this.authService.logoutAll(auth, extractClientMeta(req));
-    res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+    this.clearRefreshCookie(res);
     return result;
   }
 
@@ -152,7 +152,7 @@ export class AuthController {
   ): Promise<{ revoked: boolean }> {
     const result = await this.authService.revokeSessionById(auth, sessionId, extractClientMeta(req));
     if (result.revoked && sessionId === auth.sessionId) {
-      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+      this.clearRefreshCookie(res);
     }
     return result;
   }
@@ -247,6 +247,16 @@ export class AuthController {
       sameSite: 'lax',
       path: '/api/v1/auth',
       maxAge: security.jwtRefreshTtlDays * 86400 * 1000,
+    });
+  }
+
+  private clearRefreshCookie(res: Response): void {
+    const security = getSecurityConfig();
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      httpOnly: true,
+      secure: security.cookieSecure,
+      sameSite: 'lax',
+      path: '/api/v1/auth',
     });
   }
 }

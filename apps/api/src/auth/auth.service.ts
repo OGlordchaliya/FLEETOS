@@ -408,7 +408,11 @@ export class AuthService {
               userId: existingSession.userId,
             },
           },
-          include: {
+          select: {
+            status: true,
+            organization: {
+              select: { status: true },
+            },
             role: {
               include: {
                 permissions: { include: { permission: true } },
@@ -418,7 +422,11 @@ export class AuthService {
         }),
     );
 
-    if (!membership || membership.status !== MembershipStatus.ACTIVE) {
+    if (
+      !membership ||
+      membership.status !== MembershipStatus.ACTIVE ||
+      membership.organization.status === OrganizationStatus.SUSPENDED
+    ) {
       throw new ForbiddenException('Organization membership is no longer active.');
     }
 
@@ -426,10 +434,24 @@ export class AuthService {
     const nextRawRefreshToken = this.encryptionService.generateOpaqueToken();
     const nextHash = this.encryptionService.hashOpaqueToken(nextRawRefreshToken);
     const nextExpiresAt = new Date(Date.now() + security.jwtRefreshTtlDays * 86400 * 1000);
+    const now = new Date();
 
-    const rotatedSession = await this.prisma.runInTenantTransaction(
+    const rotationResult = await this.prisma.runInTenantTransaction(
       existingSession.activeOrganizationId,
       async (tx) => {
+        // Atomic single-use session claim closes concurrent /auth/refresh CWE-362 race conditions.
+        const claimed = await tx.userSession.updateMany({
+          where: {
+            id: existingSession.id,
+            revokedAt: null,
+            expiresAt: { gt: now },
+          },
+          data: { revokedAt: now },
+        });
+        if (claimed.count !== 1) {
+          return { reuseRaceDetected: true as const, nextSession: null };
+        }
+
         const nextSession = await tx.userSession.create({
           data: {
             userId: existingSession.userId,
@@ -441,16 +463,30 @@ export class AuthService {
           },
         });
 
-      await tx.userSession.update({
-        where: { id: existingSession.id },
-        data: {
-          revokedAt: new Date(),
-          replacedBySessionId: nextSession.id,
-        },
-      });
+        await tx.userSession.update({
+          where: { id: existingSession.id },
+          data: { replacedBySessionId: nextSession.id },
+        });
 
-      return nextSession;
-    });
+        return { reuseRaceDetected: false as const, nextSession };
+      },
+    );
+
+    if (rotationResult.reuseRaceDetected || !rotationResult.nextSession) {
+      await this.prisma.revokeAllUserSessions(existingSession.userId);
+      await this.auditService.record({
+        organizationId: existingSession.activeOrganizationId,
+        actorUserId: existingSession.userId,
+        action: 'AUTH_REFRESH_REUSE_DETECTED',
+        resourceType: 'UserSession',
+        resourceId: existingSession.id,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+      throw new UnauthorizedException('Refresh token reuse detected. All sessions revoked.');
+    }
+
+    const rotatedSession = rotationResult.nextSession;
 
     const role = membership.role.code as unknown as Role;
     const dbPermissions = membership.role.permissions.map(

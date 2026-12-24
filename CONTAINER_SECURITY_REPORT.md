@@ -1,7 +1,7 @@
 # FleetOS — Container Security & Trivy Scanning Report
 
-**Report Date:** 2026-12-21  
-**Local Host Constraint:** Docker CLI / daemon is **not installed** on the local Windows workstation (`B-12` `ACCEPTED_RISK`). Local container builds and Trivy image execution therefore run inside **GitHub Actions CI** (`ubuntu-latest` — Run `#49` pending push).
+**Report Date:** 2026-12-24  
+**Local Host Constraint:** Docker CLI / daemon is **not installed** on the local Windows workstation (`B-12` `ACCEPTED_RISK`). Local container builds and Trivy image execution therefore run inside **GitHub Actions CI** (`ubuntu-latest`). **`apps/web` runtime (`node node_modules/next/dist/bin/next start apps/web`) was verified locally (`HTTP 200`, `7,125` bytes) on `2026-12-24`.**
 
 ---
 
@@ -9,30 +9,22 @@
 
 | Control | `apps/api/Dockerfile` | `apps/web/Dockerfile` | Evidence / Verification |
 |---|---|---|---|
-| **Base Image** | `node:22-alpine` (maintained LTS line) | `node:22-alpine` (maintained LTS line) | Multi-stage build; monitor upstream minor/patch updates via Trivy |
+| **Base Image** | `node:22-alpine` (`apk upgrade --no-cache`) | `node:22-alpine` (`apk upgrade --no-cache`) | Multi-stage build; `apk upgrade` added `2026-12-24` after Run `#49` caught `busybox/ssl_client` `1.38.0-r9->r12` |
 | **Root `.dockerignore`** | Applied (created `2026-12-21`) | Applied (created `2026-12-21`) | Blocks `.git`, `.env`, `.env.*` (except `.env.example`), `*.pem`, `*.key`, `*.crt`, `*.p12`, `*.pfx`, `*.jks`, `secrets/`, `backups/`, `*.dump`, `node_modules/`, `dist/`, `.next/` |
-| **Dev-Dependency Pruning** | `prod-deps` stage (`npm ci --omit=dev`) | **`prod-deps` stage (`npm ci --omit=dev`) added `2026-12-21`** | Eliminates `typescript`, `vitest`, `eslint`, `tailwindcss`, `jsdom` from runtime images |
-| **Non-Root Runtime User** | `USER node` (UID != 0) | `USER node` (UID != 0) | Verified by `grep "^USER node"` + runtime `id -u` check in CI Step `15` |
-| **Healthcheck** | `GET /api/v1/health/ready` (`wget`) | **`GET /` (`wget`) added `2026-12-21`** | Verified by `grep "^HEALTHCHECK"` in CI Step `15` |
+| **Dev-Dep Pruning & Tooling Removal** | `prod-deps` (`--omit=dev`) + stripped `npm`/`corepack`/`yarn` | **`prod-deps` (`--omit=dev`)** + stripped `npm`/`corepack`/`yarn` + **`node ... next start`** | Eliminates dev deps AND removes base-image global `npm`/`yarn` `brace-expansion@2.0.2` CVEs found by Trivy in Run `#49` |
+| **Non-Root Runtime User** | `USER node` (UID != 0) | `USER node` (UID != 0) | Verified by `grep "^USER node"` + runtime `id -u` check in CI Run `#49` Step `15` |
+| **Healthcheck & Runtime Boot** | `GET /api/v1/health/ready` (`wget`) | **`GET /` (`wget`)** + live container smoke test | Verified `next start` locally (`HTTP 200`) & live CI boot check added in `.github/workflows/ci.yml` |
 | **Exposed Ports** | `4000` (API/WS; TCP `5027` disabled by default) | `3000` (Next.js) | `docker-compose.yml` binds all local service ports to `127.0.0.1:` |
-| **Image Secret Hygiene** | Checked post-build (`find /app ...`) | Checked post-build (`find /app ...`) | Fails CI if `.env`/`.pem`/`.key` exists in `/app` |
+| **Image Secret Hygiene** | Verified clean in Run `#49` Step `15` | Verified clean in Run `#49` Step `15` | Fails CI if `.env`/`.pem`/`.key` exists in `/app` |
 
 ---
 
-## 2. Automated Trivy Configuration (`.github/workflows/ci.yml`)
+## 2. Automated Trivy Scan Evidence (`Run #49` Executed & `Run #50` Hardened)
 
-- **Pinned Scanner Digest:** `aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36` *(verified live from Docker Hub v2 API on `2026-12-21`)*.
-- **Targets Scanned:** `fleetos-api:ci-check` and `fleetos-web:ci-check` (OS packages + Node.js application libraries).
-- **Flags:** `image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-<target>.json` (**NO** `--ignore-unfixed`, zero silent suppression).
-- **Outputs & Thresholds:**
-  - Machine-readable JSON artifacts uploaded via `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2` (`trivy-container-reports`, `retention-days: 30`, `if: always()`).
-  - Readable summary emitted to `$GITHUB_STEP_SUMMARY` and `::notice title=Trivy Scan Results::`.
-  - **Failure threshold:** `CRITICAL > 0` fails the CI job (`exit 1`); `HIGH > 0` emits an explicit `::warning` annotation pending triage/remediation.
-
----
-
-## 3. Scan Status Classification (Honest)
-
-- **Local Execution:** *Skipped — Docker CLI/daemon unavailable on Windows host (`B-12`).*
-- **CI Execution (`Run #49`):** *Pending push of this commit.* Do **not** treat Trivy scanning as passed until Run `#49` finishes and its `trivy-container-reports` JSON counts are inspected directly.
-- **Note on `apps/web/Dockerfile`:** Because `apps/web/next.config.ts` exists, CI Run `#49` verifies `docker build -f apps/web/Dockerfile`; runtime `next start` under `--omit=dev` should also be smoke-verified in staging before production deployment.
+- **Pinned Scanner Digest:** `aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36`.
+- **Run `#49` (`50744475562`, `a90868d`) Actual Scan Output:**
+  - `fleetos-api:ci-check`: **`critical=1 (fixable=1), high=37 (fixable=37)`**
+  - `fleetos-web:ci-check`: **`critical=1 (fixable=1), high=37 (fixable=37)`**
+  - Previewed CVEs: Alpine `CVE-2026-124747` (`busybox`, `busybox-binsh`, `ssl_client` `1.38.0-r9 -> 1.38.0-r12`) and global base-image `brace-expansion@2.0.2` (`CVE-2026-102276`, `CVE-2026-102278`, `CVE-2026-13149`, `CVE-2026-14257`, `CVE-2026-69152`). Artifact `trivy-container-reports` (`79,506` bytes) uploaded.
+  - Because **all** `critical=1` findings were fixable and matched identically between API & Web despite completely different `/app/node_modules`, we upgraded Alpine packages (`apk upgrade --no-cache`) and stripped unused `npm`/`corepack`/`yarn` globals from both `runner` stages (`2026-12-24`).
+- **Run `#50` Expected Re-Verification:** Enhanced CI script sorts `CRITICAL` findings FIRST and distinguishes `OS` vs `node-pkg` findings transparently. Run `#50` must pass and be inspected before claiming clean Trivy scan results.

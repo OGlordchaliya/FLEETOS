@@ -1,6 +1,6 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { OrganizationStatus, RoleCode, UserStatus } from '@prisma/client';
+import { MembershipStatus, OrganizationStatus, RoleCode, UserStatus } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { AuditService } from '../../src/audit/audit.service';
 import { AuthService } from '../../src/auth/auth.service';
@@ -207,6 +207,129 @@ describe('AuthService Security Flows', () => {
         { email: 'suspended@acme.com', password: 'any' },
         { ipAddress: null, userAgent: null },
       ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('AUDIT-NEW-25: detects concurrent refresh race via atomic updateMany claim and revokes all user sessions', async () => {
+    const revokeAllUserSessions = vi.fn().mockResolvedValue(2);
+    const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+    const createSession = vi.fn();
+
+    const prisma = {
+      findSessionByRefreshHash: vi.fn().mockResolvedValue({
+        id: 'session-race-1',
+        userId: 'user-race',
+        activeOrganizationId: 'org-1',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: {
+          id: 'user-race',
+          email: 'race@acme.com',
+          fullName: 'Race User',
+          phone: null,
+          mfaEnabled: false,
+          emailVerifiedAt: null,
+          isPlatformSuperAdmin: false,
+          status: UserStatus.ACTIVE,
+        },
+        activeOrganization: {
+          id: 'org-1',
+          name: 'Acme',
+          slug: 'acme',
+          timezone: 'UTC',
+          currency: 'USD',
+          distanceUnit: 'KM',
+        },
+      }),
+      runInTenantTransaction: vi.fn((_org: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          organizationMembership: {
+            findUnique: vi.fn().mockResolvedValue({
+              status: MembershipStatus.ACTIVE,
+              organization: { status: OrganizationStatus.ACTIVE },
+              role: { code: RoleCode.ORG_OWNER, permissions: [] },
+            }),
+          },
+          userSession: {
+            updateMany,
+            create: createSession,
+            update: vi.fn(),
+          },
+        }),
+      ),
+      revokeAllUserSessions,
+    } as unknown as PrismaService;
+
+    const authService = new AuthService(
+      prisma,
+      passwordService,
+      encryptionService,
+      jwtService,
+      { record: auditRecord } as unknown as AuditService,
+    );
+
+    await expect(
+      authService.refresh('concurrent-token', { ipAddress: '127.0.0.1', userAgent: 'vitest' }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    expect(createSession).not.toHaveBeenCalled();
+    expect(revokeAllUserSessions).toHaveBeenCalledWith('user-race');
+    expect(auditRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'AUTH_REFRESH_REUSE_DETECTED', resourceId: 'session-race-1' }),
+    );
+  });
+
+  it('AUDIT-NEW-26: denies refresh token rotation when active organization is SUSPENDED', async () => {
+    const prisma = {
+      findSessionByRefreshHash: vi.fn().mockResolvedValue({
+        id: 'session-susp-1',
+        userId: 'user-susp',
+        activeOrganizationId: 'org-suspended',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: {
+          id: 'user-susp',
+          email: 'u@suspended.com',
+          fullName: 'User',
+          phone: null,
+          mfaEnabled: false,
+          emailVerifiedAt: null,
+          isPlatformSuperAdmin: false,
+          status: UserStatus.ACTIVE,
+        },
+        activeOrganization: {
+          id: 'org-suspended',
+          name: 'Suspended Co',
+          slug: 'suspended',
+          timezone: 'UTC',
+          currency: 'USD',
+          distanceUnit: 'KM',
+        },
+      }),
+      runInTenantTransaction: vi.fn((_org: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          organizationMembership: {
+            findUnique: vi.fn().mockResolvedValue({
+              status: MembershipStatus.ACTIVE,
+              organization: { status: OrganizationStatus.SUSPENDED },
+              role: { code: RoleCode.ORG_OWNER, permissions: [] },
+            }),
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const authService = new AuthService(
+      prisma,
+      passwordService,
+      encryptionService,
+      jwtService,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+
+    await expect(
+      authService.refresh('valid-token-suspended-org', { ipAddress: '127.0.0.1', userAgent: 'vitest' }),
     ).rejects.toThrow(ForbiddenException);
   });
 });

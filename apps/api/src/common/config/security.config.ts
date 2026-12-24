@@ -19,6 +19,8 @@ export interface SecurityConfig {
 
 export type KmsProviderMode = 'local_env' | 'aws_kms' | 'gcp_kms' | 'azure_keyvault';
 
+const KMS_KEY_REF_PLACEHOLDER = 'CHANGE_ME';
+
 const KEY_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 const VALID_KMS_PROVIDERS = new Set<KmsProviderMode>([
   'local_env',
@@ -95,6 +97,12 @@ function resolveKmsProvider(): KmsProviderMode {
     );
   }
   if (raw !== 'local_env') {
+    const keyRef = process.env.KMS_KEY_ID?.trim();
+    if (!keyRef || keyRef.includes(KMS_KEY_REF_PLACEHOLDER)) {
+      throw new Error(
+        `Security configuration error: KMS_KEY_ID must be set when KMS_PROVIDER=${raw}, and live cloud KMS SDK/credentials remain unprovisioned.`,
+      );
+    }
     throw new Error(
       `Security configuration error: KMS_PROVIDER=${raw} is not yet integrated with a live cloud KMS SDK/account. Use local_env until KMS provisioning is completed.`,
     );
