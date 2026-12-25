@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { AlertCircle, CheckCircle2, Info, Loader2 } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 export function PageHeader({
   title,
@@ -13,10 +14,16 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 border-b border-[#e5e2dd] pb-5 sm:flex-row sm:items-end sm:justify-between">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
-        {description ? <p className="mt-1 text-sm text-slate-600">{description}</p> : null}
+        <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold tracking-[0.16em] text-stone-500 uppercase">
+          <span className="inline-block h-1.5 w-1.5 rounded-full bg-red-500" />
+          <span>FleetOS Telemetry Workspace</span>
+        </div>
+        <h1 className="font-cal-sans text-2xl tracking-tight text-[#111111] sm:text-3xl">
+          {title}
+        </h1>
+        {description ? <p className="mt-1 text-sm text-stone-600">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -28,19 +35,26 @@ export function Panel({
   subtitle,
   rightAction,
   children,
+  className,
 }: {
   title?: string;
   subtitle?: string;
   rightAction?: React.ReactNode;
   children: React.ReactNode;
+  className?: string;
 }) {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white shadow-xs">
+    <section
+      className={cn(
+        'rounded-2xl border border-[#e5e2dd] bg-white shadow-[0_1px_2px_rgba(17,17,17,0.04)] transition-shadow duration-300 hover:shadow-[0_8px_24px_rgba(17,17,17,0.05)]',
+        className,
+      )}
+    >
       {title || rightAction ? (
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-[#f0ede9] px-5 py-4">
           <div>
-            {title ? <h2 className="text-sm font-semibold text-slate-900">{title}</h2> : null}
-            {subtitle ? <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p> : null}
+            {title ? <h2 className="text-sm font-semibold text-[#111111]">{title}</h2> : null}
+            {subtitle ? <p className="mt-0.5 text-xs text-stone-500">{subtitle}</p> : null}
           </div>
           {rightAction ? <div>{rightAction}</div> : null}
         </div>
@@ -62,20 +76,20 @@ export function KpiCard({
   tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'info';
 }) {
   const accentMap = {
-    neutral: 'border-l-slate-400',
+    neutral: 'border-l-stone-400',
     success: 'border-l-emerald-500',
     warning: 'border-l-amber-500',
-    danger: 'border-l-rose-500',
-    info: 'border-l-sky-600',
+    danger: 'border-l-red-500',
+    info: 'border-l-[#111111]',
   };
 
   return (
     <div
-      className={`rounded-xl border border-slate-200 border-l-4 ${accentMap[tone]} bg-white p-4 shadow-xs`}
+      className={`rounded-2xl border border-[#e5e2dd] border-l-4 ${accentMap[tone]} bg-white p-4 shadow-[0_1px_2px_rgba(17,17,17,0.04)]`}
     >
-      <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">{label}</p>
-      <p className="mt-2 text-2xl font-bold text-slate-900">{value}</p>
-      {hint ? <p className="mt-1 text-xs text-slate-500">{hint}</p> : null}
+      <p className="text-[11px] font-semibold tracking-wider text-stone-500 uppercase">{label}</p>
+      <p className="font-cal-sans mt-2 text-2xl text-[#111111] tabular-nums">{value}</p>
+      {hint ? <p className="mt-1 text-xs text-stone-500">{hint}</p> : null}
     </div>
   );
 }
@@ -83,11 +97,11 @@ export function KpiCard({
 export type BadgeTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
 
 const BADGE_CLASSES: Record<BadgeTone, string> = {
-  neutral: 'bg-slate-100 text-slate-700 border-slate-200',
+  neutral: 'bg-stone-100 text-stone-700 border-stone-200',
   success: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   warning: 'bg-amber-50 text-amber-800 border-amber-200',
-  danger: 'bg-rose-50 text-rose-700 border-rose-200',
-  info: 'bg-sky-50 text-sky-700 border-sky-200',
+  danger: 'bg-red-50 text-red-700 border-red-200',
+  info: 'bg-[#111111] text-white border-[#111111]',
 };
 
 export function inferStatusTone(status: string): BadgeTone {
@@ -122,9 +136,9 @@ export function ErrorBanner({ message }: { message: string }) {
   return (
     <div
       role="alert"
-      className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+      className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
     >
-      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
       <span>{message}</span>
     </div>
   );
@@ -134,7 +148,7 @@ export function SuccessBanner({ message }: { message: string }) {
   return (
     <div
       role="status"
-      className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+      className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
     >
       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
       <span>{message}</span>
@@ -144,8 +158,8 @@ export function SuccessBanner({ message }: { message: string }) {
 
 export function InfoBanner({ message }: { message: string }) {
   return (
-    <div className="flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
-      <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
+    <div className="flex items-start gap-2.5 rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-4 py-3 text-sm text-[#111111]">
+      <Info className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
       <span>{message}</span>
     </div>
   );
@@ -153,8 +167,8 @@ export function InfoBanner({ message }: { message: string }) {
 
 export function LoadingState({ label = 'Loading fleet data...' }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center gap-2.5 py-12 text-sm text-slate-600">
-      <Loader2 className="h-5 w-5 animate-spin text-sky-600" />
+    <div className="flex items-center justify-center gap-2.5 py-12 text-sm text-stone-600">
+      <Loader2 className="h-5 w-5 animate-spin text-red-500" />
       <span>{label}</span>
     </div>
   );
@@ -170,9 +184,9 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-10 text-center">
-      <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-      <p className="mx-auto mt-1 max-w-md text-xs text-slate-600">{description}</p>
+    <div className="rounded-2xl border border-dashed border-[#d6d1ca] bg-[#faf9f7] px-6 py-10 text-center">
+      <h3 className="text-sm font-semibold text-[#111111]">{title}</h3>
+      <p className="mx-auto mt-1 max-w-md text-xs text-stone-600">{description}</p>
       {action ? <div className="mt-4 flex justify-center">{action}</div> : null}
     </div>
   );
@@ -183,19 +197,21 @@ export function Button({
   type = 'button',
   disabled,
   onClick,
+  className,
   children,
 }: {
   variant?: 'primary' | 'secondary' | 'danger';
   type?: 'button' | 'submit';
   disabled?: boolean;
   onClick?: () => void;
+  className?: string;
   children: React.ReactNode;
 }) {
   const styles = {
-    primary: 'bg-sky-700 text-white hover:bg-sky-800 focus-visible:ring-sky-600',
+    primary: 'bg-[#111111] text-white hover:bg-red-500 focus-visible:ring-red-500',
     secondary:
-      'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 focus-visible:ring-slate-400',
-    danger: 'bg-rose-600 text-white hover:bg-rose-700 focus-visible:ring-rose-600',
+      'border border-[#dcd7d0] bg-white text-[#111111] hover:bg-[#f5f4f3] focus-visible:ring-stone-400',
+    danger: 'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600',
   };
 
   return (
@@ -203,7 +219,11 @@ export function Button({
       type={type}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${styles[variant]}`}
+      className={cn(
+        'inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+        styles[variant],
+        className,
+      )}
     >
       {children}
     </button>

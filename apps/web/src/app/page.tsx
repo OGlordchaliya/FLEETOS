@@ -8,7 +8,9 @@ import type {
   LiveVehicleTrackingView,
   TripView,
 } from '@fleetos/shared-types';
+import { ArrowUpRight } from 'lucide-react';
 import { FleetMapPanel } from '@/components/map/FleetMapPanel';
+import { ClipDiv } from '@/components/ui/ClipDiv';
 import {
   EmptyState,
   ErrorBanner,
@@ -68,12 +70,21 @@ export default function OverviewPage() {
         title="Fleet Overview"
         description={`Real-time database summary for ${session?.activeOrganization.name ?? 'Organization'}`}
         actions={
-          <Link
-            href="/live-tracking"
-            className="rounded-lg bg-sky-700 px-3.5 py-2 text-sm font-medium text-white hover:bg-sky-800"
-          >
-            Open Live Tracking
-          </Link>
+          <>
+            <Link
+              href="/integrations"
+              className="rounded-xl border border-[#dcd7d0] bg-white px-3.5 py-2 text-sm font-medium text-[#111111] transition hover:bg-stone-50"
+            >
+              GPS Providers
+            </Link>
+            <Link
+              href="/live-tracking"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-sm font-medium text-white transition hover:bg-red-500"
+            >
+              Open Live Tracking
+              <ArrowUpRight className="h-4 w-4" />
+            </Link>
+          </>
         }
       />
 
@@ -81,31 +92,58 @@ export default function OverviewPage() {
 
       {summary ? (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <KpiCard
-              label="Total Vehicles"
-              value={summary.vehicles.total}
-              hint={`${summary.vehicles.active} active | ${summary.vehicles.moving} moving | ${summary.vehicles.maintenance} maintenance`}
-              tone="info"
-            />
-            <KpiCard
-              label="Active Trips"
-              value={summary.trips.inProgress}
-              hint={`${summary.trips.plannedOrAssigned} planned | ${summary.trips.delayed} delayed | ${summary.trips.completed} completed`}
-              tone={summary.trips.delayed > 0 ? 'warning' : 'success'}
-            />
-            <KpiCard
-              label="Open Alerts"
-              value={summary.alerts.open}
-              hint={`${summary.alerts.critical} critical alerts`}
-              tone={summary.alerts.open > 0 ? 'danger' : 'success'}
-            />
-            <KpiCard
-              label="30-Day Fuel & Maint."
-              value={`${summary.fuelLast30Days.totalLiters} L`}
-              hint={`Fuel: ${summary.fuelLast30Days.totalCost} | Maint: ${summary.maintenanceLast30Days.totalCost}`}
-              tone={summary.fuelLast30Days.containsEstimatedData ? 'warning' : 'neutral'}
-            />
+          <div className="grid items-stretch gap-5 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <ClipDiv
+                imgSrc="/skiperv1/common/img_p11.png"
+                imgAlt="Active convoy operational command view"
+                className="aspect-[16/7] lg:w-full"
+                overlayClassName="bg-gradient-to-r from-black/80 via-black/45 to-black/15"
+                contentClassName="flex h-full flex-col items-start justify-between p-5 text-left sm:p-7"
+                priority
+              >
+                <div className="flex items-center gap-2 rounded-full border border-white/20 bg-black/50 px-3 py-1 text-[11px] font-semibold tracking-wider text-white uppercase backdrop-blur-sm">
+                  <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                  <span>Hover to Inspect Telemetry Surface</span>
+                </div>
+                <div className="mt-4">
+                  <h2 className="font-cal-sans text-2xl text-white sm:text-3xl">
+                    Active Convoy <span className="text-red-500">Command Center</span>
+                  </h2>
+                  <p className="mt-1 max-w-lg text-xs text-stone-200 sm:text-sm">
+                    {summary.vehicles.moving} vehicles moving · {summary.trips.inProgress} live
+                    dispatches · {summary.alerts.open} open alerts requiring review.
+                  </p>
+                </div>
+              </ClipDiv>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 lg:col-span-5">
+              <KpiCard
+                label="Total Vehicles"
+                value={summary.vehicles.total}
+                hint={`${summary.vehicles.active} active | ${summary.vehicles.moving} moving | ${summary.vehicles.maintenance} maint.`}
+                tone="info"
+              />
+              <KpiCard
+                label="Active Trips"
+                value={summary.trips.inProgress}
+                hint={`${summary.trips.plannedOrAssigned} planned | ${summary.trips.delayed} delayed`}
+                tone={summary.trips.delayed > 0 ? 'warning' : 'success'}
+              />
+              <KpiCard
+                label="Open Alerts"
+                value={summary.alerts.open}
+                hint={`${summary.alerts.critical} critical alerts`}
+                tone={summary.alerts.open > 0 ? 'danger' : 'success'}
+              />
+              <KpiCard
+                label="30-Day Fuel & Maint."
+                value={`${summary.fuelLast30Days.totalLiters} L`}
+                hint={`Fuel: ${summary.fuelLast30Days.totalCost} | Maint: ${summary.maintenanceLast30Days.totalCost}`}
+                tone={summary.fuelLast30Days.containsEstimatedData ? 'warning' : 'neutral'}
+              />
+            </div>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
@@ -117,20 +155,20 @@ export default function OverviewPage() {
               <div className="space-y-3 text-sm">
                 {[
                   ['Active', summary.vehicles.active, 'bg-emerald-500'],
-                  ['Moving', summary.vehicles.moving, 'bg-sky-500'],
-                  ['Stopped', summary.vehicles.stopped, 'bg-slate-400'],
+                  ['Moving', summary.vehicles.moving, 'bg-[#111111]'],
+                  ['Stopped', summary.vehicles.stopped, 'bg-stone-400'],
                   ['Maintenance', summary.vehicles.maintenance, 'bg-amber-500'],
-                  ['Inactive', summary.vehicles.inactive, 'bg-rose-500'],
+                  ['Inactive', summary.vehicles.inactive, 'bg-red-500'],
                 ].map(([label, count, barColor]) => {
                   const total = Math.max(1, summary.vehicles.total);
                   const pct = Math.round((Number(count) / total) * 100);
                   return (
                     <div key={String(label)}>
-                      <div className="flex justify-between text-xs font-medium text-slate-700">
+                      <div className="flex justify-between text-xs font-medium text-stone-700">
                         <span>{label}</span>
-                        <span>{count}</span>
+                        <span className="tabular-nums">{count}</span>
                       </div>
-                      <div className="mt-1 h-2 w-full rounded-full bg-slate-100">
+                      <div className="mt-1 h-2 w-full rounded-full bg-[#f5f4f3]">
                         <div
                           className={`h-2 rounded-full ${String(barColor)}`}
                           style={{ width: `${pct}%` }}
@@ -140,10 +178,13 @@ export default function OverviewPage() {
                   );
                 })}
               </div>
-              <div className="mt-5 border-t border-slate-100 pt-4 text-xs text-slate-600">
-                Drivers: <strong>{summary.drivers.available}</strong> available of{' '}
-                <strong>{summary.drivers.total}</strong> total | Upcoming maintenance:{' '}
-                <strong>{summary.maintenanceLast30Days.upcomingSchedulesCount}</strong>
+              <div className="mt-5 border-t border-[#f0ede9] pt-4 text-xs text-stone-600">
+                Drivers: <strong className="text-[#111111]">{summary.drivers.available}</strong>{' '}
+                available of <strong className="text-[#111111]">{summary.drivers.total}</strong>{' '}
+                total | Upcoming maintenance:{' '}
+                <strong className="text-[#111111]">
+                  {summary.maintenanceLast30Days.upcomingSchedulesCount}
+                </strong>
               </div>
             </Panel>
           </div>
@@ -152,7 +193,7 @@ export default function OverviewPage() {
             <Panel
               title="Recent Alerts"
               rightAction={
-                <Link href="/alerts" className="text-xs font-semibold text-sky-700 hover:underline">
+                <Link href="/alerts" className="text-xs font-semibold text-red-600 hover:underline">
                   View all
                 </Link>
               }
@@ -163,12 +204,12 @@ export default function OverviewPage() {
                   description="System and operational alerts will appear here when triggered."
                 />
               ) : (
-                <ul className="divide-y divide-slate-100 text-sm">
+                <ul className="divide-y divide-[#f0ede9] text-sm">
                   {alerts.map((a) => (
                     <li key={a.id} className="flex items-start justify-between gap-3 py-2.5">
                       <div>
-                        <p className="font-medium text-slate-900">{a.description}</p>
-                        <p className="text-xs text-slate-500">
+                        <p className="font-medium text-[#111111]">{a.description}</p>
+                        <p className="text-xs text-stone-500">
                           {a.type} · {new Date(a.triggeredAt).toLocaleString()}
                         </p>
                       </div>
@@ -182,7 +223,7 @@ export default function OverviewPage() {
             <Panel
               title="Recent Trips"
               rightAction={
-                <Link href="/trips" className="text-xs font-semibold text-sky-700 hover:underline">
+                <Link href="/trips" className="text-xs font-semibold text-red-600 hover:underline">
                   Manage trips
                 </Link>
               }
@@ -193,14 +234,14 @@ export default function OverviewPage() {
                   description="Create your first vehicle dispatch under Trips."
                 />
               ) : (
-                <ul className="divide-y divide-slate-100 text-sm">
+                <ul className="divide-y divide-[#f0ede9] text-sm">
                   {trips.map((t) => (
                     <li key={t.id} className="flex items-center justify-between gap-3 py-2.5">
                       <div>
-                        <p className="font-medium text-slate-900">
+                        <p className="font-medium text-[#111111]">
                           {t.origin} → {t.destination}
                         </p>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs text-stone-500">
                           Planned: {new Date(t.plannedDeparture).toLocaleString()}
                         </p>
                       </div>

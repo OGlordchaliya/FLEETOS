@@ -57,14 +57,16 @@ export default function ResetPasswordPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="flex items-center gap-2.5 text-sky-700">
-          <Truck className="h-6 w-6" />
-          <span className="text-lg font-bold tracking-tight text-slate-900">FleetOS</span>
+    <div className="flex min-h-screen items-center justify-center bg-[#f5f4f3] px-4 py-12">
+      <div className="w-full max-w-md rounded-3xl border border-[#e5e2dd] bg-white p-8 shadow-sm">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#111111] text-white">
+            <Truck className="h-5 w-5 text-red-500" />
+          </div>
+          <span className="font-cal-sans text-lg tracking-tight text-[#111111]">FleetOS</span>
         </div>
-        <h1 className="mt-4 text-xl font-bold text-slate-900">Reset your password</h1>
-        <p className="mt-1 text-sm text-slate-600">
+        <h1 className="font-cal-sans mt-4 text-2xl text-[#111111]">Reset your password</h1>
+        <p className="mt-1 text-sm text-stone-600">
           Request a single-use reset token or complete reset with an issued token.
         </p>
 
@@ -72,10 +74,10 @@ export default function ResetPasswordPage() {
           <button
             type="button"
             onClick={() => setStep('request')}
-            className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+            className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
               step === 'request'
-                ? 'border-sky-600 bg-sky-50 text-sky-800'
-                : 'border-slate-200 text-slate-600'
+                ? 'border-[#111111] bg-[#111111] text-white'
+                : 'border-[#e5e2dd] bg-[#faf9f7] text-stone-600 hover:bg-white'
             }`}
           >
             1. Request Token
@@ -83,10 +85,10 @@ export default function ResetPasswordPage() {
           <button
             type="button"
             onClick={() => setStep('confirm')}
-            className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+            className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
               step === 'confirm'
-                ? 'border-sky-600 bg-sky-50 text-sky-800'
-                : 'border-slate-200 text-slate-600'
+                ? 'border-[#111111] bg-[#111111] text-white'
+                : 'border-[#e5e2dd] bg-[#faf9f7] text-stone-600 hover:bg-white'
             }`}
           >
             2. Set New Password
@@ -100,7 +102,7 @@ export default function ResetPasswordPage() {
           {step === 'request' ? (
             <form onSubmit={handleRequest} className="space-y-4">
               <div>
-                <label htmlFor="reset-email" className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="reset-email" className="block text-xs font-semibold text-stone-700">
                   Work Email
                 </label>
                 <input
@@ -109,18 +111,18 @@ export default function ResetPasswordPage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-600 focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-3.5 py-2.5 text-sm text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
                   placeholder="manager@company.com"
                 />
               </div>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting} className="w-full py-2.5">
                 {submitting ? 'Submitting...' : 'Request Reset Token'}
               </Button>
             </form>
           ) : (
             <form onSubmit={handleConfirm} className="space-y-4">
               <div>
-                <label htmlFor="reset-token" className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="reset-token" className="block text-xs font-semibold text-stone-700">
                   Single-Use Reset Token
                 </label>
                 <input
@@ -131,11 +133,14 @@ export default function ResetPasswordPage() {
                   minLength={16}
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-600 focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-3.5 py-2.5 text-sm text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
                 />
               </div>
               <div>
-                <label htmlFor="reset-new-password" className="block text-xs font-semibold text-slate-700">
+                <label
+                  htmlFor="reset-new-password"
+                  className="block text-xs font-semibold text-stone-700"
+                >
                   New Password (min 12 characters)
                 </label>
                 <input
@@ -146,18 +151,18 @@ export default function ResetPasswordPage() {
                   minLength={12}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-600 focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-3.5 py-2.5 text-sm text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
                 />
               </div>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting} className="w-full py-2.5">
                 {submitting ? 'Updating...' : 'Reset Password'}
               </Button>
             </form>
           )}
         </div>
 
-        <p className="mt-6 text-center text-xs text-slate-600">
-          <Link href="/login" className="font-semibold text-sky-700 hover:underline">
+        <p className="mt-6 text-center text-xs text-stone-600">
+          <Link href="/login" className="font-semibold text-red-600 hover:underline">
             Return to Sign In
           </Link>
         </p>
