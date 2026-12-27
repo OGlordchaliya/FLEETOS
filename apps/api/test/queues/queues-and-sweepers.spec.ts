@@ -1007,4 +1007,66 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
     });
     expect(persistedStatus).toBe(PrismaDeviceConnectionStatus.OFFLINE);
   });
+
+  it('prevents unhandledRejection if waitUntilReady rejects after enqueue readiness timeout', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    const delayedReject = new Promise<void>((_, reject) => {
+      const t = setTimeout(() => reject(new Error('Late Redis waitUntilReady rejection after close')), 1_150);
+      t.unref?.();
+    });
+
+    const redisService = new RedisService({
+      driver: 'bullmq',
+      redisUrl: 'redis://127.0.0.1:6379/0',
+      concurrency: 1,
+      offlineSweeperCron: '*/2 * * * *',
+      webhookReceiptReaperCron: '*/15 * * * *',
+      workersEnabled: false,
+    });
+    const queueService = new TelemetryQueueService(
+      {} as PrismaService,
+      { record: vi.fn() } as unknown as AuditService,
+      redisService,
+    );
+
+    const fakeIngestQueue = {
+      waitUntilReady: vi.fn().mockReturnValue(delayedReject),
+      add: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    (queueService as unknown as { ingestQueue: unknown }).ingestQueue = fakeIngestQueue;
+
+    try {
+      await expect(
+        queueService.enqueueTelemetryBatch({
+          organizationId: orgId,
+          integrationConfigId: cfgId,
+          ingestProtocol: IngestProtocol.WEBHOOK,
+          queuedAt: new Date().toISOString(),
+          readings: [
+            {
+              deviceIdentifier: 'RACE-DEV-1',
+              latitude: 19.076,
+              longitude: 72.8777,
+              recordedAt: new Date().toISOString(),
+              dataSource: TelemetryDataSource.WEBHOOK,
+              isSimulated: false,
+            },
+          ],
+        }),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await queueService.onModuleDestroy();
+      await redisService.onModuleDestroy();
+    }
+  });
 });

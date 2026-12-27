@@ -104,8 +104,10 @@ export class RedisIoAdapter extends IoAdapter {
 
       let timeoutHandle: NodeJS.Timeout | undefined;
       try {
+        const connectPromise = Promise.all([pub.connect(), sub.connect()]);
+        connectPromise.catch(() => undefined);
         await Promise.race([
-          Promise.all([pub.connect(), sub.connect()]),
+          connectPromise,
           new Promise<never>((_, reject) => {
             timeoutHandle = setTimeout(
               () => reject(new Error(`Redis WS connect timed out after ${connectTimeoutMs}ms`)),
@@ -240,8 +242,10 @@ export class RedisIoAdapter extends IoAdapter {
             client.disconnect(false);
             return;
           }
+          const quitPromise = client.quit();
+          quitPromise.catch(() => undefined);
           await Promise.race([
-            client.quit(),
+            quitPromise,
             new Promise((resolve) => setTimeout(resolve, 1_500)),
           ]);
         } catch {

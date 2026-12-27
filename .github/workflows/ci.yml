@@ -232,11 +232,22 @@ jobs:
               total += t; passed += p; failed += f; pending += s; todo += td;
               if (!rep.success || f > 0 || s > 0 || td > 0 || r.status !== 0) {
                 anyFail = true;
+                let emittedError = false;
                 for (const suite of (rep.testResults || [])) {
+                  if (suite.status && suite.status !== "passed" && suite.message) {
+                    const sm = String(suite.message).replace(/[\r\n]+/g, " ").slice(0, 380);
+                    console.log(`::error title=Suite Error (${rel})::${sm}`);
+                    emittedError = true;
+                  }
                   for (const a of (suite.assertionResults || []).filter((x) => x.status === "failed")) {
                     const fm = String((a.failureMessages || [])[0] || "failed").replace(/[\r\n]+/g, " ").slice(0, 380);
                     console.log(`::error title=Spec Failed (${rel})::${a.fullName} :: ${fm}`);
+                    emittedError = true;
                   }
+                }
+                if (!emittedError) {
+                  const rawTail = `${r.stderr || ""}\n${r.stdout || ""}`.replace(/(?:\/\/[^:@\/\s]+:)[^@\/\s]+@/g, "//***:***@").replace(/[\r\n]+/g, " ").slice(-450);
+                  console.log(`::error title=Suite Non-Zero Exit (${rel} exit=${r.status} success=${Boolean(rep.success)})::${rawTail}`);
                 }
               }
               summary.push(`${rel}: ${p} passed, ${t - p} non-passed`);

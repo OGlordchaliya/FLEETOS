@@ -137,11 +137,7 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     return base as ConnectionOptions;
   }
 
-  private ensureQueuesInitialized(): {
-    ingestQueue: Queue<TelemetryIngestJobPayload>;
-    dlqQueue: Queue<TelemetryDeadLetterJobPayload>;
-    sweeperQueue: Queue<MaintenanceSweeperJobPayload>;
-  } {
+  private ensureIngestQueue(): Queue<TelemetryIngestJobPayload> {
     const prefix = this.redisService.getConfig().queuePrefix;
     const prefixOpt = prefix ? { prefix } : {};
 
@@ -161,6 +157,13 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    return this.ingestQueue;
+  }
+
+  private ensureDlqQueue(): Queue<TelemetryDeadLetterJobPayload> {
+    const prefix = this.redisService.getConfig().queuePrefix;
+    const prefixOpt = prefix ? { prefix } : {};
+
     if (!this.dlqQueue) {
       this.dlqQueue = new Queue<TelemetryDeadLetterJobPayload>(TELEMETRY_DLQ_QUEUE, {
         connection: this.getConnectionOptions('queue-dlq'),
@@ -174,6 +177,13 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(`BullMQ DLQ error: ${sanitizeConnectionErrorMessage(err)}`);
       });
     }
+
+    return this.dlqQueue;
+  }
+
+  private ensureSweeperQueue(): Queue<MaintenanceSweeperJobPayload> {
+    const prefix = this.redisService.getConfig().queuePrefix;
+    const prefixOpt = prefix ? { prefix } : {};
 
     if (!this.sweeperQueue) {
       this.sweeperQueue = new Queue<MaintenanceSweeperJobPayload>(MAINTENANCE_SWEEPER_QUEUE, {
@@ -191,10 +201,18 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    return this.sweeperQueue;
+  }
+
+  private ensureQueuesInitialized(): {
+    ingestQueue: Queue<TelemetryIngestJobPayload>;
+    dlqQueue: Queue<TelemetryDeadLetterJobPayload>;
+    sweeperQueue: Queue<MaintenanceSweeperJobPayload>;
+  } {
     return {
-      ingestQueue: this.ingestQueue,
-      dlqQueue: this.dlqQueue,
-      sweeperQueue: this.sweeperQueue,
+      ingestQueue: this.ensureIngestQueue(),
+      dlqQueue: this.ensureDlqQueue(),
+      sweeperQueue: this.ensureSweeperQueue(),
     };
   }
 
@@ -237,13 +255,16 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const { ingestQueue } = this.ensureQueuesInitialized();
+      const ingestQueue = this.ensureIngestQueue();
       const enqueueTimeoutMs = process.env.NODE_ENV === 'test' ? 1_000 : 3_000;
       if (typeof ingestQueue.waitUntilReady === 'function') {
+        // Attach a fallback rejection handler before racing with timeout/close so losing waitUntilReady never emits UnhandledRejection.
+        const readyPromise = Promise.resolve(ingestQueue.waitUntilReady());
+        readyPromise.catch(() => undefined);
         let timeoutHandle: NodeJS.Timeout | undefined;
         try {
           await Promise.race([
-            ingestQueue.waitUntilReady(),
+            readyPromise,
             new Promise<never>((_, reject) => {
               timeoutHandle = setTimeout(
                 () => reject(new Error(`Redis queue readiness timed out after ${enqueueTimeoutMs}ms`)),
@@ -316,7 +337,7 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
 
     if (this.isAsyncIngestionEnabled() && this.redisService.isConfigured()) {
       try {
-        const { dlqQueue } = this.ensureQueuesInitialized();
+        const dlqQueue = this.ensureDlqQueue();
         await dlqQueue.add(JOB_DEAD_LETTER_EVENT, {
           deadLetterId: row.id,
           organizationId: input.organizationId,

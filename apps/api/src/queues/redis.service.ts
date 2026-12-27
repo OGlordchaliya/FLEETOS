@@ -114,13 +114,15 @@ export class RedisService implements OnModuleDestroy {
     const started = Date.now();
     let timeoutHandle: NodeJS.Timeout | undefined;
     try {
+      const pingPromise = (async () => {
+        if (client.status === 'wait') {
+          await client.connect();
+        }
+        return client.ping();
+      })();
+      pingPromise.catch(() => undefined);
       const response = await Promise.race([
-        (async () => {
-          if (client.status === 'wait') {
-            await client.connect();
-          }
-          return client.ping();
-        })(),
+        pingPromise,
         new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(() => reject(new Error('Redis ping timed out')), 2_500);
           timeoutHandle.unref?.();
@@ -163,8 +165,10 @@ export class RedisService implements OnModuleDestroy {
             client.disconnect(false);
             return;
           }
+          const quitPromise = client.quit();
+          quitPromise.catch(() => undefined);
           await Promise.race([
-            client.quit(),
+            quitPromise,
             new Promise((resolve) => setTimeout(resolve, 2_000)),
           ]);
         } catch {
