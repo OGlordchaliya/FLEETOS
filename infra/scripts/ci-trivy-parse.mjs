@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export function buildBlockedTrivySummary(imageName, reason) {
+export function buildBlockedTrivySummary(imageName, reason, scanStatus = 'BLOCKED') {
   return {
     image: imageName,
-    scanStatus: 'BLOCKED',
+    scanStatus,
     critical: null,
     high: null,
     fixableCritical: null,
@@ -16,8 +16,12 @@ export function buildBlockedTrivySummary(imageName, reason) {
 }
 
 export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
-  if (!trivyJson || !Array.isArray(trivyJson.Results)) {
-    return buildBlockedTrivySummary(imageName, `Invalid or empty Trivy JSON report (${reportFilename}).`);
+  if (!trivyJson || typeof trivyJson !== 'object' || Array.isArray(trivyJson) || !Array.isArray(trivyJson.Results)) {
+    return buildBlockedTrivySummary(
+      imageName,
+      `Invalid or malformed Trivy JSON report (${reportFilename}): missing Results array.`,
+      'INVALID_REPORT',
+    );
   }
 
   let critical = 0;
@@ -27,6 +31,13 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
   const findings = [];
 
   for (const result of trivyJson.Results) {
+    if (!result || typeof result !== 'object') {
+      return buildBlockedTrivySummary(
+        imageName,
+        `Invalid Trivy result item inside ${reportFilename}.`,
+        'INVALID_REPORT',
+      );
+    }
     const targetKind = `${result.Type || result.Class || 'unknown'}:${result.Target || ''}`;
     for (const vuln of result.Vulnerabilities || []) {
       const severity = String(vuln.Severity || '').toUpperCase();
@@ -82,15 +93,36 @@ function main() {
 
   let summary;
   if (mode === 'blocked') {
-    const reason = getArg('--reason') || 'Upstream image build failed or did not run.';
-    summary = buildBlockedTrivySummary(imageName, reason);
+    const reason = getArg('--reason') || 'Upstream image build or scanner step failed.';
+    summary = buildBlockedTrivySummary(imageName, reason, 'BLOCKED');
   } else {
     const reportPath = getArg('--report');
     if (!reportPath || !fs.existsSync(reportPath)) {
-      summary = buildBlockedTrivySummary(imageName, `Trivy JSON report not found at ${reportPath || '(unset)'}.`);
+      summary = buildBlockedTrivySummary(
+        imageName,
+        `Trivy JSON report not found at ${reportPath || '(unset)'}.`,
+        'MISSING_REPORT',
+      );
     } else {
-      const parsed = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-      summary = evaluateTrivyReport(imageName, parsed, path.basename(reportPath));
+      const raw = fs.readFileSync(reportPath, 'utf8');
+      if (!raw.trim()) {
+        summary = buildBlockedTrivySummary(
+          imageName,
+          `Trivy JSON report is empty (${path.basename(reportPath)}).`,
+          'INVALID_REPORT',
+        );
+      } else {
+        try {
+          const parsed = JSON.parse(raw);
+          summary = evaluateTrivyReport(imageName, parsed, path.basename(reportPath));
+        } catch (err) {
+          summary = buildBlockedTrivySummary(
+            imageName,
+            `Corrupted Trivy JSON report (${path.basename(reportPath)}): ${err instanceof Error ? err.message : String(err)}`,
+            'INVALID_REPORT',
+          );
+        }
+      }
     }
   }
 
@@ -98,9 +130,9 @@ function main() {
 
   const header = `#### Trivy Container Scan (\`${imageName}\`)`;
   const detailLine =
-    summary.scanStatus === 'BLOCKED'
-      ? `- **Status:** \`BLOCKED\` — ${summary.reason} (NEVER treated as CLEAN)`
-      : `- **Status:** \`${summary.scanStatus}\` | critical=${summary.critical} (fixable=${summary.fixableCritical}), high=${summary.high} (fixable=${summary.fixableHigh})`;
+    summary.scanStatus === 'PASS'
+      ? `- **Status:** \`PASS\` | critical=${summary.critical} (fixable=${summary.fixableCritical}), high=${summary.high} (fixable=${summary.fixableHigh})`
+      : `- **Status:** \`${summary.scanStatus}\` — ${summary.reason} (NEVER treated as CLEAN)`;
 
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${header}\n${detailLine}\n`);

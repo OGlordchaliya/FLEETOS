@@ -1,8 +1,8 @@
 # FleetOS — Security Test & Verification Report
 
-**Report Date:** 2026-12-24  
+**Report Date:** 2026-12-27  
 **Local Host Environment:** Windows, Node.js `v26.13.0` (`npm.cmd`); Docker/`psql`/`redis-server`/`minio`/`clamd` unavailable locally (`B-12` `ACCEPTED_RISK`).  
-**Latest Verified Live CI:** **Run `#54` (`51636871026`, `61aba79`)** — `5/7` isolated jobs `completed/success` (`app-verify` `27/27` live specs + `M-01`, API & Web Docker HTTP boot, Trivy `0/0` API & Web); `dependency-audit` & `release-gate` `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`).
+**Latest Completed Live CI:** **Run `#56` (`51750580906`, `43a56bb`)** — `5/7` isolated jobs `completed/success` (`app-verify` `27/27` live specs + `M-01`, API & Web Docker HTTP boot, Trivy `0/0` API & Web); `dependency-audit` & `release-gate` `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`). Local post-remediation suite **`task-7514`** passed `216` tests + `task-7522` strict audit (`exit 1`), awaiting **Run `#57`**.
 
 ---
 
@@ -10,20 +10,21 @@
 
 | Check / Suite | Exact Command / Task | Exit | Passed | Failed | Skipped | Notes |
 |---|---|---:|---:|---:|---:|---|
-| **Prisma Validate** | `prisma validate` (`task-7107`) | `0` | PASS | `0` | `0` | Placeholder `DATABASE_URL` |
-| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-7107`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
-| **ESLint** | `npm.cmd run lint` (`task-7107`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
-| **Production Builds** | `npm.cmd run build` (`task-7107`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**, `postcss@8.5.35`), `map-core`, `shared-types` |
-| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
-| **`next start` Local Smoke** | `node node_modules/next/dist/bin/next start apps/web -p 3199` | `0` | `HTTP 200` (`7,125` B) | `0` | `0` | Confirms zero `npm`/dev runtime dependency |
-| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-7107`) | `0` | `36` files / **`164` tests** | `0` | `10` files / **`27` tests** | Includes `ci-policy-gates.spec.ts` (`3/3`), `auth.service.spec.ts` (`7/7`), `oem-sync-security.spec.ts` (`5/5`) |
-| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-7107`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`, `1.88s`) |
-| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom@29.1.1`)** | `npm.cmd test` (`task-7107`) | `0` | `8` files / **`34` tests** | `0` | `0` | Verified under patched `jsdom@29.1.1` / `parse5@8.1.1` (`14.12s`) |
-| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-7107`) | `0` | `1` file / **`3` tests** | `0` | `0` | `215ms` |
-| **Combined Monorepo Total** | `task-7107` | **`0`** | **`46` files / `204` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally |
+| **Prisma Validate** | `prisma validate` (`task-7514`) | `0` | PASS | `0` | `0` | Placeholder `DATABASE_URL` |
+| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-7514`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
+| **ESLint** | `npm.cmd run lint` (`task-7514`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
+| **Production Builds** | `npm.cmd run build` (`task-7514`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**), `map-core`, `shared-types` |
+| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103` & CI `#54`–`#56`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
+| **Edge WebGL & 17-Route UI Audit** | `npm.cmd run smoke:maplibre` (`task-7346`) | `0` | `59/59` tiles + `21/21` routes | `0` | `0` | WebGL 2.0 `ok`, **`overflowPx: 0`**, `0` console/uncaught errors |
+| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-7514`) | `0` | `36` files / **`172` tests** | `0` | `10` files / **`27` tests** | Includes `ci-policy-gates.spec.ts` (**`10/10`**) & `tenant-rbac-guards.spec.ts` (**`6/6`**) |
+| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-7514`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`) |
+| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom@29.1.1`)** | `npm.cmd test` (`task-7514`) | `0` | `9` files / **`38` tests** | `0` | `0` | Includes `ClipDivAndDesignSystem.spec.tsx` (`4/4`) |
+| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-7514`) | `0` | `1` file / **`3` tests** | `0` | `0` | `225ms` |
+| **Combined Monorepo Total** | `task-7514` | **`0`** | **`47` files / `216` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#54`–`#56`) |
 
-### New / Expanded Security Regression Tests Verified (`2026-12-21` & `2026-12-24`)
-- `test/security/ci-policy-gates.spec.ts` (**`3/3`**): Enforces critical blocking, unapproved prod high blocking (`tar`/`image-size`), valid Project Owner exception acceptance with future expiry, expired exception rejection, and explicit `BLOCKED` Trivy propagation into `release-gate`.
+### New / Expanded Security Regression Tests Verified (`2026-12-27`, `task-7514`)
+- `test/security/ci-policy-gates.spec.ts` (**`10/10`**): Verifies ALL 12 `AUDIT-NEW-32` exception-matching safeguards (exact package, exact workspace, SemVer version & range matching, exact advisory ID set, expiry & calendar date checks, placeholder/agent approval ref rejection, missing justification/controls/reviewDate, critical unconditional block, duplicate ID/scope & malformed manifest blocks) PLUS all 15 `AUDIT-NEW-33` release-gate resilience scenarios (missing/empty/corrupted JSON, skipped/cancelled upstream jobs, critical/high vulns, multi-failure aggregation, real CLI `release-gate-decision.json` write).
+- `test/security/tenant-rbac-guards.spec.ts` (**`6/6`**): Verifies `AUDIT-NEW-34` fail-closed empty permission behavior on explicit non-system custom roles (`isSystem: false`) and `[?#]` query-string scrubbing in `TenantContextGuard` audit metadata.
 - `test/security/auth.service.spec.ts` (**`7/7`**): `AUDIT-NEW-25` concurrent refresh race atomic `updateMany`, `AUDIT-NEW-26` suspended org deny, `AUDIT-NEW-27` atomic `requestPasswordReset` user lock + prior token invalidation.
 - `apps/web/test/AuthContextSync.spec.tsx` (**`2/2`**) & `apps/web/test/ReportsPage.spec.tsx` (**`3/3`**): `AUDIT-NEW-02` single-flight `/auth/refresh` mutex + removal of duplicate export refresh call.
 - `apps/mobile/test/mobile-auth.spec.tsx` (**`3/3`**): `AUDIT-NEW-03` mobile concurrent/staggered `/auth/refresh` single-flight mutex, network timeout/error handling, and `MobileAuthProvider.hydrate()` token persistence.
@@ -33,7 +34,7 @@
 - `test/gps/teltonika-tcp-gateway.spec.ts` (**`8/8`**): pre-auth `handshakeTimeoutMs` (`10s`) + prod non-loopback guard + durability tests.
 - Preserved Phase D Stage 2 regressions: `samsara-adapter.spec.ts` (`6/6`), `geotab-adapter.spec.ts` (`5/5`), `protocol-ingestion.spec.ts` (`5/5`), `integration-onboarding.spec.ts` (`6/6`), `IntegrationsPage.spec.tsx` (`6/6`).
 
-### Live `npm audit` & Policy Script Results (`task-7046` & `task-7081`, `2026-12-24`)
+### Live `npm audit` & Policy Script Results (`task-7522`, `2026-12-27`)
 - **Production (`--omit=dev`):** `critical: 0`, `high: 2` (`tar@7.5.24`, `image-size@1.2.1` — `@fleetos/mobile`), `moderate: 19`, `total: 21` (**`BLOCKED` exit `1` in `ci-dependency-audit.mjs` until remediated or owner-approved**).
 - **Per-Workspace Prod:** `@fleetos/api` (`0 crit / 0 high / 3 mod`), `@fleetos/web` (`0/0/0`), `@fleetos/shared-types` (`0/0/0`), `@fleetos/map-core` (`0/0/0`), `@fleetos/mobile` (`0 crit / 2 high / 17 mod`).
 - **Full (incl. dev):** `critical: 0`, `high: 2` (**`devOnlyHighOrCrit: 0`** after upgrading `jsdom@^29.1.1` / `parse5@8.1.1`), `moderate: 20`, `total: 22`.
@@ -50,7 +51,7 @@ Every locally skipped test resides inside `apps/api/test/integration/*.integrati
 
 ---
 
-## 3. Live GitHub Actions Run `#54` Verification (`51636871026` on `61aba79`)
+## 3. Live GitHub Actions Runs `#54`–`#56` Verification (Latest Completed: `#56` / `51750580906` on `43a56bb`)
 
 | Job | Job ID | Outcome | Verified Evidence |
 |---|---|---|---|

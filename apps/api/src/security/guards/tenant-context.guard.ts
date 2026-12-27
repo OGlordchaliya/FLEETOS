@@ -54,6 +54,8 @@ export class TenantContextGuard implements CanActivate {
       });
     }
 
+    const safeAuditPath = (request.url ?? '').split(/[?#]/)[0] || '/';
+
     if (headerOrgId && headerOrgId !== claims.orgId && !claims.isSuperAdmin) {
       await this.auditService.record({
         organizationId: claims.orgId,
@@ -61,7 +63,7 @@ export class TenantContextGuard implements CanActivate {
         action: 'TENANT_ISOLATION_VIOLATION_ATTEMPT',
         resourceType: 'Organization',
         resourceId: headerOrgId,
-        metadata: { sessionOrgId: claims.orgId, attemptedOrgId: headerOrgId, path: request.url },
+        metadata: { sessionOrgId: claims.orgId, attemptedOrgId: headerOrgId, path: safeAuditPath },
         ipAddress: request.ip ?? null,
         userAgent: request.headers['user-agent'] ?? null,
       });
@@ -84,7 +86,7 @@ export class TenantContextGuard implements CanActivate {
         action: 'SUPER_ADMIN_TENANT_ACCESS',
         resourceType: 'Organization',
         resourceId: targetOrganizationId,
-        metadata: { sessionOrgId: claims.orgId, targetOrganizationId, path: request.url },
+        metadata: { sessionOrgId: claims.orgId, targetOrganizationId, path: safeAuditPath },
         ipAddress: request.ip ?? null,
         userAgent: request.headers['user-agent'] ?? null,
       });
@@ -111,6 +113,7 @@ export class TenantContextGuard implements CanActivate {
             role: {
               select: {
                 code: true,
+                isSystem: true,
                 permissions: {
                   select: {
                     permission: {
@@ -140,7 +143,11 @@ export class TenantContextGuard implements CanActivate {
       (rp) => rp.permission.code as PermissionCode,
     );
     const permissions =
-      dbPermissions.length > 0 ? dbPermissions : getPermissionsForRole(role);
+      dbPermissions.length > 0
+        ? dbPermissions
+        : membership.role.isSystem === false
+          ? []
+          : getPermissionsForRole(role);
 
     request.auth = {
       userId: claims.sub,

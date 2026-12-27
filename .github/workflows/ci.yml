@@ -306,12 +306,21 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Prepare report directory
+        run: mkdir -p /tmp/audit-reports
+
       - name: Install lockfile dependencies
+        id: install_deps
         run: npm ci
 
       - name: Execute independent workspace and root dependency audits & severity gate
         id: audit_policy
+        if: ${{ !cancelled() && steps.install_deps.outcome == 'success' }}
         run: node infra/scripts/ci-dependency-audit.mjs --out-dir /tmp/audit-reports
+
+      - name: Record BLOCKED dependency audit when dependency installation fails
+        if: ${{ !cancelled() && steps.install_deps.outcome != 'success' }}
+        run: node infra/scripts/ci-dependency-audit.mjs --out-dir /tmp/audit-reports --mode blocked --reason "Dependency installation step outcome was ${{ steps.install_deps.outcome }}"
 
       - name: Upload dependency audit JSON reports
         if: ${{ !cancelled() }}
@@ -479,7 +488,11 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Prepare API Trivy report directory
+        run: mkdir -p /tmp/trivy-api-reports /tmp/trivy-cache
+
       - name: Download built API image
+        id: download_api_image
         if: ${{ needs.build-api-image.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -487,20 +500,25 @@ jobs:
           path: /tmp/api-image
 
       - name: Scan API image with pinned Trivy (aquasec/trivy:0.77.0)
-        if: ${{ needs.build-api-image.result == 'success' }}
+        id: trivy_api_scan
+        if: ${{ needs.build-api-image.result == 'success' && steps.download_api_image.outcome == 'success' }}
         run: |
-          mkdir -p /tmp/trivy-api-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-api-reports /tmp/trivy-cache
+          chmod 777 /tmp/trivy-api-reports /tmp/trivy-cache
           gunzip -c /tmp/api-image/fleetos-api-image.tar.gz | docker load
           TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-api-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-api.json "fleetos-api:ci-${{ github.run_id }}"
 
       - name: Enforce API Trivy HIGH/CRITICAL policy gate
-        if: ${{ needs.build-api-image.result == 'success' }}
+        id: trivy_api_parse
+        if: ${{ needs.build-api-image.result == 'success' && steps.trivy_api_scan.outcome == 'success' }}
         run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-api:ci-${{ github.run_id }}" --report /tmp/trivy-api-reports/trivy-api.json --summary-out /tmp/trivy-api-reports/trivy-api-summary.json
 
-      - name: Record BLOCKED API scan when build failed
-        if: ${{ !cancelled() && needs.build-api-image.result != 'success' }}
-        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-api:ci-${{ github.run_id }}" --mode blocked --reason "build-api-image outcome was ${{ needs.build-api-image.result }}" --summary-out /tmp/trivy-api-reports/trivy-api-summary.json
+      - name: Record BLOCKED API scan when build or scanner failed
+        if: ${{ !cancelled() && (needs.build-api-image.result != 'success' || steps.download_api_image.outcome != 'success' || steps.trivy_api_scan.outcome != 'success') }}
+        run: |
+          if [ ! -f /tmp/trivy-api-reports/trivy-api-summary.json ]; then
+            node infra/scripts/ci-trivy-parse.mjs --image "fleetos-api:ci-${{ github.run_id }}" --mode blocked --reason "build=${{ needs.build-api-image.result }}, download=${{ steps.download_api_image.outcome }}, scan=${{ steps.trivy_api_scan.outcome }}" --summary-out /tmp/trivy-api-reports/trivy-api-summary.json
+          fi
 
       - name: Upload Trivy API reports
         if: ${{ !cancelled() }}
@@ -526,7 +544,11 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Prepare Web Trivy report directory
+        run: mkdir -p /tmp/trivy-web-reports /tmp/trivy-cache
+
       - name: Download built Web image
+        id: download_web_image
         if: ${{ needs.build-web-image.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -534,20 +556,25 @@ jobs:
           path: /tmp/web-image
 
       - name: Scan Web image with pinned Trivy (aquasec/trivy:0.77.0)
-        if: ${{ needs.build-web-image.result == 'success' }}
+        id: trivy_web_scan
+        if: ${{ needs.build-web-image.result == 'success' && steps.download_web_image.outcome == 'success' }}
         run: |
-          mkdir -p /tmp/trivy-web-reports /tmp/trivy-cache && chmod 777 /tmp/trivy-web-reports /tmp/trivy-cache
+          chmod 777 /tmp/trivy-web-reports /tmp/trivy-cache
           gunzip -c /tmp/web-image/fleetos-web-image.tar.gz | docker load
           TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-web-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-web.json "fleetos-web:ci-${{ github.run_id }}"
 
       - name: Enforce Web Trivy HIGH/CRITICAL policy gate
-        if: ${{ needs.build-web-image.result == 'success' }}
+        id: trivy_web_parse
+        if: ${{ needs.build-web-image.result == 'success' && steps.trivy_web_scan.outcome == 'success' }}
         run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-web:ci-${{ github.run_id }}" --report /tmp/trivy-web-reports/trivy-web.json --summary-out /tmp/trivy-web-reports/trivy-web-summary.json
 
-      - name: Record BLOCKED Web scan when build failed
-        if: ${{ !cancelled() && needs.build-web-image.result != 'success' }}
-        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-web:ci-${{ github.run_id }}" --mode blocked --reason "build-web-image outcome was ${{ needs.build-web-image.result }}" --summary-out /tmp/trivy-web-reports/trivy-web-summary.json
+      - name: Record BLOCKED Web scan when build or scanner failed
+        if: ${{ !cancelled() && (needs.build-web-image.result != 'success' || steps.download_web_image.outcome != 'success' || steps.trivy_web_scan.outcome != 'success') }}
+        run: |
+          if [ ! -f /tmp/trivy-web-reports/trivy-web-summary.json ]; then
+            node infra/scripts/ci-trivy-parse.mjs --image "fleetos-web:ci-${{ github.run_id }}" --mode blocked --reason "build=${{ needs.build-web-image.result }}, download=${{ steps.download_web_image.outcome }}, scan=${{ steps.trivy_web_scan.outcome }}" --summary-out /tmp/trivy-web-reports/trivy-web-summary.json
+          fi
 
       - name: Upload Trivy Web reports
         if: ${{ !cancelled() }}
@@ -579,7 +606,13 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Prepare report staging directory
+        if: ${{ !cancelled() }}
+        run: mkdir -p /tmp/gate-reports /tmp/release-gate
+
       - name: Download security audit and container scan reports
+        id: download_reports
+        if: ${{ !cancelled() }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: '*-reports'
@@ -587,6 +620,7 @@ jobs:
           merge-multiple: false
 
       - name: Evaluate final mandatory release gate
+        if: ${{ !cancelled() }}
         env:
           RESULT_APP_VERIFY: ${{ needs.app-verify.result }}
           RESULT_DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
@@ -594,6 +628,7 @@ jobs:
           RESULT_BUILD_WEB_IMAGE: ${{ needs.build-web-image.result }}
           RESULT_TRIVY_API: ${{ needs.trivy-api.result }}
           RESULT_TRIVY_WEB: ${{ needs.trivy-web.result }}
+          RESULT_DOWNLOAD_REPORTS: ${{ steps.download_reports.outcome }}
         run: node infra/scripts/ci-release-gate.mjs /tmp/gate-reports /tmp/release-gate/release-gate-decision.json
 
       - name: Upload release gate decision artifact

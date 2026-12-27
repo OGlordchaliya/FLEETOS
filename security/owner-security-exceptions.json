@@ -1,13 +1,14 @@
 {
   "schemaVersion": "1.0.0",
-  "policyNote": "High-severity production vulnerabilities BLOCK RELEASE unless explicitly risk-accepted by the Project Owner with non-empty ownerApprovalRef, future ISO expiresAt, approvedByOwner=true, compensating controls, exposure assessment, and linked Master Issue Register ID. Automated agents MUST NOT set approvedByOwner=true.",
+  "policyNote": "High-severity production vulnerabilities BLOCK RELEASE unless explicitly risk-accepted by the Project Owner with approvedByOwner=true, exact workspace, exact package, exact installedVersion / approvedVersionRange, complete advisoryIds coverage, non-empty ownerApprovalRef, future ISO expiresAt, valid reviewDate, exposureAssessment, businessJustification, and compensatingControls. Automated agents MUST NOT set approvedByOwner=true.",
   "exceptions": [
     {
       "id": "EXC-MOBILE-TAR-001",
-      "issueRegisterId": "M-05",
+      "issueRegisterId": "AUDIT-NEW-31",
       "workspace": "@fleetos/mobile",
       "package": "tar",
       "installedVersion": "7.5.24",
+      "approvedVersionRange": "<=8.0.1",
       "advisoryIds": [
         "GHSA-25mm-r35j-6hgm",
         "GHSA-mhqm-9wj8-w7r4",
@@ -37,19 +38,20 @@
       "expiresAt": null,
       "reviewDate": "2027-01-15",
       "exposureAssessment": "Transitive inside @fleetos/mobile -> expo@53.0.27 -> @expo/cli@0.24.24 (developer CLI packaging/archive extraction). Zero presence in @fleetos/api or @fleetos/web production containers.",
-      "businessJustification": "Patched tar (>=8.0.2) requires multi-major Expo SDK 55+/58+ migration and mobile native EAS verification (J-05).",
+      "businessJustification": "Patched @expo/cli replacement (multitars in expo@55+) requires multi-major Expo SDK 55+/58+ migration alongside Android/iOS native verification (J-05).",
       "compensatingControls": [
         "Do not process untrusted .tar archives through @expo/cli",
         "@fleetos/mobile excluded completely from API and Web container images",
-        "Upgrade scheduled alongside Expo SDK 55+/58+ native build setup (J-05, M-05)"
+        "Upgrade scheduled alongside Expo SDK 55+/58+ native build setup (J-05, AUDIT-NEW-31)"
       ]
     },
     {
       "id": "EXC-MOBILE-IMGSIZE-001",
-      "issueRegisterId": "M-05",
+      "issueRegisterId": "AUDIT-NEW-31",
       "workspace": "@fleetos/mobile",
       "package": "image-size",
       "installedVersion": "1.2.1",
+      "approvedVersionRange": ">=0.6.3 <=2.0.2",
       "advisoryIds": [
         "GHSA-5p2g-fcmc-qvqq",
         "GHSA-w3rx-r6r6-pgpr"
@@ -60,11 +62,11 @@
       "expiresAt": null,
       "reviewDate": "2027-01-15",
       "exposureAssessment": "Transitive inside @fleetos/mobile -> react-native@0.79.2 -> @react-native/community-cli-plugin@0.79.2 -> metro@0.82.5 (local developer image asset sizing). Zero presence in @fleetos/api or @fleetos/web production containers.",
-      "businessJustification": "Patched image-size (>=2.0.3) requires React Native 0.89+ / Metro 0.88+ major upgrade.",
+      "businessJustification": "All Metro versions 0.82.5–0.87.0 pin image-size@^1.0.2; removal requires Metro >=0.88.0 / React Native 0.89.1 (Expo SDK 58+) migration with Android/iOS native build verification (J-05).",
       "compensatingControls": [
         "Restrict Metro asset resolution to version-controlled repository image files only",
         "@fleetos/mobile excluded completely from API and Web container images",
-        "Upgrade scheduled alongside Expo SDK / React Native major migration (J-05, M-05)"
+        "Upgrade scheduled alongside Expo SDK 58 / React Native 0.89+ native verification (J-05, AUDIT-NEW-31)"
       ]
     }
   ]

@@ -120,7 +120,7 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
 
     const guard = new TenantContextGuard(reflector, prisma, auditService);
     const req: Partial<AuthenticatedExpressRequest> = {
-      url: '/api/v1/organizations/members',
+      url: '/api/v1/organizations/members?token=secret-query-param',
       ip: '127.0.0.1',
       headers: {
         'x-organization-id': '22222222-2222-2222-2222-222222222222',
@@ -141,8 +141,53 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
         action: 'TENANT_ISOLATION_VIOLATION_ATTEMPT',
         organizationId: '11111111-1111-1111-1111-111111111111',
         actorUserId: 'user-a',
+        metadata: expect.objectContaining({
+          path: '/api/v1/organizations/members',
+        }),
       }),
     );
+  });
+
+  it('TenantContextGuard does NOT grant default permissions to explicit custom non-system roles with empty permissions', async () => {
+    const reflector = {
+      getAllAndOverride: vi.fn().mockReturnValue(false),
+    } as unknown as Reflector;
+    const prisma = {
+      runInTenantTransaction: vi.fn((_orgId: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          organizationMembership: {
+            findUnique: vi.fn().mockResolvedValue({
+              status: MembershipStatus.ACTIVE,
+              organization: {
+                id: '11111111-1111-4111-8111-111111111111',
+                status: OrganizationStatus.ACTIVE,
+              },
+              role: {
+                code: RoleCode.ORG_ADMIN,
+                isSystem: false,
+                permissions: [],
+              },
+            }),
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const guard = new TenantContextGuard(reflector, prisma, { record: vi.fn() } as unknown as AuditService);
+    const req: Partial<AuthenticatedExpressRequest> = {
+      url: '/api/v1/vehicles',
+      headers: {},
+      jwtClaims: {
+        sub: 'user-custom',
+        sid: 'sess-custom',
+        orgId: '11111111-1111-4111-8111-111111111111',
+        email: 'custom@org-a.com',
+        isSuperAdmin: false,
+        tokenType: 'access',
+      },
+    };
+    const allowed = await guard.canActivate(createMockContext(req));
+    expect(allowed).toBe(true);
+    expect(req.auth?.permissions).toEqual([]);
   });
 
   it('TenantContextGuard attaches verified AuthContext for active tenant member and audits super-admin switch', async () => {
