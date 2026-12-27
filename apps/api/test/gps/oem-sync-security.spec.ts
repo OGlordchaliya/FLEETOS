@@ -1,4 +1,4 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   AuthContext,
   GpsIntegrationMode,
@@ -428,5 +428,91 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
     expect(out.lastSyncedAt).toBeNull();
     expect(updateConfig).not.toHaveBeenCalled();
     expect(auditRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects device sync on non-ACTIVE integrations and still persists renewed Geotab sessionId if telemetry write fails transiently', async () => {
+    const inactiveConfig = {
+      id: cfgA,
+      organizationId: orgA,
+      status: 'PAUSED',
+      lastSyncedAt: null,
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({ apiToken: 'samsara_api_sync_token_123456' }),
+        `${orgA}:SAMSARA`,
+      ),
+      syncCursorJson: null,
+      provider: { code: 'SAMSARA', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+
+    const gpsPaused = new GpsService(
+      {
+        runInTenantTransaction: vi.fn((_org: string, fn: (t: unknown) => Promise<unknown>) =>
+          fn({ integrationConfig: { findFirst: vi.fn().mockResolvedValue(inactiveConfig) } }),
+        ),
+      } as unknown as PrismaService,
+      encryption,
+      {} as EntitlementService,
+      { record: vi.fn() } as unknown as AuditService,
+      {} as TelemetryProcessorService,
+    );
+    await expect(gpsPaused.syncIntegrationDevices(authA, cfgA)).rejects.toThrow(BadRequestException);
+
+    // Renewed Geotab sessionId must survive transient telemetry persistence failure so next sync does not lose session
+    const renewedSession = 'surviving-geotab-session-xyz';
+    const geotabConfig = {
+      id: cfgA,
+      organizationId: orgA,
+      status: 'ACTIVE',
+      lastSyncedAt: null,
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({ database: 'acme', userName: 'bot@acme.test', password: 'StrongPassword#26' }),
+        `${orgA}:GEOTAB`,
+      ),
+      syncCursorJson: null,
+      provider: { code: 'GEOTAB', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+    const updateCredsMock = vi.fn().mockResolvedValue({});
+    const gpsGeo = new GpsService(
+      {
+        runInTenantTransaction: vi.fn((_org: string, fn: (t: unknown) => Promise<unknown>) =>
+          fn({
+            integrationConfig: {
+              findFirst: vi.fn().mockResolvedValue(geotabConfig),
+              update: updateCredsMock,
+            },
+          }),
+        ),
+      } as unknown as PrismaService,
+      encryption,
+      {} as EntitlementService,
+      { record: vi.fn() } as unknown as AuditService,
+      { processReadings: vi.fn().mockRejectedValueOnce(new Error('DB transient timeout')) } as unknown as TelemetryProcessorService,
+    );
+    const registry = (gpsGeo as unknown as { adapterRegistry: { get: (c: string) => Record<string, unknown> } }).adapterRegistry;
+    vi.spyOn(
+      registry.get('GEOTAB') as { pollDevicesWithCursor: () => Promise<unknown> },
+      'pollDevicesWithCursor',
+    ).mockResolvedValue({
+      readings: [
+        {
+          deviceIdentifier: 'b1',
+          latitude: 43.65,
+          longitude: -79.38,
+          recordedAt: '2026-12-20T00:00:00Z',
+          dataSource: TelemetryDataSource.OEM_API,
+          isSimulated: false,
+        },
+      ],
+      nextCursor: { logRecordFromVersion: '0010' },
+      pagesFetched: 1,
+      updatedCredentials: { database: 'acme', userName: 'bot@acme.test', password: 'StrongPassword#26', sessionId: renewedSession },
+    });
+
+    await expect(gpsGeo.syncIntegrationTelemetry(authA, cfgA)).rejects.toThrow('DB transient timeout');
+    expect(updateCredsMock).toHaveBeenCalledTimes(1);
+    const savedEnc = (updateCredsMock.mock.calls[0]![0] as { data: { credentialsEncrypted: string } }).data.credentialsEncrypted;
+    expect(JSON.parse(encryption.decryptSecret(savedEnc, `${orgA}:GEOTAB`))).toMatchObject({
+      sessionId: renewedSession,
+    });
   });
 });

@@ -2,10 +2,10 @@
 
 **Date:** 2026-12-27  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Current Code Baseline Verified Locally (`task-8111` & `task-8114`):**  
+**Current Code Baseline Verified Locally (`task-8251` & `task-8254`, see also [PHASE_D_EXTERNAL_QUALIFICATION_CHECKLIST.md](./PHASE_D_EXTERNAL_QUALIFICATION_CHECKLIST.md)):**  
 - Prisma Schema Validate PASS, TypeScript `5/5`, ESLint `0` warnings/errors, Production Builds `4/4` (`25/25` Next routes)  
-- Vitest Monorepo Total: **`47` files passed | `10` skipped (`57`) — `223` tests passed | `27` skipped (`250`), `0` failed** (`@fleetos/api` `178/205`, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`)  
-- Live `npm audit` via `ci-dependency-audit.mjs` (`task-8114`): `BLOCKED` exit `1` solely on `@fleetos/mobile` transitive advisories (`tar@7.5.24`, `image-size@1.2.1`); API & Web production dependencies remain **`0` critical / `0` high**.  
+- Vitest Monorepo Total: **`47` files passed | `10` skipped (`57`) — `225` tests passed | `27` skipped (`252`), `0` failed** (`@fleetos/api` `180/207`, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`)  
+- Live `npm audit` via `ci-dependency-audit.mjs` (`task-8254`): `BLOCKED` exit `1` solely on `@fleetos/mobile` transitive advisories (`tar@7.5.24`, `image-size@1.2.1`); API & Web production dependencies remain **`0` critical / `0` high**.  
 **Master Register Totals (`145` unique IDs, `0` duplicates):** `VERIFIED: 108` | `IMPLEMENTED: 17` | `OPEN: 12` | `BLOCKED: 6` | `ACCEPTED_RISK: 1` | `DEFERRED: 1` | `ACCEPTED: 0`
 
 ---

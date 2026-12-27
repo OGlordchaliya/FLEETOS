@@ -1,5 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
+import { createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { createConnection } from 'node:net';
+import { connect as createTlsConnection } from 'node:tls';
 import { IngestProtocol, TelemetryDataSource } from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 import { TcpTelemetryGateway } from '../../src/gps/adapters/tcp-telemetry-gateway';
@@ -758,5 +760,395 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       }),
     });
     expect(f1.packetFingerprint).not.toBe(f2.packetFingerprint);
+  });
+
+  it('enforces TCP_INGEST_ENABLED unpaired device ACK=0 in BullMQ mode, closes repeated bad-frame sockets, and verifies native TLS/mTLS + cert expiry & rotation', async () => {
+    // 1. Unpaired device (vehicleId: null) MUST return ACK=0 without enqueueing in BullMQ mode
+    const prevFlag = process.env.TCP_INGEST_ENABLED;
+    process.env.TCP_INGEST_ENABLED = 'false';
+    try {
+      const enqueueTelemetryBatch = vi.fn().mockResolvedValue({ jobId: 'job-should-not-enqueue' });
+      const processReadings = vi.fn();
+      const svc = new TcpTelemetryService(
+        {
+          resolveTcpDeviceByImei: vi.fn().mockResolvedValue({
+            id: 'dev-unpaired-queue',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+            integrationConfigId: 'cfg-tcp-q',
+            deviceIdentifier: validImei,
+            vehicleId: null,
+          }),
+        } as unknown as PrismaService,
+        { processReadings } as unknown as TelemetryProcessorService,
+        {
+          isAsyncIngestionEnabled: () => true,
+          enqueueTelemetryBatch,
+        } as unknown as TelemetryQueueService,
+      );
+      const { port: unpairedPort } = await svc.startListener({ host: '127.0.0.1', port: 0 });
+      try {
+        const s = createConnection({ host: '127.0.0.1', port: unpairedPort });
+        const ack = await new Promise<number>((resolve, reject) => {
+          let stage = 0;
+          s.on('data', (chunk) => {
+            if (stage === 0) {
+              stage = 1;
+              s.write(
+                buildTeltonikaPacket({
+                  codecId: TELTONIKA_CODEC_8E,
+                  timestampMs: Date.now() - 2_000,
+                  latitude: 19.076,
+                  longitude: 72.8777,
+                  speedKmh: 30,
+                  angle: 0,
+                }),
+              );
+            } else {
+              const val = chunk.readUInt32BE(0);
+              s.destroy();
+              resolve(val);
+            }
+          });
+          s.once('error', reject);
+          s.write(buildImeiHandshake(validImei));
+        });
+        expect(ack).toBe(0);
+        expect(enqueueTelemetryBatch).not.toHaveBeenCalled();
+        expect(processReadings).not.toHaveBeenCalled();
+      } finally {
+        await svc.onModuleDestroy();
+      }
+    } finally {
+      if (prevFlag !== undefined) process.env.TCP_INGEST_ENABLED = prevFlag;
+      else delete process.env.TCP_INGEST_ENABLED;
+    }
+
+    // 2. Repeated malformed bad-CRC frames (>= 5) close socket automatically
+    const badFrameGateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      resolveDeviceByImei: async (imei) =>
+        imei === validImei
+          ? {
+              id: 'dev-bad-flood',
+              organizationId: '11111111-1111-4111-8111-111111111111',
+              integrationConfigId: 'cfg-tcp-1',
+              deviceIdentifier: validImei,
+              vehicleId: 'veh-1',
+              status: 'ACTIVE',
+              allowedProtocols: ['TCP'],
+            }
+          : null,
+      onVerifiedReadings: async () => 1,
+    });
+    const { port: floodPort } = await badFrameGateway.listen();
+    try {
+      const sock = createConnection({ host: '127.0.0.1', port: floodPort });
+      const badPacket = buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: Date.now() - 2_000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 20,
+        angle: 0,
+        corruptCrc: true,
+      });
+      await new Promise<void>((resolve, reject) => {
+        let ackCount = 0;
+        let hsDone = false;
+        sock.on('data', () => {
+          if (!hsDone) {
+            hsDone = true;
+            sock.write(badPacket);
+            return;
+          }
+          ackCount += 1;
+          if (ackCount < 5) {
+            sock.write(badPacket);
+          }
+        });
+        sock.once('close', () => {
+          expect(ackCount).toBe(5);
+          resolve();
+        });
+        sock.once('error', reject);
+        sock.write(buildImeiHandshake(validImei));
+      });
+    } finally {
+      await badFrameGateway.close();
+    }
+
+    // 3. Minimal pure-Node ASN.1 DER X.509 builder for real TLS 1.2+ / mTLS + expiry + hot-rotation tests
+    const derLen = (len: number): Buffer =>
+      len < 128 ? Buffer.from([len]) : Buffer.from([0x82, (len >> 8) & 0xff, len & 0xff]);
+    const derTag = (tag: number, content: Buffer): Buffer =>
+      Buffer.concat([Buffer.from([tag]), derLen(content.length), content]);
+    const derSeq = (...items: Buffer[]) => derTag(0x30, Buffer.concat(items));
+    const derSet = (...items: Buffer[]) => derTag(0x31, Buffer.concat(items));
+    const derInt = (n: number) => derTag(0x02, Buffer.from([n]));
+    const derExplicit = (n: number, item: Buffer) => derTag(0xa0 + n, item);
+    const derUtc = (d: Date): Buffer => {
+      const yy = String(d.getUTCFullYear() % 100).padStart(2, '0');
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const hh = String(d.getUTCHours()).padStart(2, '0');
+      const mi = String(d.getUTCMinutes()).padStart(2, '0');
+      const ss = String(d.getUTCSeconds()).padStart(2, '0');
+      return derTag(0x17, Buffer.from(`${yy}${mm}${dd}${hh}${mi}${ss}Z`, 'ascii'));
+    };
+    const oidEcdsaSha256 = Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]);
+    const oidCommonName = Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]);
+    const oidBasicConstraints = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x13]);
+    const oidSan = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]);
+    const oidExtKeyUsage = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x25]);
+    const oidServerAuth = Buffer.from([0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]);
+    const oidClientAuth = Buffer.from([0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02]);
+    const buildName = (cn: string) =>
+      derSeq(derSet(derSeq(oidCommonName, derTag(0x0c, Buffer.from(cn, 'utf8')))));
+    const signX509 = (opts: {
+      serial: number;
+      subjectCn: string;
+      issuerCn: string;
+      pubKey: KeyObject;
+      issuerKey: KeyObject;
+      notBefore: Date;
+      notAfter: Date;
+      isCa?: boolean;
+      ipSan?: [number, number, number, number];
+      extKeyUsage?: 'server' | 'client';
+    }): string => {
+      const spki = opts.pubKey.export({ type: 'spki', format: 'der' }) as Buffer;
+      const exts: Buffer[] = [];
+      if (opts.isCa) {
+        exts.push(
+          derSeq(
+            oidBasicConstraints,
+            Buffer.from([0x01, 0x01, 0xff]),
+            derTag(0x04, derSeq(Buffer.from([0x01, 0x01, 0xff]))),
+          ),
+        );
+      }
+      if (opts.ipSan) {
+        exts.push(derSeq(oidSan, derTag(0x04, derSeq(derTag(0x87, Buffer.from(opts.ipSan))))));
+      }
+      if (opts.extKeyUsage) {
+        exts.push(
+          derSeq(
+            oidExtKeyUsage,
+            derTag(0x04, derSeq(opts.extKeyUsage === 'server' ? oidServerAuth : oidClientAuth)),
+          ),
+        );
+      }
+      const sigAlg = derSeq(oidEcdsaSha256);
+      const tbs = derSeq(
+        derExplicit(0, derInt(2)),
+        derInt(opts.serial),
+        sigAlg,
+        buildName(opts.issuerCn),
+        derSeq(derUtc(opts.notBefore), derUtc(opts.notAfter)),
+        buildName(opts.subjectCn),
+        spki,
+        derExplicit(3, derSeq(...exts)),
+      );
+      const sig = createSign('SHA256').update(tbs).sign(opts.issuerKey);
+      const der = derSeq(tbs, sigAlg, derTag(0x03, Buffer.concat([Buffer.from([0x00]), sig])));
+      return `-----BEGIN CERTIFICATE-----\n${der.toString('base64').match(/.{1,64}/g)!.join('\n')}\n-----END CERTIFICATE-----\n`;
+    };
+
+    const caKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const rogueCaKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const srvKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const cliKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const now = Date.now();
+    const past = new Date(now - 86_400_000 * 30);
+    const future = new Date(now + 86_400_000 * 60);
+    const future2 = new Date(now + 86_400_000 * 90);
+    const expiredDate = new Date(now - 86_400_000);
+
+    const caCert = signX509({
+      serial: 1,
+      subjectCn: 'FleetOS-Test-CA',
+      issuerCn: 'FleetOS-Test-CA',
+      pubKey: caKeys.publicKey,
+      issuerKey: caKeys.privateKey,
+      notBefore: past,
+      notAfter: future2,
+      isCa: true,
+    });
+    const rogueCaCert = signX509({
+      serial: 2,
+      subjectCn: 'Rogue-CA',
+      issuerCn: 'Rogue-CA',
+      pubKey: rogueCaKeys.publicKey,
+      issuerKey: rogueCaKeys.privateKey,
+      notBefore: past,
+      notAfter: future2,
+      isCa: true,
+    });
+    const srvCert1 = signX509({
+      serial: 10,
+      subjectCn: '127.0.0.1',
+      issuerCn: 'FleetOS-Test-CA',
+      pubKey: srvKeys.publicKey,
+      issuerKey: caKeys.privateKey,
+      notBefore: past,
+      notAfter: future,
+      ipSan: [127, 0, 0, 1],
+      extKeyUsage: 'server',
+    });
+    const srvCert2 = signX509({
+      serial: 11,
+      subjectCn: '127.0.0.1',
+      issuerCn: 'FleetOS-Test-CA',
+      pubKey: srvKeys.publicKey,
+      issuerKey: caKeys.privateKey,
+      notBefore: past,
+      notAfter: future2,
+      ipSan: [127, 0, 0, 1],
+      extKeyUsage: 'server',
+    });
+    const expiredSrvCert = signX509({
+      serial: 12,
+      subjectCn: '127.0.0.1',
+      issuerCn: 'FleetOS-Test-CA',
+      pubKey: srvKeys.publicKey,
+      issuerKey: caKeys.privateKey,
+      notBefore: past,
+      notAfter: expiredDate,
+      ipSan: [127, 0, 0, 1],
+      extKeyUsage: 'server',
+    });
+    const validCliCert = signX509({
+      serial: 20,
+      subjectCn: 'teltonika-dev',
+      issuerCn: 'FleetOS-Test-CA',
+      pubKey: cliKeys.publicKey,
+      issuerKey: caKeys.privateKey,
+      notBefore: past,
+      notAfter: future,
+      extKeyUsage: 'client',
+    });
+    const untrustedCliCert = signX509({
+      serial: 21,
+      subjectCn: 'rogue-dev',
+      issuerCn: 'Rogue-CA',
+      pubKey: cliKeys.publicKey,
+      issuerKey: rogueCaKeys.privateKey,
+      notBefore: past,
+      notAfter: future,
+      extKeyUsage: 'client',
+    });
+    const srvKeyPem = srvKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+    const cliKeyPem = cliKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+
+    // Expired server certificate MUST be rejected fail-closed at startup
+    const expiredGateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      tls: { key: srvKeyPem, cert: expiredSrvCert, ca: caCert, requestCert: true },
+      resolveDeviceByImei: async () => null,
+      onVerifiedReadings: async () => 1,
+    });
+    await expect(expiredGateway.listen()).rejects.toThrow(/expired/i);
+
+    const onMtlsReadings = vi.fn().mockResolvedValue(1);
+    const mtlsGateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      tls: { key: srvKeyPem, cert: srvCert1, ca: caCert, requestCert: true },
+      resolveDeviceByImei: async (imei) =>
+        imei === validImei
+          ? {
+              id: 'dev-mtls',
+              organizationId: '11111111-1111-4111-8111-111111111111',
+              integrationConfigId: 'cfg-mtls',
+              deviceIdentifier: validImei,
+              vehicleId: 'veh-mtls',
+              status: 'ACTIVE',
+              allowedProtocols: ['TCP'],
+            }
+          : null,
+      onVerifiedReadings: onMtlsReadings,
+    });
+
+    const { port: tlsPort } = await mtlsGateway.listen();
+    try {
+      expect(mtlsGateway.getTlsMetadata()).toMatchObject({ tlsEnabled: true, mtlsEnabled: true });
+
+      // Valid mTLS connection succeeds end-to-end (IMEI -> Codec 8E -> ACK=1)
+      const ackVal = await new Promise<number>((resolve, reject) => {
+        const tlsSock = createTlsConnection({
+          host: '127.0.0.1',
+          port: tlsPort,
+          ca: caCert,
+          cert: validCliCert,
+          key: cliKeyPem,
+        });
+        let stage = 0;
+        tlsSock.once('secureConnect', () => {
+          tlsSock.write(buildImeiHandshake(validImei));
+        });
+        tlsSock.on('data', (chunk) => {
+          if (stage === 0) {
+            stage = 1;
+            expect(chunk[0]).toBe(0x01);
+            tlsSock.write(
+              buildTeltonikaPacket({
+                codecId: TELTONIKA_CODEC_8E,
+                timestampMs: Date.now() - 2_000,
+                latitude: 19.076,
+                longitude: 72.8777,
+                speedKmh: 50,
+                angle: 90,
+              }),
+            );
+          } else {
+            const val = chunk.readUInt32BE(0);
+            tlsSock.destroy();
+            resolve(val);
+          }
+        });
+        tlsSock.once('error', reject);
+      });
+      expect(ackVal).toBe(1);
+      expect(onMtlsReadings).toHaveBeenCalledTimes(1);
+
+      // Untrusted client CA cert MUST fail TLS handshake cleanly
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const badCli = createTlsConnection({
+            host: '127.0.0.1',
+            port: tlsPort,
+            ca: rogueCaCert,
+            cert: untrustedCliCert,
+            key: cliKeyPem,
+          });
+          badCli.once('error', reject);
+          badCli.once('secureConnect', () => {
+            badCli.destroy();
+            resolve();
+          });
+        }),
+      ).rejects.toThrow();
+
+      // Hot-rotate to valid renewed cert; reject rotating to expired cert
+      const rotated = mtlsGateway.reloadTlsCertificates({
+        key: srvKeyPem,
+        cert: srvCert2,
+        ca: caCert,
+        requestCert: true,
+      });
+      expect(Date.parse(rotated.validTo)).toBeGreaterThan(Date.now());
+      expect(() =>
+        mtlsGateway.reloadTlsCertificates({
+          key: srvKeyPem,
+          cert: expiredSrvCert,
+          ca: caCert,
+          requestCert: true,
+        }),
+      ).toThrow(/expired/i);
+    } finally {
+      await mtlsGateway.close();
+    }
   });
 });

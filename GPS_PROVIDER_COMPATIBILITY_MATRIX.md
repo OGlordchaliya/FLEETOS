@@ -1,6 +1,6 @@
 # FleetOS — GPS Provider & Protocol Compatibility Matrix
 
-**Last Updated:** 2026-12-18  
+**Last Updated:** 2026-12-27 *(See also [PHASE_D_GPS_INTEGRATION_MATRIX.md](./PHASE_D_GPS_INTEGRATION_MATRIX.md) for the full Phase D closure table)*  
 **Phase:** D — Stage 2
 
 > [!NOTE]
@@ -10,18 +10,18 @@
 
 | Provider Code | Mode / Protocols | Adapter Implemented | Unit / Mock-HTTP Verified | Live PG / Redis CI Verified | Live Sandbox / Hardware Verified | Verification Status | Remaining Blocker |
 |---|---|---|---|---|---|---|---|
-| `SIMULATOR` | `SIMULATOR` (dev/test only) | Yes | Yes | Yes (`27/27` CI Run `#43`) | N/A (synthetic) | **`VERIFIED`** *(dev-only)* | Intentionally disabled in prod unless `ENABLE_GPS_SIMULATOR=true` |
+| `SIMULATOR` | `SIMULATOR` (dev/test only) | Yes | Yes | Yes (`27/27` CI Run `#61`) | N/A (synthetic) | **`VERIFIED`** *(dev-only)* | Intentionally disabled in prod unless `ENABLE_GPS_SIMULATOR=true` |
 | `GENERIC_WEBHOOK` | `WEBHOOK` (`x-fleetos-signature`) | Yes | Yes | Yes (`webhook-security` + E2E) | Generic contract | **`GENERIC_CONTRACT`** | Vendor payload mapping if customized |
 | `THIRD_PARTY_WEBHOOK` | `WEBHOOK` (`x-webhook-signature`) | Yes | Yes | Yes (`integration-onboarding` + `D-08`) | Generic contract | **`GENERIC_CONTRACT`** | Real partner webhook test |
-| `SAMSARA` (`D-04`) | `HTTP_POLL`, `WEBHOOK` (`X-Samsara-Signature`) | **Yes** (`samsara.adapter.ts`) | **Yes** (`samsara-adapter.spec.ts`) | Pending push CI | **No (`BLOCKED`)** | **`IMPLEMENTED_UNVERIFIED_LIVE`** | Official Samsara sandbox token, webhook secret & test org |
-| `GEOTAB` (`D-05`) | `HTTP_POLL` (MyGeotab JSON-RPC `/apiv1`) | **Yes** (`geotab.adapter.ts`) | **Yes** (`geotab-adapter.spec.ts`) | Pending push CI | **No (`BLOCKED`)** | **`IMPLEMENTED_UNVERIFIED_LIVE`** | Official MyGeotab sandbox DB & API service user |
+| `SAMSARA` (`D-04`) | `HTTP_POLL`, `WEBHOOK` (`X-Samsara-Signature`) | **Yes** (`samsara.adapter.ts`) | **Yes** (`samsara-adapter.spec.ts` `7/7`, `oem-sync-security.spec.ts` `7/7`) | Tenant/role TX verified (`Run #61`) | **No (`BLOCKED`)** | **`IMPLEMENTED_UNVERIFIED_LIVE`** | Official Samsara sandbox token, webhook secret & test org |
+| `GEOTAB` (`D-05`) | `HTTP_POLL` (MyGeotab JSON-RPC `/apiv1`) | **Yes** (`geotab.adapter.ts`) | **Yes** (`geotab-adapter.spec.ts` `6/6`, `oem-sync-security.spec.ts` `7/7`) | Tenant/role TX verified (`Run #61`) | **No (`BLOCKED`)** | **`IMPLEMENTED_UNVERIFIED_LIVE`** | Official MyGeotab sandbox DB & API service user |
 
 ## 2. Device Wire Protocol Decoders (`ProtocolAdapterRegistry` via `createDefaultProtocolAdapterRegistry`)
 
 | Adapter Code | Transport | Implemented | Unit / Loopback Verified | Physical Hardware Verified | Status | Remaining Blocker |
 |---|---|---|---|---|---|---|
 | `CANONICAL_JSON_HTTP` | `HTTP_WEBHOOK` | Yes | Yes (`protocol-ingestion.spec.ts`) | Generic contract | **`IMPLEMENTED`** | Customer gateway mapping |
-| `TELTONIKA_CODEC8` (`0x08` & `0x8E`) | `TCP` (`TcpTelemetryGateway`) | **Yes** (`teltonika-codec8.adapter.ts` + `tcp-telemetry-gateway.ts`) | **Yes** (`teltonika-tcp-gateway.spec.ts`, real loopback TCP) | **No (`BLOCKED`)** | **`IMPLEMENTED_UNVERIFIED_LIVE`** | Confirm physical device is Teltonika, exact model/firmware, IO map & bench capture (`D-06`) |
+| `TELTONIKA_CODEC8` (`0x08` & `0x8E`) | `TCP` (`TcpTelemetryGateway` + optional `node:tls` mTLS) | **Yes** (`teltonika-codec8.adapter.ts` + `tcp-telemetry-gateway.ts`) | **Yes** (`teltonika-tcp-gateway.spec.ts` `10/10`, real loopback TCP & mTLS) | **No (`BLOCKED`)** | **`IMPLEMENTED_UNVERIFIED_LIVE`** | Confirm physical device is Teltonika, exact model/firmware, IO map & bench capture + L4 TLS proxy (`D-06`) |
 | `GT06` | `TCP` | **No** (`BlockedProtocolAdapter`) | Rejection test only | **No** | **`BLOCKED`** | Clone protocol variants diverge; exact vendor/model manual & packet capture required |
 | `UDP_TRACKER_BINARY` | `UDP` | **No** (`BlockedProtocolAdapter`) | Rejection test only | **No** | **`BLOCKED`** | Vendor UDP framing, ACK semantics & auth spec required |
 | `MQTT_GENERIC` | `MQTT` | **No** (`BlockedProtocolAdapter`) | Rejection test only | **No** | **`BLOCKED`** | MQTT broker, mTLS CA, topic ACL tenant scheme & payload schema required |

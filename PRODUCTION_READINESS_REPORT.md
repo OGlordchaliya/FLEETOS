@@ -2,8 +2,8 @@
 
 **Assessment Date:** 2026-12-27  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Latest Completed 7-Job Isolated CI Run:** `79c1b7c` (**Run `#59` / `52093225054`**, following `#54`–`#58`) — **`5/7` jobs `completed/success`** (`app-verify` `27/27` + `M-01`, Docker API/Web HTTP smoke, Trivy API/Web `0/0`), **`dependency-audit` & `release-gate` `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`)**, **6** artifacts uploaded (`release-gate-decision`: `1,873` B, verifying **`AUDIT-NEW-33`** live alongside `79c1b7c` queue teardown hardening). Legacy baselines: `97f1f6d` (`Run #52`) & `512bb7a` (`Run #53`).  
-**Local Build/Test/Policy Check:** `task-8111` (`223 passed | 27 skipped`, `0` failed, `5/5` typecheck, `0` lint warnings/errors, `4/4` production builds, `ci-policy-gates.spec.ts` `10/10`) & `task-8114` `ci-dependency-audit.mjs` **`BLOCKED` exit 1 on `@fleetos/mobile:image-size@1.2.1` & `tar@7.5.24`**.  
+**Latest Completed 7-Job Isolated CI Baseline:** `1a8b2d4` (**Run `#61` / `52143271134`**, following `#54`–`#60`) — **`5/7` jobs `completed/success`** (`app-verify` `27/27` + `M-01`, Docker API/Web HTTP smoke, Trivy API/Web `0/0`), **`dependency-audit` & `release-gate` `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`)**, **6** artifacts uploaded (`release-gate-decision`: `1,872` B). Legacy baselines: `97f1f6d` (`Run #52`) & `512bb7a` (`Run #53`).  
+**Local Build/Test/Policy Check:** `task-8251` (`225 passed | 27 skipped`, `0` failed, `5/5` typecheck, `0` lint warnings/errors, `4/4` production builds, native `node:tls` X.509 mTLS + BullMQ unpaired `ACK=0` verified) & `task-8254` `ci-dependency-audit.mjs` **`BLOCKED` exit 1 on `@fleetos/mobile:image-size@1.2.1` & `tar@7.5.24`**. See [PHASE_D_FINAL_CLOSURE_REPORT.md](./PHASE_D_FINAL_CLOSURE_REPORT.md).  
 **FINAL RELEASE VERDICT:** **`NO-GO FOR LIVE CUSTOMER TRAFFIC`** *(Ready for Controlled Internal/Staging Security Review)*
 
 ---

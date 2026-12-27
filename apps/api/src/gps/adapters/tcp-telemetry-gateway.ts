@@ -1,5 +1,7 @@
 import { Logger } from '@nestjs/common';
+import { X509Certificate } from 'node:crypto';
 import { createServer, type Server, type Socket } from 'node:net';
+import { createServer as createTlsServer, type Server as TlsServer } from 'node:tls';
 import { sanitizeConnectionErrorMessage } from '../../queues/queue.config';
 import type { RawTelemetryReading } from './gps-provider-adapter.interface';
 import {
@@ -14,6 +16,14 @@ import {
   TeltonikaCodec8ProtocolAdapter,
 } from './teltonika-codec8.adapter';
 
+export interface TcpTlsConfig {
+  key: string | Buffer;
+  cert: string | Buffer;
+  ca?: string | Buffer;
+  requestCert?: boolean;
+  minVersion?: 'TLSv1.2' | 'TLSv1.3';
+}
+
 export interface TcpTelemetryGatewayOptions {
   host?: string;
   port?: number;
@@ -22,11 +32,41 @@ export interface TcpTelemetryGatewayOptions {
   handshakeTimeoutMs?: number;
   maxPacketsPerMinute?: number;
   dedupMaxEntries?: number;
+  tls?: TcpTlsConfig;
   resolveDeviceByImei: (imei: string) => Promise<RegisteredProtocolDevice | null>;
   onVerifiedReadings: (
     device: RegisteredProtocolDevice,
     readings: RawTelemetryReading[],
   ) => Promise<number | void>;
+}
+
+const MAX_CONSECUTIVE_BAD_FRAMES = 5;
+
+function validateTlsMaterial(tls: TcpTlsConfig): { validFrom: string; validTo: string; expiresInDays: number } {
+  if (!tls.key || !tls.cert) {
+    throw new Error('TCP TLS configuration requires both key and cert.');
+  }
+  if (tls.requestCert && !tls.ca) {
+    throw new Error('TCP mTLS (requestCert=true) requires a trusted CA bundle (ca).');
+  }
+  const x509 = new X509Certificate(tls.cert);
+  const validFromMs = Date.parse(x509.validFrom);
+  const validToMs = Date.parse(x509.validTo);
+  const nowMs = Date.now();
+  if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs)) {
+    throw new Error('Unable to parse TCP telemetry TLS certificate validity dates.');
+  }
+  if (nowMs < validFromMs || nowMs > validToMs) {
+    throw new Error(
+      `TCP telemetry TLS certificate is expired or not yet valid (validTo=${new Date(validToMs).toISOString()}).`,
+    );
+  }
+  const expiresInDays = Math.floor((validToMs - nowMs) / 86_400_000);
+  return {
+    validFrom: new Date(validFromMs).toISOString(),
+    validTo: new Date(validToMs).toISOString(),
+    expiresInDays,
+  };
 }
 
 /**
@@ -45,7 +85,8 @@ export class TcpTelemetryGateway {
   private readonly maxPacketsPerMinute: number;
   private readonly activeSockets = new Set<Socket>();
   private readonly inFlightFingerprints = new Set<string>();
-  private server: Server | null = null;
+  private server: Server | TlsServer | null = null;
+  private tlsCertExpiresAt: string | null = null;
 
   constructor(private readonly options: TcpTelemetryGatewayOptions) {
     this.maxConnections = Math.max(1, Math.min(options.maxConnections ?? 100, 1000));
@@ -70,7 +111,43 @@ export class TcpTelemetryGateway {
     const port = this.options.port ?? 0;
 
     return new Promise((resolve, reject) => {
-      const server = createServer((socket) => this.handleConnection(socket));
+      let server: Server | TlsServer;
+      try {
+        if (this.options.tls) {
+          const certMeta = validateTlsMaterial(this.options.tls);
+          this.tlsCertExpiresAt = certMeta.validTo;
+          if (certMeta.expiresInDays < 30) {
+            this.logger.warn(
+              `TCP telemetry TLS certificate expires in ${certMeta.expiresInDays} day(s) (${certMeta.validTo}).`,
+            );
+          }
+          const requireClientCert = Boolean(this.options.tls.requestCert || this.options.tls.ca);
+          const tlsServer = createTlsServer(
+            {
+              key: this.options.tls.key,
+              cert: this.options.tls.cert,
+              ...(this.options.tls.ca ? { ca: this.options.tls.ca } : {}),
+              requestCert: requireClientCert,
+              rejectUnauthorized: requireClientCert,
+              minVersion: this.options.tls.minVersion ?? 'TLSv1.2',
+            },
+            (socket) => this.handleConnection(socket),
+          );
+          tlsServer.on('tlsClientError', (err) => {
+            this.logger.warn(
+              `TCP TLS client handshake rejected: ${sanitizeConnectionErrorMessage(err)}`,
+            );
+          });
+          server = tlsServer;
+        } else {
+          this.tlsCertExpiresAt = null;
+          server = createServer((socket) => this.handleConnection(socket));
+        }
+      } catch (err) {
+        reject(err);
+        return;
+      }
+
       server.maxConnections = this.maxConnections;
       server.once('error', reject);
       server.listen(port, host, () => {
@@ -81,6 +158,36 @@ export class TcpTelemetryGateway {
         resolve({ host, port: boundPort });
       });
     });
+  }
+
+  getTlsMetadata(): { tlsEnabled: boolean; mtlsEnabled: boolean; certExpiresAt: string | null } {
+    return {
+      tlsEnabled: Boolean(this.options.tls),
+      mtlsEnabled: Boolean(this.options.tls && (this.options.tls.requestCert || this.options.tls.ca)),
+      certExpiresAt: this.tlsCertExpiresAt,
+    };
+  }
+
+  /**
+   * Validates new certificate/key/CA material before applying zero-downtime TLS context rotation.
+   */
+  reloadTlsCertificates(nextTls: TcpTlsConfig): { validTo: string } {
+    if (!this.server || !('setSecureContext' in this.server)) {
+      throw new Error('Cannot rotate TLS context on an inactive or plaintext TCP server.');
+    }
+    const certMeta = validateTlsMaterial(nextTls);
+    const requireClientCert = Boolean(nextTls.requestCert || nextTls.ca);
+    this.server.setSecureContext({
+      key: nextTls.key,
+      cert: nextTls.cert,
+      ...(nextTls.ca ? { ca: nextTls.ca } : {}),
+      minVersion: nextTls.minVersion ?? 'TLSv1.2',
+    });
+    if (requireClientCert && !nextTls.ca) {
+      throw new Error('TCP mTLS requires a trusted CA bundle.');
+    }
+    this.tlsCertExpiresAt = certMeta.validTo;
+    return { validTo: certMeta.validTo };
   }
 
   async close(): Promise<void> {
@@ -108,6 +215,7 @@ export class TcpTelemetryGateway {
     let processing = false;
     let windowStartMs = Date.now();
     let packetsInWindow = 0;
+    let consecutiveBadFrames = 0;
 
     const cleanup = () => {
       this.activeSockets.delete(socket);
@@ -256,15 +364,25 @@ export class TcpTelemetryGateway {
               }
 
               socket.write(buildTeltonikaRecordAck(persistedOrDuplicateCount));
+              consecutiveBadFrames = 0;
               continue;
             }
 
+            consecutiveBadFrames = 0;
             socket.write(buildTeltonikaRecordAck(decoded.readings.length));
           } catch (error) {
+            consecutiveBadFrames += 1;
             this.logger.warn(
               `Rejected or deferred Teltonika frame from device ${authenticatedDevice.deviceIdentifier}: ${sanitizeConnectionErrorMessage(error)}`,
             );
             socket.write(buildTeltonikaRecordAck(0));
+            if (consecutiveBadFrames >= MAX_CONSECUTIVE_BAD_FRAMES) {
+              this.logger.warn(
+                `Closing TCP connection for device ${authenticatedDevice.deviceIdentifier}: exceeded ${MAX_CONSECUTIVE_BAD_FRAMES} consecutive malformed/failed frames.`,
+              );
+              socket.destroy();
+              return;
+            }
           }
         }
       } finally {

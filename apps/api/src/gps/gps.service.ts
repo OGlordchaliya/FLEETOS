@@ -1376,6 +1376,9 @@ export class GpsService {
     if (!config) {
       throw new NotFoundException('Integration configuration not found.');
     }
+    if (config.status !== 'ACTIVE') {
+      throw new BadRequestException(`Integration is ${config.status}; activate it before syncing devices.`);
+    }
     const adapter = this.adapterRegistry.get(config.provider.code);
     if (!adapter.supportsPolling || typeof adapter.listVehicles !== 'function') {
       throw new BadRequestException(
@@ -1530,14 +1533,36 @@ export class GpsService {
       cursor: rawCursor,
     });
 
-    const ingestOutcome =
-      pollOutcome.readings.length > 0
-        ? await this.telemetryProcessor.processReadings(
-            auth.organizationId,
-            config.id,
-            pollOutcome.readings,
-          )
-        : { accepted: 0, duplicates: 0, rejected: 0, telemetry: [] };
+    let ingestOutcome;
+    try {
+      ingestOutcome =
+        pollOutcome.readings.length > 0
+          ? await this.telemetryProcessor.processReadings(
+              auth.organizationId,
+              config.id,
+              pollOutcome.readings,
+            )
+          : { accepted: 0, duplicates: 0, rejected: 0, telemetry: [] };
+    } catch (error) {
+      if (pollOutcome.updatedCredentials) {
+        try {
+          await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+            await tx.integrationConfig.update({
+              where: { id: config.id },
+              data: {
+                credentialsEncrypted: this.encryptionService.encryptSecret(
+                  JSON.stringify(pollOutcome.updatedCredentials),
+                  `${auth.organizationId}:${config.provider.code}`,
+                ),
+              },
+            });
+          });
+        } catch {
+          // Preserve original telemetry ingestion failure.
+        }
+      }
+      throw error;
+    }
 
     const syncedAt = new Date();
     const shouldAdvanceCursor =

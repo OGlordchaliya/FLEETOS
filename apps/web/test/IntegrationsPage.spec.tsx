@@ -676,5 +676,8 @@ describe('D-08 Provider-Driven GPS Integration Onboarding UI', () => {
     expect(screen.getAllByText('Show secret').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Pending Live Sandbox')).toBeTruthy();
     expect(screen.getByText('Pending Hardware')).toBeTruthy();
+    expect(screen.getByLabelText(/IMEI or Serial/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Hardware Model/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Pair to Vehicle/i)).toBeTruthy();
   });
 });

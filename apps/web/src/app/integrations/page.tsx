@@ -466,6 +466,7 @@ export default function IntegrationsPage() {
                 <button
                   key={descriptor.code}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => handleSelectProvider(descriptor.code)}
                   className={`rounded-xl border p-4 text-left transition ${
                     isSelected
@@ -746,12 +747,14 @@ export default function IntegrationsPage() {
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <input
+                  aria-label="IMEI or Serial (optional)"
                   placeholder="IMEI or Serial (optional)"
                   value={imeiOrSerial}
                   onChange={(e) => setImeiOrSerial(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
                 <input
+                  aria-label="Hardware Model (optional)"
                   placeholder="Hardware Model (optional)"
                   value={hardwareModel}
                   onChange={(e) => setHardwareModel(e.target.value)}
@@ -759,6 +762,7 @@ export default function IntegrationsPage() {
                 />
               </div>
               <select
+                aria-label="Pair to Vehicle (optional)"
                 value={pairVehicleId}
                 onChange={(e) => setPairVehicleId(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
