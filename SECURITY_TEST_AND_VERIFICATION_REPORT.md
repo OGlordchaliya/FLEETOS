@@ -2,27 +2,27 @@
 
 **Report Date:** 2026-12-27  
 **Local Host Environment:** Windows, Node.js `v26.13.0` (`npm.cmd`); Docker/`psql`/`redis-server`/`minio`/`clamd` unavailable locally (`B-12` `ACCEPTED_RISK`).  
-**Latest Completed Live CI:** **Run `#57` (`52090100473`, `870a38d`, following `#54`–`#56`)** — `5/7` isolated jobs `completed/success` (`app-verify` `27/27` live specs + `M-01`, API & Web Docker HTTP boot, Trivy `0/0` API & Web); `dependency-audit` (`AUDIT-NEW-32`) & `release-gate` (`AUDIT-NEW-33`, `release-gate-decision` `1,873` B uploaded cleanly) `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`). Local post-remediation suite **`task-7514`** passed `216` tests + `task-7522` strict audit (`exit 1`).
+**Latest Completed Live CI:** **Run `#59` (`52093225054`, `79c1b7c`, following `#54`–`#58`)** — `5/7` isolated jobs `completed/success` (`app-verify` `27/27` live specs + `M-01`, API & Web Docker HTTP boot, Trivy `0/0` API & Web); `dependency-audit` (`AUDIT-NEW-32`) & `release-gate` (`AUDIT-NEW-33`, `release-gate-decision` `1,873` B uploaded cleanly) `completed/failure` (`BLOCKED` on `AUDIT-NEW-31`). Local post-remediation suite **`task-7775`** passed `217` tests + `task-7522` strict audit (`exit 1`). *(Run `#58` caught & `79c1b7c` resolved an async `waitUntilReady()` teardown exit-1 race.)*
 
 ---
 
-## 1. Local Execution Results (`task-7107`, Post-Remediation)
+## 1. Local Execution Results (`task-7775`, Post-Remediation)
 
 | Check / Suite | Exact Command / Task | Exit | Passed | Failed | Skipped | Notes |
 |---|---|---:|---:|---:|---:|---|
 | **Prisma Validate** | `prisma validate` (`task-7514`) | `0` | PASS | `0` | `0` | Placeholder `DATABASE_URL` |
-| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-7514`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
-| **ESLint** | `npm.cmd run lint` (`task-7514`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
-| **Production Builds** | `npm.cmd run build` (`task-7514`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**), `map-core`, `shared-types` |
-| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103` & CI `#54`–`#56`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
+| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-7775`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
+| **ESLint** | `npm.cmd run lint` (`task-7775`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
+| **Production Builds** | `npm.cmd run build` (`task-7775`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**), `map-core`, `shared-types` |
+| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103` & CI `#54`–`#59`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
 | **Edge WebGL & 17-Route UI Audit** | `npm.cmd run smoke:maplibre` (`task-7346`) | `0` | `59/59` tiles + `21/21` routes | `0` | `0` | WebGL 2.0 `ok`, **`overflowPx: 0`**, `0` console/uncaught errors |
-| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-7514`) | `0` | `36` files / **`172` tests** | `0` | `10` files / **`27` tests** | Includes `ci-policy-gates.spec.ts` (**`10/10`**) & `tenant-rbac-guards.spec.ts` (**`6/6`**) |
-| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-7514`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`) |
-| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom@29.1.1`)** | `npm.cmd test` (`task-7514`) | `0` | `9` files / **`38` tests** | `0` | `0` | Includes `ClipDivAndDesignSystem.spec.tsx` (`4/4`) |
-| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-7514`) | `0` | `1` file / **`3` tests** | `0` | `0` | `225ms` |
-| **Combined Monorepo Total** | `task-7514` | **`0`** | **`47` files / `216` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#54`–`#56`) |
+| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-7775`) | `0` | `36` files / **`173` tests** | `0` | `10` files / **`27` tests** | Includes `ci-policy-gates.spec.ts` (**`10/10`**), `tenant-rbac-guards.spec.ts` (**`6/6`**), & `queues-and-sweepers.spec.ts` (+1 teardown race check) |
+| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-7775`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`) |
+| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom@29.1.1`)** | `npm.cmd test` (`task-7775`) | `0` | `9` files / **`38` tests** | `0` | `0` | Includes `ClipDivAndDesignSystem.spec.tsx` (`4/4`) |
+| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-7775`) | `0` | `1` file / **`3` tests** | `0` | `0` | Less than `350ms` |
+| **Combined Monorepo Total** | `task-7775` | **`0`** | **`47` files / `217` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#54`–`#57`, `#59`) |
 
-### New / Expanded Security Regression Tests Verified (`2026-12-27`, `task-7514`)
+### New / Expanded Security Regression Tests Verified (`2026-12-27`, `task-7775`)
 - `test/security/ci-policy-gates.spec.ts` (**`10/10`**): Verifies ALL 12 `AUDIT-NEW-32` exception-matching safeguards (exact package, exact workspace, SemVer version & range matching, exact advisory ID set, expiry & calendar date checks, placeholder/agent approval ref rejection, missing justification/controls/reviewDate, critical unconditional block, duplicate ID/scope & malformed manifest blocks) PLUS all 15 `AUDIT-NEW-33` release-gate resilience scenarios (missing/empty/corrupted JSON, skipped/cancelled upstream jobs, critical/high vulns, multi-failure aggregation, real CLI `release-gate-decision.json` write).
 - `test/security/tenant-rbac-guards.spec.ts` (**`6/6`**): Verifies `AUDIT-NEW-34` fail-closed empty permission behavior on explicit non-system custom roles (`isSystem: false`) and `[?#]` query-string scrubbing in `TenantContextGuard` audit metadata.
 - `test/security/auth.service.spec.ts` (**`7/7`**): `AUDIT-NEW-25` concurrent refresh race atomic `updateMany`, `AUDIT-NEW-26` suspended org deny, `AUDIT-NEW-27` atomic `requestPasswordReset` user lock + prior token invalidation.
