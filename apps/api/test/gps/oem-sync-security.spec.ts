@@ -355,4 +355,78 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('does not advance syncCursorJson or lastSyncedAt when polled readings fail all device/vehicle persistence', async () => {
+    const configRow = {
+      id: cfgA,
+      organizationId: orgA,
+      status: 'ACTIVE',
+      lastSyncedAt: null,
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({ apiToken: 'samsara_api_sync_token_123456' }),
+        `${orgA}:SAMSARA`,
+      ),
+      syncCursorJson: { endCursor: 'prev-cursor-safe' },
+      provider: { code: 'SAMSARA', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+    const updateConfig = vi.fn().mockResolvedValue({});
+    const auditRecord = vi.fn().mockResolvedValue(undefined);
+    const processReadings = vi.fn().mockResolvedValue({
+      accepted: 0,
+      duplicates: 0,
+      rejected: 2,
+      telemetry: [],
+    });
+
+    const tx = {
+      integrationConfig: {
+        findFirst: vi.fn().mockResolvedValue(configRow),
+        update: updateConfig,
+      },
+    };
+    const gps = new GpsService(
+      {
+        runInTenantTransaction: vi.fn((_org: string, fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaService,
+      encryption,
+      {} as EntitlementService,
+      { record: auditRecord } as unknown as AuditService,
+      { processReadings } as unknown as TelemetryProcessorService,
+    );
+
+    const registry = (gps as unknown as { adapterRegistry: { get: (code: string) => Record<string, unknown> } }).adapterRegistry;
+    vi.spyOn(
+      registry.get('SAMSARA') as { pollDevicesWithCursor: () => Promise<unknown> },
+      'pollDevicesWithCursor',
+    ).mockResolvedValue({
+      readings: [
+        {
+          deviceIdentifier: 'unpaired-101',
+          latitude: 19.076,
+          longitude: 72.8777,
+          recordedAt: '2026-12-20T00:00:00Z',
+          dataSource: TelemetryDataSource.OEM_API,
+          isSimulated: false,
+        },
+        {
+          deviceIdentifier: 'unpaired-102',
+          latitude: 19.077,
+          longitude: 72.8778,
+          recordedAt: '2026-12-20T00:00:05Z',
+          dataSource: TelemetryDataSource.OEM_API,
+          isSimulated: false,
+        },
+      ],
+      nextCursor: { endCursor: 'would-drop-readings-if-saved' },
+      pagesFetched: 1,
+    });
+
+    const out = await gps.syncIntegrationTelemetry(authA, cfgA);
+    expect(out.accepted).toBe(0);
+    expect(out.rejected).toBe(2);
+    expect(out.cursorUpdated).toBe(false);
+    expect(out.lastSyncedAt).toBeNull();
+    expect(updateConfig).not.toHaveBeenCalled();
+    expect(auditRecord).toHaveBeenCalledTimes(1);
+  });
 });

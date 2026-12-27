@@ -5,8 +5,10 @@ import {
   HardwareOwnershipMode,
   PermissionCode,
   validateProviderCredentialValues,
+  type GpsDeviceSyncResultView,
   type GpsDeviceView,
   type GpsProviderCatalogView,
+  type GpsProviderSyncResultView,
   type IntegrationConfigView,
   type IntegrationVerificationResult,
   type VehicleView,
@@ -33,12 +35,43 @@ import {
   validateIntegrationSubmission,
 } from '@/lib/gps-onboarding';
 
-const PLANNED_UNSUPPORTED_PROTOCOLS = [
-  { protocol: 'HTTP_POLL', note: 'Samsara (D-04) & MyGeotab (D-05) adapters implemented in runtime; live vendor sandboxes remain BLOCKED.' },
-  { protocol: 'TCP_GATEWAY', note: 'Teltonika Codec 8/8E receiver wired off-by-default (TCP_INGEST_ENABLED=false); physical device verification (D-06) remains BLOCKED.' },
-  { protocol: 'UDP_GATEWAY', note: 'Direct hardware UDP datagram ingress (D-06) awaits verified hardware spec.' },
-  { protocol: 'MQTT_GATEWAY', note: 'MQTT telemetry broker ingress is not implemented yet.' },
-] as const;
+const PLANNED_UNSUPPORTED_PROTOCOLS: ReadonlyArray<{
+  protocol: string;
+  label: string;
+  tone: 'warning' | 'danger';
+  note: string;
+}> = [
+  {
+    protocol: 'HTTP_POLL',
+    label: 'Pending Live Sandbox',
+    tone: 'warning',
+    note: 'Samsara (D-04) & MyGeotab (D-05) polling adapters implemented in runtime; live vendor sandboxes remain BLOCKED.',
+  },
+  {
+    protocol: 'TCP_GATEWAY',
+    label: 'Pending Hardware',
+    tone: 'warning',
+    note: 'Teltonika Codec 8/8E receiver wired off-by-default (TCP_INGEST_ENABLED=false); physical device verification (D-06) remains BLOCKED.',
+  },
+  {
+    protocol: 'UDP_GATEWAY',
+    label: 'Unsupported',
+    tone: 'danger',
+    note: 'Direct hardware UDP datagram ingress (D-06) is not implemented and awaits verified hardware spec.',
+  },
+  {
+    protocol: 'MQTT_GATEWAY',
+    label: 'Unsupported',
+    tone: 'danger',
+    note: 'MQTT telemetry broker ingress is not implemented yet.',
+  },
+  {
+    protocol: 'GT06',
+    label: 'Unsupported',
+    tone: 'danger',
+    note: 'Concox/GT06 protocol variants remain explicitly blocked until real packet captures and protocol manual are confirmed.',
+  },
+];
 
 export default function IntegrationsPage() {
   const { apiCall, hasPermission } = useAuth();
@@ -68,8 +101,11 @@ export default function IntegrationsPage() {
 
   const [rotatingIntegrationId, setRotatingIntegrationId] = useState<string | null>(null);
   const [rotateValues, setRotateValues] = useState<Record<string, string>>({});
+  const [revealedRotateFields, setRevealedRotateFields] = useState<Record<string, boolean>>({});
   const [rotateFieldErrors, setRotateFieldErrors] = useState<Record<string, string>>({});
   const [rotatingSubmitting, setRotatingSubmitting] = useState(false);
+  const [syncingDevicesId, setSyncingDevicesId] = useState<string | null>(null);
+  const [syncingTelemetryId, setSyncingTelemetryId] = useState<string | null>(null);
 
   const [selectedIntegrationId, setSelectedIntegrationId] = useState('');
   const [deviceIdentifier, setDeviceIdentifier] = useState('');
@@ -109,6 +145,7 @@ export default function IntegrationsPage() {
       setCredentialValues({});
       setRotateValues({});
       setRevealedFields({});
+      setRevealedRotateFields({});
     };
   }, []);
 
@@ -183,6 +220,14 @@ export default function IntegrationsPage() {
       if (selectedDescriptor.isSimulator) {
         setInfoNotice(
           `Saved "${created.name}" as Development Simulator (tags telemetry isSimulated=true; never real production GPS hardware).`,
+        );
+      } else if (selectedDescriptor.supportsPolling && !selectedDescriptor.supportsWebhook) {
+        setNotice(
+          `Configuration saved for "${created.name}" (${created.providerCode}) with AES-256-GCM encrypted credentials. Status: Configuration saved — click Check Status or Sync Devices / Sync Telemetry below to verify live provider API connectivity.`,
+        );
+      } else if (selectedDescriptor.supportsPolling && selectedDescriptor.supportsWebhook) {
+        setNotice(
+          `Configuration saved for "${created.name}" (${created.providerCode}) with AES-256-GCM encrypted credentials. Status: Configuration saved — click Check Status / Sync Telemetry or deliver signed webhooks to ${created.webhookIngestPath ?? `/api/v1/gps/webhooks/${created.id}`}.`,
         );
       } else {
         setNotice(
@@ -259,6 +304,7 @@ export default function IntegrationsPage() {
         },
       );
       setRotateValues({});
+      setRevealedRotateFields({});
       setRotatingIntegrationId(null);
       setInfoNotice(
         `Rotated encrypted credentials for "${updated.name}". Status reset to Configuration saved until verified webhook telemetry or provider sync completes under the new credentials.`,
@@ -268,6 +314,54 @@ export default function IntegrationsPage() {
       setError(err instanceof ApiClientError ? err.message : 'Unable to rotate credentials.');
     } finally {
       setRotatingSubmitting(false);
+    }
+  };
+
+  const handleSyncDevices = async (cfg: IntegrationConfigView) => {
+    setError(null);
+    setNotice(null);
+    setInfoNotice(null);
+    setSyncingDevicesId(cfg.id);
+    try {
+      const res = await apiCall<GpsDeviceSyncResultView>(
+        `/gps/integrations/${cfg.id}/sync-devices`,
+        { method: 'POST' },
+      );
+      setNotice(
+        `Synced devices for "${cfg.name}" (${res.providerCode}): discovered=${res.discovered}, created=${res.created}, updated=${res.updated}, skipped=${res.skippedExisting}.`,
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to sync provider devices.');
+    } finally {
+      setSyncingDevicesId(null);
+    }
+  };
+
+  const handleSyncTelemetry = async (cfg: IntegrationConfigView) => {
+    setError(null);
+    setNotice(null);
+    setInfoNotice(null);
+    setSyncingTelemetryId(cfg.id);
+    try {
+      const res = await apiCall<GpsProviderSyncResultView>(
+        `/gps/integrations/${cfg.id}/sync`,
+        { method: 'POST' },
+      );
+      if (res.accepted > 0 || res.duplicates > 0) {
+        setNotice(
+          `Synced telemetry for "${cfg.name}" (${res.providerCode}): accepted=${res.accepted}, duplicates=${res.duplicates}, rejected=${res.rejected}, pages=${res.pagesFetched}.`,
+        );
+      } else {
+        setInfoNotice(
+          `Polled "${cfg.name}" (${res.providerCode}) across ${res.pagesFetched} page(s): accepted=0, duplicates=0, rejected=${res.rejected}. Register/pair devices before expecting live coordinates.`,
+        );
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to sync telemetry.');
+    } finally {
+      setSyncingTelemetryId(null);
     }
   };
 
@@ -739,12 +833,31 @@ export default function IntegrationsPage() {
                         >
                           {verifyingId === cfg.id ? 'Checking...' : 'Check Status'}
                         </Button>
+                        {descriptor?.supportsPolling && descriptor.isSupported ? (
+                          <>
+                            <Button
+                              variant="secondary"
+                              disabled={syncingDevicesId === cfg.id}
+                              onClick={() => void handleSyncDevices(cfg)}
+                            >
+                              {syncingDevicesId === cfg.id ? 'Syncing Devices...' : 'Sync Devices'}
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              disabled={syncingTelemetryId === cfg.id}
+                              onClick={() => void handleSyncTelemetry(cfg)}
+                            >
+                              {syncingTelemetryId === cfg.id ? 'Syncing...' : 'Sync Telemetry'}
+                            </Button>
+                          </>
+                        ) : null}
                         {descriptor && descriptor.isSupported && descriptor.credentialFields.length > 0 ? (
                           <Button
                             variant="secondary"
                             onClick={() => {
                               setRotatingIntegrationId(isRotating ? null : cfg.id);
                               setRotateValues({});
+                              setRevealedRotateFields({});
                               setRotateFieldErrors({});
                             }}
                           >
@@ -763,21 +876,47 @@ export default function IntegrationsPage() {
                     >
                       {descriptor.credentialFields.map((field) => {
                         const rotateInputId = `rotate-${cfg.id}-${field.key}`;
+                        const isSecret = field.type === 'secret';
+                        const isRevealed = Boolean(revealedRotateFields[rotateInputId]);
                         return (
                           <div key={field.key}>
-                            <label
-                              htmlFor={rotateInputId}
-                              className="mb-1 block text-xs font-medium text-slate-700"
-                            >
-                              New {field.label}
-                            </label>
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <label
+                                htmlFor={rotateInputId}
+                                className="block text-xs font-medium text-slate-700"
+                              >
+                                New {field.label}
+                              </label>
+                              {isSecret ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedRotateFields((prev) => ({
+                                      ...prev,
+                                      [rotateInputId]: !prev[rotateInputId],
+                                    }))
+                                  }
+                                  className="text-xs font-medium text-indigo-700 hover:text-indigo-900"
+                                >
+                                  {isRevealed ? 'Hide secret' : 'Show secret'}
+                                </button>
+                              ) : null}
+                            </div>
                             <input
                               id={rotateInputId}
-                              type={field.type === 'secret' ? 'password' : 'text'}
+                              type={
+                                isSecret
+                                  ? isRevealed
+                                    ? 'text'
+                                    : 'password'
+                                  : field.type === 'url'
+                                    ? 'url'
+                                    : 'text'
+                              }
                               required={field.required}
                               minLength={field.minLength}
                               maxLength={field.maxLength}
-                              autoComplete="new-password"
+                              autoComplete={field.autoComplete ?? (isSecret ? 'new-password' : 'off')}
                               placeholder={field.placeholder ?? ''}
                               value={rotateValues[field.key] ?? ''}
                               onChange={(e) => {
@@ -881,7 +1020,7 @@ export default function IntegrationsPage() {
                 <p className="font-semibold text-slate-800">{item.protocol}</p>
                 <p className="mt-0.5">{item.note}</p>
               </div>
-              <StatusBadge label="Unsupported" tone="danger" />
+              <StatusBadge label={item.label} tone={item.tone} />
             </li>
           ))}
         </ul>

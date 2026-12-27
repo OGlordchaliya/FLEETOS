@@ -1,53 +1,44 @@
-# FleetOS — Remaining Qualifications Inventory (Prioritized P0–P3)
+# FleetOS — Remaining Qualifications & External Test Procedures (`P0`–`P3`)
 
-**Date:** 2026-12-17  
-**Baseline Commit / CI:** `8e2c73eeef3c99e3d9b658730169100017b5fd5d` — GitHub Actions Run `#39` (`49883347111`, `completed / success`, **`27/27`** live specs passed, strict `M-01` restore drill passed)  
-**Register Totals (`110` unique IDs):** `VERIFIED: 83` | `IMPLEMENTED: 10` | `OPEN: 10` | `BLOCKED: 6` | `ACCEPTED_RISK: 1` | `DEFERRED: 0` | `ACCEPTED: 0`
-
----
-
-## 1. All 27 Non-VERIFIED Issues (Prioritized)
-
-| Priority | Issue ID | Status | Remaining Qualification | Why It Matters | Required Action | External Dependency | Can Be Completed Now? |
-|---|---|---|---|---|---|---|---|
-| **P0** | **M-05** | `IMPLEMENTED` | Trivy container scan, external OWASP API Top-10 pentest, and 3 remaining high advisories (`tar`, `image-size`, `postcss`). | Unaudited prod images/CVEs or pen-test findings block customer launch. | Schedule `next@16`/Expo major upgrades, add pinned Trivy scan, engage external pentest. | External pentest & major-upgrade QA window | Partially (Trivy) |
-| **P0** | **F-05** | `BLOCKED` | Live ClamAV daemon (`INSTREAM`) EICAR detection test. | Uploads stay fail-closed `QUARANTINED` (`403`) until live AV runs. | Deploy ClamAV sidecar (`AV_SCANNER=clamav`), run EICAR test. | ClamAV daemon (`CLAMAV_HOST`/`CLAMAV_PORT`) | No |
-| **P1** | **A-02** | `IMPLEMENTED` | Live SMTP delivery of email verification & password-reset tokens. | Auth DB lifecycle is verified live (`G-04`), but outbound email flow is unverified. | Configure Mailpit/SMTP and run end-to-end delivery + confirm test. | SMTP relay / Mailpit (`K-01`) | No |
-| **P1** | **K-01** | `BLOCKED` | Live transactional SMTP / Mailpit dispatch & invitation email wiring. | Users cannot receive reset/verification/invitation links in production. | Wire invitations into `MailerService`, test live SMTP/Mailpit delivery + bounces. | SMTP credentials / relay | No |
-| **P1** | **D-04** | `BLOCKED` | Official Samsara API v2 adapter & HMAC webhook test. | Blocks commercial Samsara fleets. | Implement official API v2 cursor/HMAC parser once docs & token exist. | Samsara API docs, sandbox token, Stage 2 approval | No |
-| **P1** | **D-05** | `BLOCKED` | Official MyGeotab `Authenticate`/`GetFeed` adapter. | Blocks commercial Geotab fleets. | Implement official MyGeotab feed adapter once docs & test DB exist. | MyGeotab docs, test account, Stage 2 approval | No |
-| **P1** | **D-06** | `BLOCKED` | Physical GPS device parser (TCP/UDP/MQTT / Teltonika / GT06 / Concox). | Blocks physical tracker onboarding until model is confirmed. | Identify device using checklist below, capture real frames, implement adapter. | Physical GPS model, firmware, protocol doc | No |
-| **P1** | **H-01** | `BLOCKED` | Live LLM provider call verification (`gemini`/`openai`). | Orchestrator & guardrails are unit-tested; live model behavior unverified. | Provision `AI_API_KEY`, run live tool-calling & guardrail regression suite. | External LLM API key | No |
-| **P1** | **M-06** | `OPEN` | Staging cloud rollout, TLS, reverse proxy, and live rollback drill. | Written runbook & rollback SQL do not prove staging cutover safety. | Provision staging infra, execute deploy + rollback + health checks. | Cloud/staging environment & DNS/TLS | No |
-| **P1** | **L-01** | `OPEN` | Full Playwright Chromium E2E suite against live API + DB + Next.js. | `smoke:maplibre` covers Live Tracking; full multi-role CRUD/auth E2E missing. | Add Playwright E2E suite covering login, CRUD, tenant switch, docs, reports, admin. | Playwright runner setup | Yes |
-| **P2** | **I-05** | `IMPLEMENTED` | Live S3 presigned artifact download & `>=50k`-row memory benchmark. | Streaming CSV & job API exist; large-dataset RAM & live S3 job flow untested. | Run live `ReportExportJobsService` MinIO test + RAM profiling benchmark. | Target benchmark env | Yes (CI) |
-| **P2** | **K-03** | `IMPLEMENTED` | Tenant suspension mutation endpoints & dual-approval impersonation guardrails. | Read-only `/admin` UI + `SuperAdminGuard` verified; support mutations pending. | Add audited suspend/reactivate endpoints with tests; keep impersonation restricted. | Product policy decision | Yes |
-| **P2** | **K-04** | `OPEN` | Subscription tier upgrades/downgrades, trial expiry & billing webhooks. | `EntitlementService` enforces quotas; payment lifecycle missing. | Add webhook signature verification & sandbox billing flow. | Payment gateway sandbox credentials | No |
-| **P2** | **K-05** | `IMPLEMENTED` | Last-`ORG_OWNER` downgrade guard edge-case test & Playwright E2E. | Backend & `/users` UI exist; browser E2E pending (`L-01`). | Add E2E + explicit negative last-owner test. | `L-01` Playwright | Yes |
-| **P2** | **K-06** | `IMPLEMENTED` | Browser E2E for `/reset-password` & `/verify-email` with real emailed tokens. | Component tests pass (`DocumentsAndAuthPages.spec.tsx`); live token flow blocked. | Execute Playwright flow once Mailpit/SMTP (`K-01`) runs. | SMTP (`K-01`) & `L-01` | No |
-| **P2** | **H-05** | `IMPLEMENTED` | Playwright visual/DOM E2E for grounded `/ai-assistant` citations UI. | Next.js route builds cleanly; browser E2E pending (`L-01`). | Add Playwright test checking `providerUsed`/`dataFreshness`/`toolName`. | `L-01` | Yes |
-| **P2** | **L-02** | `IMPLEMENTED` | Execute `infra/load/telemetry-benchmark.mjs` against target API+PG+Redis. | Script exists; no real RPS/p50/p95/p99 numbers recorded yet. | Run against staging/Docker stack and archive measured JSON report. | Running target API+PG+Redis stack | No |
-| **P2** | **L-03** | `OPEN` | `5,000+`-vehicle PostGIS `EXPLAIN ANALYZE` & clustering stress test. | Confirms GiST index plans & UI frame rates at scale. | Seed `5,000+` vehicles in staging/CI benchmark and capture plans. | Dedicated perf test env | Partially |
-| **P2** | **L-04** | `OPEN` | WebSocket concurrent fan-out & reconnect storm benchmark (`RedisIoAdapter`). | `M-04` verified HTTP rate limiting; WS multi-node load unbenchmarked. | Build Socket.IO load client test verifying zero cross-tenant leaks. | Target multi-node env | Partially |
-| **P2** | **L-05** | `OPEN` | Automated `axe-core` accessibility & tablet/mobile audit across all 25 routes. | Keyboard/contrast/ARIA compliance not systematically verified. | Run `axe-core` Playwright audit + fix any contrast/label findings. | `L-01` | Yes |
-| **P2** | **J-01** | `IMPLEMENTED` | Native AsyncStorage/SQLite backing for `OfflineActionQueue` & device tests. | Core queue engine passes `tsc --noEmit`; mobile lacks test runner & storage binding. | Bind persistent storage, add mobile test runner, verify on simulator/device. | Android/iOS simulator or physical device | Partially |
-| **P2** | **J-02** | `OPEN` | Mobile live map integration. | Placeholder coordinates remain in mobile app. | Integrate native map consuming `/gps/spatial/viewport`. | Expo dev build / device | No |
-| **P2** | **J-03** | `OPEN` | Expo push notification token registration & dispatch. | Needed for driver mobile alerts. | Add token storage + push adapter + preference check (`K-02`). | Expo/FCM/APNs credentials | No |
-| **P2** | **J-04** | `OPEN` | Mobile camera & receipt upload to Phase F S3 endpoints. | Drivers need mobile proof/receipt capture. | Wire Expo camera/image picker -> `/documents/upload`. | Device/simulator | No |
-| **P2** | **J-05** | `OPEN` | Expo Android/iOS production build (`EAS` / `expo export`). | Only `tsc --noEmit` runs in CI currently. | Add `expo export` CI check & EAS build configs. | Expo account / EAS secrets | Partially |
-| **P3** | **INFRA-REM-01** | `IMPLEMENTED` | Run `docker compose config` against loopback-only `127.0.0.1:` bindings. | Static diff verified; Docker CLI absent locally. | Validate on Docker host / CI step. | Docker host | Yes (CI) |
-| **P3** | **B-12** | `ACCEPTED_RISK` | Windows dev workstation lacks Docker, `psql`, Redis, MinIO, ClamAV, SMTP. | Accepted risk because CI runs all live services (`postgis/postgis`, `redis`, `chainguard/minio`). | Install Docker Desktop locally if local DB tests desired. | Local host tooling | Optional |
+**Date:** 2026-12-27  
+**Repository:** `OGlordchaliya/FLEETOS` (`main`)  
+**Current Code Baseline Verified Locally (`task-8111` & `task-8114`):**  
+- Prisma Schema Validate PASS, TypeScript `5/5`, ESLint `0` warnings/errors, Production Builds `4/4` (`25/25` Next routes)  
+- Vitest Monorepo Total: **`47` files passed | `10` skipped (`57`) — `223` tests passed | `27` skipped (`250`), `0` failed** (`@fleetos/api` `178/205`, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`)  
+- Live `npm audit` via `ci-dependency-audit.mjs` (`task-8114`): `BLOCKED` exit `1` solely on `@fleetos/mobile` transitive advisories (`tar@7.5.24`, `image-size@1.2.1`); API & Web production dependencies remain **`0` critical / `0` high**.  
+**Master Register Totals (`145` unique IDs, `0` duplicates):** `VERIFIED: 108` | `IMPLEMENTED: 17` | `OPEN: 12` | `BLOCKED: 6` | `ACCEPTED_RISK: 1` | `DEFERRED: 1` | `ACCEPTED: 0`
 
 ---
 
-## 2. Physical GPS Device Onboarding Checklist (`D-06` — Project Owner Input Needed)
+## 1. External Qualification Matrix (Credentials / Hardware / Infrastructure Required)
 
-To unblock physical hardware integration without fabricating protocol assumptions, supply:
-1. **Manufacturer & exact model number** (e.g., from enclosure label).
-2. **Firmware version** (via vendor SMS/config tool).
-3. **Supported transport:** TCP, UDP, HTTP/HTTPS webhook, or MQTT.
-4. **Official protocol specification PDF** (frame headers, CRC, ACK format, auth/IMEI handshake).
-5. **APN / SIM network configuration requirements** (carrier APN, static IP/TLS support).
-6. **Target server address & port configuration method** (SMS command / configurator app).
-7. **Authentication mechanism** (IMEI allowlist, device token, HMAC secret, mTLS cert).
-8. **Sample captured raw hex/JSON frames** (normal moving, idle/ignition-off, speeding, low battery).
+> FleetOS never claims external vendor, hardware, security, or production qualifications without executed verification against real external endpoints, hardware devices, or staging infrastructure. Do **not** commit credentials into `.env` or Git; supply secrets strictly through staging environment secret managers when executing a procedure below.
+
+| Qualification | Linked Issue(s) | Current Status | Blocking Prerequisite | Exact Validation Procedure Once Unblocked |
+|---|---|---|---|---|
+| **Samsara Cloud API & Webhooks** | `D-04` | `BLOCKED` | Official Samsara sandbox org, read-only API token, and webhook base64 signing secret | 1. Configure `SAMSARA` in `/integrations` (encrypted via AES-256-GCM org+provider AAD). 2. Run `Check Status` (`POST /gps/integrations/:id/verify`), verify `VERIFIED`. 3. Run `Sync Devices` & `Sync Telemetry` (`POST /sync-devices`, `POST /sync`). 4. Replay signed webhook to `/api/v1/gps/webhooks/:configId` and verify `telemetry_events` row, `isSimulated=false`, cursor advance, and WebSocket delivery to `org:<id>`. |
+| **MyGeotab JSON-RPC Feed** | `D-05` | `BLOCKED` | MyGeotab test database name, dedicated read-only API user, password, and server cluster | 1. Configure `GEOTAB` in `/integrations`. 2. Click `Check Status` (tests `Authenticate` cluster redirect + `Get Device`). 3. Run `Sync Devices` & `Sync Telemetry` across multiple pages (`LogRecord` + `StatusData` odometer/ignition/fuel enrichment). 4. Verify `sessionId` rotation re-encrypts transparently and secret keys never appear in `syncCursorJson` or `audit_logs`. |
+| **Teltonika Physical Tracker & TLS/mTLS Proxy** | `D-06` | `BLOCKED` | Physical enclosure label, exact model/firmware, protocol spec, 5+ raw hex packet captures, L4 TLS/mTLS proxy or private APN/VPN | Execute all **10 steps** in Section 2 below and [HARDWARE_ONBOARDING_SPEC.md](./HARDWARE_ONBOARDING_SPEC.md#3-repeatable-hardware-bench-testing-procedure-execute-once-hardware-is-finalized); confirm `TCP_INGEST_TLS_TERMINATED_EXPLICITLY=true` behind external TLS/mTLS termination before setting `TCP_INGEST_ENABLED=true`. |
+| **GT06 / UDP / MQTT Hardware Protocols** | `D-06` | `BLOCKED` | Confirmed vendor manual, packet framing/CRC spec, ACK bytes, and raw captures | Keep explicitly rejected (`BlockedProtocolAdapter`) until dedicated decoder + protocol adapter + security/bounds/fuzz suite pass CI. |
+| **Live ClamAV Malware Scanner** | `F-05` | `BLOCKED` | Running `clamd` TCP daemon (`AV_SCANNER=clamav`, `CLAMAV_HOST`, `CLAMAV_PORT`) | Verify `/api/v1/health/ready` reports `antivirus.status=connected`; upload an inert EICAR test buffer asserting `QUARANTINED` + `403` download block, then upload clean PDF asserting `CLEAN` + presigned `200`. |
+| **Cloud KMS Envelope Encryption & Rotation** | `A-04`, `AUDIT-NEW-23` | `BLOCKED` | Cloud IAM role, KMS key ARN/URI (`aws_kms` / `gcp_kms` / `azure_keyvault`) | Implement provider SDK binding for `KeyManagementProvider`, deploy to staging, test `v2` encryption + `rotateEncryptedSecret()` without disrupting active `IntegrationConfig` decryption. |
+| **Live Transactional SMTP Relay** | `K-01`, `A-02` | `BLOCKED` | TLS/AUTH SMTP relay (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE=true`) + DKIM/SPF | Verify `MailerService` fails closed on insecure prod SMTP, then deliver real verification, password-reset, invitation (`AUDIT-NEW-04`), and alert emails end-to-end without token leakage in logs. |
+| **AI Assistant Live LLM Calls** | `H-01` | `BLOCKED` | `AI_PROVIDER=gemini\|openai` + `AI_API_KEY` | Run live tool-calling suite across all 5 read-only allowlisted tools + prompt-injection red-team prompts; verify `AiQuotaService` HTTP `429` tracking and secret redaction. |
+| **Mobile Dependency Upgrade & Native Build** | `AUDIT-NEW-31`, `J-01`–`J-05` | `OPEN` | Android SDK/JDK/Gradle + iOS Xcode/CocoaPods / EAS CI environment, OR Owner risk acceptance in `security/owner-security-exceptions.json` | Either execute verified Expo SDK 55+/58+ + RN 0.89+ native upgrade (`tar`/`image-size` eliminated) w/ native Android/iOS smoke, OR record signed Owner exception (`approvedByOwner: true`, ref, future `expiresAt`); complete `OfflineActionQueue` AsyncStorage persistence (`AUDIT-NEW-10`). |
+| **Staging Deployment, External Pentest & Scale Tests** | `M-05`, `M-06`, `L-01`–`L-05` | `OPEN` | Cloud staging infra (Managed PostGIS + Redis + S3 + HTTPS/WAF) + third-party OWASP pentest engagement | Execute `M-06` staging deploy + backup restore & rollback drill, Playwright multi-tenant E2E (`L-01`), `infra/load/telemetry-benchmark.mjs` (`L-02`), 5k-vehicle `EXPLAIN ANALYZE` (`L-03`), WebSocket storm (`L-04`), `axe-core` audit (`L-05`), and external OWASP API Top-10 pentest (`M-05`). |
+
+---
+
+## 2. Physical Teltonika / GPS Hardware Bench Verification Checklist (`D-06` — 10 Steps)
+
+Do **not** ask for hardware passwords in chat. Collect [PHYSICAL_GPS_DEVICE_ONBOARDING.md](./PHYSICAL_GPS_DEVICE_ONBOARDING.md) metadata (model, firmware, protocol manual, 5+ captures) and execute the full 10-step bench protocol documented in [HARDWARE_ONBOARDING_SPEC.md](./HARDWARE_ONBOARDING_SPEC.md):
+1. Isolated staging tenants (`Org A` + negative `Org B`).
+2. Integration registration + IMEI device registration + vehicle pairing (`vehicleId !== null`).
+3. Live GNSS packet -> `telemetry_events`, `vehicle_locations`, PostGIS `SRID 4326` trigger, `isSimulated=false`, WebSocket `org:<Org A>`.
+4. Malformed / truncated / bad-CRC / out-of-range coord / negative speed rejection -> `ACK=0` (zero DB corruption & zero dedup cache pollution).
+5. Identical frame retry -> idempotent deduplication (`ON CONFLICT DO NOTHING` + post-durability `BoundedPacketDeduplicator`).
+6. Unknown IMEI / disabled / unpaired device -> closed handshake (`0x00`) or `ACK=0` without data loss on retry after pairing.
+7. Stale (`>24h`) and future (`>5m`) timestamp skew rejection -> `ACK=0`.
+8. 15-minute power disconnect -> `MaintenanceSweeperWorker` transitions `ONLINE -> STALE -> OFFLINE` + deduplicated `DEVICE_OFFLINE` alert, then chronological buffered catch-up without out-of-order overwrite.
+9. Cross-tenant device delivery (`Org A` device into `Org B` config) -> rejected cleanly with zero leak into `Org B`.
+10. Sustained 1,000-packet replay + transient DB/Redis outage recovery + DLQ verification.

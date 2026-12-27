@@ -248,7 +248,14 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
       throw new UnauthorizedException('Invalid X-Samsara-Signature HMAC digest.');
     }
 
-    const eventId = (input.headers.webhookId ?? input.headers.fleetosNonce)?.trim();
+    const rawEventId = input.headers.webhookId ?? input.headers.fleetosNonce;
+    const eventId = rawEventId?.trim();
+    if (
+      rawEventId !== undefined &&
+      (!eventId || eventId.length < 4 || eventId.length > 200 || /[\u0000-\u001f\u007f\s]/.test(eventId))
+    ) {
+      throw new UnauthorizedException('Malformed X-Samsara-Event-Id replay header.');
+    }
     const replayKey = eventId
       ? createHash('sha256').update(`samsara:event:${eventId}`, 'utf8').digest('hex')
       : createHash('sha256')

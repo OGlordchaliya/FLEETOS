@@ -534,4 +534,147 @@ describe('D-08 Provider-Driven GPS Integration Onboarding UI', () => {
     expect(screen.queryByRole('status')).toBeNull();
     expect(storageSetItemSpy?.mock.calls ?? []).toEqual([]);
   });
+
+  it('validates GEOTAB password/sessionId rule, displays polling notice, and wires Sync Devices & Sync Telemetry', async () => {
+    const geotabProvider: GpsProviderCatalogView = {
+      id: 'prov-geotab',
+      code: 'GEOTAB',
+      name: 'MyGeotab JSON-RPC API',
+      integrationMode: GpsIntegrationMode.OEM_TELEMATICS,
+      requiresApproval: true,
+      isActive: true,
+      isSupported: true,
+      unsupportedReason: null,
+      supportsWebhook: false,
+      supportsPolling: true,
+      supportedProtocols: [IngestProtocol.HTTP_POLL],
+      hardwareVerificationStatus: 'IMPLEMENTED_UNVERIFIED_LIVE',
+      providerDescription: 'MyGeotab JSON-RPC polling integration.',
+      credentialFields: [
+        { key: 'database', label: 'MyGeotab Database', type: 'text', required: true, minLength: 1 },
+        { key: 'userName', label: 'MyGeotab Username', type: 'text', required: true, minLength: 3 },
+        { key: 'password', label: 'MyGeotab Password', type: 'secret', required: false, minLength: 4 },
+        { key: 'sessionId', label: 'Existing Session ID', type: 'secret', required: false, minLength: 8 },
+        { key: 'server', label: 'MyGeotab Server URL', type: 'url', required: false },
+      ],
+      webhookSpec: null,
+    };
+
+    const providersWithGeotab = [geotabProvider, ...PROVIDERS_FIXTURE];
+    currentIntegrations = [];
+
+    testHarness.apiCall.mockImplementation(
+      async (path: string, options?: { method?: string; body?: unknown }) => {
+        if (path === '/gps/providers') return providersWithGeotab;
+        if (path === '/gps/integrations' && (!options?.method || options.method === 'GET')) {
+          return currentIntegrations;
+        }
+        if (path === '/gps/devices') return [] satisfies GpsDeviceView[];
+        if (path === '/vehicles') return [] satisfies VehicleView[];
+        if (path === '/gps/integrations' && options?.method === 'POST') {
+          const payload = options.body as {
+            providerCode: string;
+            name: string;
+            ownershipMode: HardwareOwnershipMode;
+          };
+          const created: IntegrationConfigView = {
+            id: 'cfg-geotab-ui-1',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+            providerCode: payload.providerCode,
+            providerName: geotabProvider.name,
+            name: payload.name,
+            ownershipMode: payload.ownershipMode,
+            status: 'ACTIVE',
+            lastSyncedAt: null,
+            createdAt: '2026-12-27T10:00:00.000Z',
+            connectionStatus: 'SAVED_UNVERIFIED',
+            connectionStatusDetail: 'Run verify/sync against a live account.',
+            supportsWebhook: false,
+            supportsPolling: true,
+          };
+          currentIntegrations = [created];
+          return created;
+        }
+        if (path === '/gps/integrations/cfg-geotab-ui-1/sync-devices' && options?.method === 'POST') {
+          return {
+            integrationId: 'cfg-geotab-ui-1',
+            providerCode: 'GEOTAB',
+            discovered: 3,
+            created: 2,
+            updated: 1,
+            skippedExisting: 0,
+          };
+        }
+        if (path === '/gps/integrations/cfg-geotab-ui-1/sync' && options?.method === 'POST') {
+          return {
+            integrationId: 'cfg-geotab-ui-1',
+            providerCode: 'GEOTAB',
+            accepted: 5,
+            duplicates: 0,
+            rejected: 0,
+            pagesFetched: 1,
+            lastSyncedAt: '2026-12-27T10:02:00.000Z',
+            cursorUpdated: true,
+          };
+        }
+        throw new Error(`Unexpected call: ${options?.method ?? 'GET'} ${path}`);
+      },
+    );
+
+    render(<IntegrationsPage />);
+    await screen.findByLabelText(/MyGeotab Database/i);
+
+    fireEvent.change(screen.getByLabelText(/Integration Name/i), {
+      target: { value: 'Geotab Fleet Polling' },
+    });
+    fireEvent.change(screen.getByLabelText(/MyGeotab Database/i), {
+      target: { value: 'acme_db' },
+    });
+    fireEvent.change(screen.getByLabelText(/MyGeotab Username/i), {
+      target: { value: 'sync@acme.test' },
+    });
+
+    // Missing both password and sessionId must block locally
+    fireEvent.click(screen.getByRole('button', { name: 'Save Integration' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        'GEOTAB credentials require either a password or an active sessionId.',
+      );
+    });
+
+    // Provide password and submit -> polling creation notice (must NOT mention inbound webhook)
+    fireEvent.change(screen.getByLabelText(/MyGeotab Password/i), {
+      target: { value: 'GeotabSecretPass#2026' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Integration' }));
+
+    await waitFor(() => {
+      const statusText = screen.getByRole('status').textContent ?? '';
+      expect(statusText).toContain('Sync Devices / Sync Telemetry');
+      expect(statusText).not.toContain('awaiting verified inbound webhook delivery');
+    });
+
+    // Sync Devices & Sync Telemetry buttons appear and call backend endpoints cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Devices' }));
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain(
+        'discovered=3, created=2, updated=1, skipped=0',
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Telemetry' }));
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain(
+        'accepted=5, duplicates=0, rejected=0, pages=1',
+      );
+    });
+
+    // Rotate Credentials shows URL input type and Show secret / Hide secret toggle
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials' }));
+    const serverInput = screen.getByLabelText(/New MyGeotab Server URL/i) as HTMLInputElement;
+    expect(serverInput.type).toBe('url');
+    expect(screen.getAllByText('Show secret').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Pending Live Sandbox')).toBeTruthy();
+    expect(screen.getByText('Pending Hardware')).toBeTruthy();
+  });
 });

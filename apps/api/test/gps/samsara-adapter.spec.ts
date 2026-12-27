@@ -289,4 +289,27 @@ describe('D-04 Samsara API v2 Adapter (unit & mock-HTTP; live sandbox BLOCKED)',
       }),
     ).rejects.toThrow(BadRequestException);
   });
+
+  it('rejects malformed X-Samsara-Event-Id replay headers containing whitespace or short values', () => {
+    const adapter = new SamsaraGpsAdapter();
+    const now = new Date('2026-12-18T12:00:00.000Z');
+    const ts = String(Math.floor(now.getTime() / 1000));
+    const rawBody = Buffer.from(JSON.stringify({ eventType: 'VehicleStatsUpdated', data: [] }), 'utf8');
+    const sigHex = createHmac('sha256', rawKeyBytes)
+      .update(Buffer.concat([Buffer.from(`v1:${ts}:`, 'utf8'), rawBody]))
+      .digest('hex');
+
+    expect(() =>
+      adapter.verifyWebhookRequest({
+        rawBody,
+        secret: base64Secret,
+        headers: {
+          webhookTimestamp: ts,
+          webhookSignature: `v1=${sigHex}`,
+          webhookId: 'bad event id with spaces',
+        },
+        now,
+      }),
+    ).toThrow(UnauthorizedException);
+  });
 });

@@ -329,4 +329,82 @@ describe('D-05 MyGeotab JSON-RPC Adapter (unit & mock-HTTP; live DB BLOCKED)', (
       ]),
     ).toHaveLength(1);
   });
+
+  it('paginates StatusData GetFeed across multiple 500-row pages without dropping diagnostic enrichment', async () => {
+    const page1Stats = Array.from({ length: 500 }, (_, i) => ({
+      device: { id: `other-${i}` },
+      diagnostic: { id: 'DiagnosticOdometerId' },
+      dateTime: '2026-12-18T11:50:00.000Z',
+      data: 1000,
+    }));
+
+    const fetchFn = vi
+      .fn()
+      // LogRecord page 1
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              data: [
+                {
+                  device: { id: 'b-page2' },
+                  latitude: 43.7,
+                  longitude: -79.4,
+                  speed: 70,
+                  dateTime: '2026-12-18T11:55:00.000Z',
+                },
+              ],
+              toVersion: '0000000000000010',
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      // StatusData page 1 (500 rows triggers page 2)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              data: page1Stats,
+              toVersion: '0000000000000020',
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      // StatusData page 2 contains diagnostic matching b-page2
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              data: [
+                {
+                  device: { id: 'b-page2' },
+                  diagnostic: { id: 'DiagnosticOdometerId' },
+                  dateTime: '2026-12-18T11:55:02.000Z',
+                  data: 88500000,
+                },
+              ],
+              toVersion: '0000000000000030',
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const adapter = new GeotabGpsAdapter({ fetchFn: fetchFn as typeof fetch });
+    const out = await adapter.pollDevicesWithCursor({
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-gt-pages',
+      credentials: { ...baseCreds, sessionId: 'sess-valid' },
+      cursor: {},
+    });
+
+    expect(out.nextCursor).toMatchObject({
+      logRecordFromVersion: '0000000000000010',
+      statusDataFromVersion: '0000000000000030',
+    });
+    expect(out.readings[0]?.odometerKm).toBe(88500);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
 });

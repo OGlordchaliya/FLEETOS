@@ -445,38 +445,47 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
       logVersion = nextVersion;
     }
 
-    // Fetch engine diagnostic feed (odometer, ignition, fuel level) to enrich matching LogRecords.
+    // Fetch engine diagnostic feed (odometer, ignition, fuel level) across pages to enrich matching LogRecords.
     const diagnosticsByDevice = new Map<string, GeotabStatusData[]>();
-    const statusCall = await this.callWithSessionRetry<GeotabFeedResult<GeotabStatusData>>(
-      workingCreds,
-      'GetFeed',
-      {
-        typeName: 'StatusData',
-        fromVersion: statusVersion,
-        resultsLimit: 500,
-      },
-    );
-    if (statusCall.updatedCredentials) {
-      updatedCredentials = statusCall.updatedCredentials;
-    }
-    const nextStatusVersion = sanitizeGeotabVersion(statusCall.result.toVersion, 'remote');
-    if (nextStatusVersion) {
-      statusVersion = nextStatusVersion;
-    }
-    for (const s of statusCall.result.data ?? []) {
-      const devId = s.device?.id?.trim();
-      const diagId = s.diagnostic?.id?.trim();
-      if (!devId || !diagId) continue;
-      if (
-        diagId !== DIAGNOSTIC_ODOMETER_ID &&
-        diagId !== DIAGNOSTIC_IGNITION_ID &&
-        diagId !== DIAGNOSTIC_FUEL_LEVEL_ID
-      ) {
-        continue;
+    for (let statusPage = 0; statusPage < MAX_FEED_PAGES; statusPage++) {
+      const statusCall = await this.callWithSessionRetry<GeotabFeedResult<GeotabStatusData>>(
+        workingCreds,
+        'GetFeed',
+        {
+          typeName: 'StatusData',
+          fromVersion: statusVersion,
+          resultsLimit: 500,
+        },
+      );
+      if (statusCall.updatedCredentials) {
+        workingCreds = statusCall.updatedCredentials;
+        updatedCredentials = statusCall.updatedCredentials;
       }
-      const list = diagnosticsByDevice.get(devId) ?? [];
-      list.push(s);
-      diagnosticsByDevice.set(devId, list);
+      const statusRows = statusCall.result.data ?? [];
+      for (const s of statusRows) {
+        const devId = s.device?.id?.trim();
+        const diagId = s.diagnostic?.id?.trim();
+        if (!devId || !diagId) continue;
+        if (
+          diagId !== DIAGNOSTIC_ODOMETER_ID &&
+          diagId !== DIAGNOSTIC_IGNITION_ID &&
+          diagId !== DIAGNOSTIC_FUEL_LEVEL_ID
+        ) {
+          continue;
+        }
+        const list = diagnosticsByDevice.get(devId) ?? [];
+        list.push(s);
+        diagnosticsByDevice.set(devId, list);
+      }
+
+      const nextStatusVersion = sanitizeGeotabVersion(statusCall.result.toVersion, 'remote');
+      if (!nextStatusVersion || nextStatusVersion === statusVersion) {
+        break;
+      }
+      statusVersion = nextStatusVersion;
+      if (statusRows.length < 500) {
+        break;
+      }
     }
 
     const readings = this.normalizePayload(allLogs);

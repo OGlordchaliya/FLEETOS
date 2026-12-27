@@ -247,6 +247,16 @@ export function validateProviderCredentialValues(
     normalized[field.key] = trimmed;
   }
 
+  if (
+    normalizedCode === 'GEOTAB' &&
+    Object.keys(fieldErrors).length === 0 &&
+    !normalized['password'] &&
+    !normalized['sessionId']
+  ) {
+    fieldErrors['password'] =
+      'GEOTAB credentials require either a password or an active sessionId.';
+  }
+
   const firstError = Object.values(fieldErrors)[0] ?? null;
   return {
     valid: firstError === null,
@@ -354,7 +364,7 @@ export interface GpsProviderSyncResultView {
   duplicates: number;
   rejected: number;
   pagesFetched: number;
-  lastSyncedAt: string;
+  lastSyncedAt: string | null;
   cursorUpdated: boolean;
 }
 

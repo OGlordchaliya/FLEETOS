@@ -779,4 +779,105 @@ describe('D-08 Provider-Driven GPS Integration Onboarding Security & API', () =>
     });
     expect(() => encryptionService.decryptSecret(savedEncrypted, `${orgB}:GEOTAB`)).toThrow();
   });
+
+  it('verifies polling SAMSARA integration via checkAccountHealth, persists VERIFIED across listIntegrations, and resets on rotation', async () => {
+    const samsaraProvider = {
+      id: 'p-samsara',
+      code: 'SAMSARA',
+      name: 'Samsara Telematics API',
+      integrationMode: GpsIntegrationMode.OEM_TELEMATICS,
+      requiresApproval: true,
+      isActive: true,
+    };
+    const token = 'samsara_api_onboarding_health_2026';
+    const row = {
+      id: 'cfg-samsara-1',
+      organizationId: orgA,
+      providerId: samsaraProvider.id,
+      name: 'Samsara Live Check',
+      ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+      credentialsEncrypted: encryptionService.encryptSecret(
+        JSON.stringify({ apiToken: token }),
+        `${orgA}:SAMSARA`,
+      ),
+      webhookSecretHash: null,
+      status: 'ACTIVE',
+      lastSyncedAt: null,
+      createdAt: new Date('2026-12-20T00:00:00Z'),
+      provider: samsaraProvider,
+      _count: { devices: 0 },
+    };
+    const audits: Array<{
+      organizationId: string;
+      resourceId?: string | null;
+      action: string;
+      createdAt: Date;
+      metadataJson?: unknown;
+    }> = [];
+    let tick = 1000;
+
+    const gps = new GpsService(
+      {
+        runInTenantTransaction: vi.fn(async (_org: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({
+            integrationConfig: {
+              findFirst: vi.fn().mockResolvedValue(row),
+              findMany: vi.fn().mockResolvedValue([row]),
+              update: vi.fn(async ({ data }: { data: { credentialsEncrypted?: string } }) => {
+                if (data.credentialsEncrypted) {
+                  row.credentialsEncrypted = data.credentialsEncrypted;
+                }
+                return row;
+              }),
+            },
+            auditLog: {
+              findMany: vi.fn(async () =>
+                [...audits].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+              ),
+            },
+          }),
+        ),
+      } as unknown as PrismaService,
+      encryptionService,
+      {} as EntitlementService,
+      {
+        record: vi.fn(async (entry: { organizationId: string; resourceId?: string; action: string; metadata?: unknown }) => {
+          audits.push({
+            organizationId: entry.organizationId,
+            resourceId: entry.resourceId ?? null,
+            action: entry.action,
+            createdAt: new Date(Date.now() + (tick += 1000)),
+            metadataJson: entry.metadata,
+          });
+        }),
+      } as unknown as AuditService,
+      {} as TelemetryProcessorService,
+    );
+
+    const registry = (gps as unknown as { adapterRegistry: { get: (code: string) => Record<string, unknown> } }).adapterRegistry;
+    const healthSpy = vi
+      .spyOn(
+        registry.get('SAMSARA') as { checkAccountHealth: () => Promise<unknown> },
+        'checkAccountHealth',
+      )
+      .mockResolvedValue({
+        healthy: true,
+        detail: 'Samsara REST API reachable cleanly.',
+      });
+
+    const auth = createAuth(Role.ORG_ADMIN, orgA);
+    const verifyRes = await gps.verifyIntegration(auth, row.id);
+    expect(healthSpy).toHaveBeenCalledTimes(1);
+    expect(verifyRes.verified).toBe(true);
+    expect(verifyRes.connectionStatus).toBe('VERIFIED');
+    expect(verifyRes.detail).toContain('Samsara REST API reachable');
+
+    const listedAfterVerify = await gps.listIntegrations(auth);
+    expect(listedAfterVerify[0]?.connectionStatus).toBe('VERIFIED');
+
+    const afterRotate = await gps.updateIntegrationCredentials(auth, row.id, {
+      credentials: { apiToken: 'samsara_rotated_api_token_2026' },
+    });
+    expect(afterRotate.connectionStatus).toBe('SAVED_UNVERIFIED');
+  });
 });

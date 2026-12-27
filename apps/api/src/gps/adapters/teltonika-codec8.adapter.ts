@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { IngestProtocol, TelemetryDataSource } from '@fleetos/shared-types';
 import type { RawTelemetryReading } from './gps-provider-adapter.interface';
@@ -330,7 +331,8 @@ export class TeltonikaCodec8ProtocolAdapter implements GpsProtocolDecoderAdapter
       );
     }
 
-    const packetFingerprint = `${deviceIdentifier}:teltonika:${computedCrc.toString(16)}:${recordCount1}:${readings[0]!.recordedAt}`;
+    const frameDigest = createHash('sha256').update(dataField).digest('hex').slice(0, 16);
+    const packetFingerprint = `${deviceIdentifier}:teltonika:${computedCrc.toString(16)}:${frameDigest}:${recordCount1}:${readings[0]!.recordedAt}`;
     return { readings, packetFingerprint, rejectedReasons };
   }
 }

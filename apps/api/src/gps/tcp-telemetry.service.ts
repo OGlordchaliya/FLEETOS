@@ -58,8 +58,16 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     const port = Number.isFinite(parsedPort) ? Math.min(Math.max(Math.trunc(parsedPort), 0), 65535) : 5027;
     const parsedMaxConns = Number(process.env.TCP_INGEST_MAX_CONNECTIONS ?? 100);
     const maxConnections = Number.isFinite(parsedMaxConns) ? Math.min(Math.max(Math.trunc(parsedMaxConns), 1), 1000) : 100;
+    const parsedHandshakeMs = Number(process.env.TCP_INGEST_HANDSHAKE_TIMEOUT_MS ?? 10_000);
+    const handshakeTimeoutMs = Number.isFinite(parsedHandshakeMs)
+      ? Math.min(Math.max(Math.trunc(parsedHandshakeMs), 1_000), 60_000)
+      : 10_000;
+    const parsedIdleMs = Number(process.env.TCP_INGEST_IDLE_TIMEOUT_MS ?? 60_000);
+    const idleTimeoutMs = Number.isFinite(parsedIdleMs)
+      ? Math.min(Math.max(Math.trunc(parsedIdleMs), 5_000), 300_000)
+      : 60_000;
 
-    await this.startListener({ host, port, maxConnections });
+    await this.startListener({ host, port, maxConnections, handshakeTimeoutMs, idleTimeoutMs });
   }
 
   async startListener(config: {
@@ -67,6 +75,7 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     port: number;
     maxConnections?: number;
     idleTimeoutMs?: number;
+    handshakeTimeoutMs?: number;
     maxPacketsPerMinute?: number;
   }): Promise<{ host: string; port: number }> {
     const gateway = new TcpTelemetryGateway({
@@ -74,6 +83,7 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       port: config.port,
       maxConnections: config.maxConnections,
       idleTimeoutMs: config.idleTimeoutMs,
+      handshakeTimeoutMs: config.handshakeTimeoutMs,
       maxPacketsPerMinute: config.maxPacketsPerMinute,
       resolveDeviceByImei: async (imei): Promise<RegisteredProtocolDevice | null> => {
         const record = await this.prisma.resolveTcpDeviceByImei(imei);
@@ -88,8 +98,8 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
           allowedProtocols: ['TCP'],
         };
       },
-      onVerifiedReadings: async (device, readings) => {
-        if (readings.length === 0) return;
+      onVerifiedReadings: async (device, readings): Promise<number> => {
+        if (readings.length === 0) return 0;
         const useAsyncQueue = Boolean(this.telemetryQueueService?.isAsyncIngestionEnabled());
         if (useAsyncQueue && this.telemetryQueueService) {
           await this.telemetryQueueService.enqueueTelemetryBatch({
@@ -99,14 +109,15 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
             readings,
             queuedAt: new Date().toISOString(),
           });
-          return;
+          return readings.length;
         }
 
-        await this.telemetryProcessor.processReadings(
+        const outcome = await this.telemetryProcessor.processReadings(
           device.organizationId,
           device.integrationConfigId,
           readings,
         );
+        return outcome.accepted + outcome.duplicates;
       },
     });
 

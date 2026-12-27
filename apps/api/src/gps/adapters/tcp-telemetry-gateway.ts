@@ -26,7 +26,7 @@ export interface TcpTelemetryGatewayOptions {
   onVerifiedReadings: (
     device: RegisteredProtocolDevice,
     readings: RawTelemetryReading[],
-  ) => Promise<void>;
+  ) => Promise<number | void>;
 }
 
 /**
@@ -230,18 +230,33 @@ export class TcpTelemetryGateway {
                 continue;
               }
               this.inFlightFingerprints.add(dedupKey);
+              let persistedOrDuplicateCount = decoded.readings.length;
               try {
-                await this.options.onVerifiedReadings(authenticatedDevice, decoded.readings);
-                // Mark duplicate STRICTLY AFTER durable persistence or queue enqueue succeeds.
-                this.deduplicator.mark(
-                  authenticatedDevice.organizationId,
-                  authenticatedDevice.deviceIdentifier,
-                  decoded.packetFingerprint,
-                  nowMs,
+                const outcome = await this.options.onVerifiedReadings(
+                  authenticatedDevice,
+                  decoded.readings,
                 );
+                if (typeof outcome === 'number' && Number.isFinite(outcome)) {
+                  persistedOrDuplicateCount = Math.max(
+                    0,
+                    Math.min(Math.trunc(outcome), decoded.readings.length),
+                  );
+                }
+                // Mark duplicate STRICTLY AFTER full durable persistence or queue enqueue succeeds (C/D P0 invariant).
+                if (persistedOrDuplicateCount === decoded.readings.length) {
+                  this.deduplicator.mark(
+                    authenticatedDevice.organizationId,
+                    authenticatedDevice.deviceIdentifier,
+                    decoded.packetFingerprint,
+                    nowMs,
+                  );
+                }
               } finally {
                 this.inFlightFingerprints.delete(dedupKey);
               }
+
+              socket.write(buildTeltonikaRecordAck(persistedOrDuplicateCount));
+              continue;
             }
 
             socket.write(buildTeltonikaRecordAck(decoded.readings.length));

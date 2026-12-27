@@ -146,6 +146,7 @@ export class GpsService {
     },
     auditTrail: Array<{ action: string; createdAt: Date; metadataJson?: unknown }>,
     credentialCheckError?: string | null,
+    pollingHealth?: { healthy: boolean; detail?: string },
   ): IntegrationConfigView {
     const adapter = this.adapterRegistry.find(row.provider.code);
     const simulatorDisabled = this.isSimulatorDisabledInProduction(row.provider.integrationMode);
@@ -159,6 +160,14 @@ export class GpsService {
     const latestRotation = auditTrail.find(
       (entry) => entry.action === 'GPS_INTEGRATION_CREDENTIALS_ROTATED',
     );
+    const latestLiveCheck = auditTrail.find((entry) => {
+      if (entry.action !== 'GPS_INTEGRATION_VERIFICATION_CHECKED') return false;
+      const meta =
+        entry.metadataJson && typeof entry.metadataJson === 'object'
+          ? (entry.metadataJson as { verified?: unknown; liveHealthChecked?: unknown })
+          : null;
+      return meta?.verified === true && meta?.liveHealthChecked === true;
+    });
     const failureMeta =
       latestFailure?.metadataJson && typeof latestFailure.metadataJson === 'object'
         ? (latestFailure.metadataJson as { reason?: unknown })
@@ -174,7 +183,13 @@ export class GpsService {
     const failedAfterLastSyncOrRotation =
       Boolean(latestFailure) &&
       (!lastSyncedAt || latestFailure!.createdAt > lastSyncedAt) &&
-      (!latestRotation || latestFailure!.createdAt > latestRotation.createdAt);
+      (!latestRotation || latestFailure!.createdAt > latestRotation.createdAt) &&
+      (!latestLiveCheck || latestFailure!.createdAt > latestLiveCheck.createdAt);
+    const verifiedByLiveHealthCheck =
+      Boolean(pollingHealth?.healthy) ||
+      (Boolean(latestLiveCheck) &&
+        (!latestRotation || latestLiveCheck!.createdAt > latestRotation.createdAt) &&
+        (!latestFailure || latestLiveCheck!.createdAt > latestFailure.createdAt));
 
     let connectionStatus: IntegrationConnectionStatus;
     let connectionStatusDetail: string;
@@ -208,6 +223,11 @@ export class GpsService {
     } else if (lastSyncedAt && !rotatedAfterLastSync) {
       connectionStatus = 'VERIFIED';
       connectionStatusDetail = `Telemetry verified and synced at ${lastSyncedAt.toISOString()}.`;
+    } else if (verifiedByLiveHealthCheck) {
+      connectionStatus = 'VERIFIED';
+      connectionStatusDetail =
+        pollingHealth?.detail ??
+        'Live provider API connectivity check succeeded under AES-256-GCM credentials; awaiting telemetry sync.';
     } else if (rotatedAfterLastSync) {
       connectionStatus = 'SAVED_UNVERIFIED';
       connectionStatusDetail =
@@ -340,7 +360,11 @@ export class GpsService {
                 resourceType: 'IntegrationConfig',
                 resourceId: { in: configIds },
                 action: {
-                  in: ['GPS_WEBHOOK_AUTH_FAILED', 'GPS_INTEGRATION_CREDENTIALS_ROTATED'],
+                  in: [
+                    'GPS_WEBHOOK_AUTH_FAILED',
+                    'GPS_INTEGRATION_CREDENTIALS_ROTATED',
+                    'GPS_INTEGRATION_VERIFICATION_CHECKED',
+                  ],
                 },
               },
               orderBy: { createdAt: 'desc' },
@@ -532,6 +556,7 @@ export class GpsService {
 
       const adapter = this.adapterRegistry.find(row.provider.code);
       let credentialCheckError: string | null = null;
+      let pollingHealth: { healthy: boolean; detail?: string } | undefined;
 
       if (
         adapter &&
@@ -577,7 +602,9 @@ export class GpsService {
                 },
               });
             }
-            if (!health.healthy) {
+            if (health.healthy) {
+              pollingHealth = { healthy: true, detail: health.detail };
+            } else {
               credentialCheckError =
                 health.detail ?? 'Live provider connectivity verification failed.';
             }
@@ -598,7 +625,11 @@ export class GpsService {
                 resourceType: 'IntegrationConfig',
                 resourceId: row.id,
                 action: {
-                  in: ['GPS_WEBHOOK_AUTH_FAILED', 'GPS_INTEGRATION_CREDENTIALS_ROTATED'],
+                  in: [
+                    'GPS_WEBHOOK_AUTH_FAILED',
+                    'GPS_INTEGRATION_CREDENTIALS_ROTATED',
+                    'GPS_INTEGRATION_VERIFICATION_CHECKED',
+                  ],
                 },
               },
               orderBy: { createdAt: 'desc' },
@@ -611,7 +642,12 @@ export class GpsService {
             })
           : [];
 
-      const view = this.deriveIntegrationView(row, auditTrail, credentialCheckError);
+      const view = this.deriveIntegrationView(
+        row,
+        auditTrail,
+        credentialCheckError,
+        pollingHealth,
+      );
       const connectionStatus = view.connectionStatus ?? 'SAVED_UNVERIFIED';
       const verified = connectionStatus === 'VERIFIED';
 
@@ -626,6 +662,7 @@ export class GpsService {
             providerCode: row.provider.code,
             connectionStatus,
             verified,
+            liveHealthChecked: Boolean(pollingHealth?.healthy),
           },
         },
         tx,
@@ -1503,6 +1540,10 @@ export class GpsService {
         : { accepted: 0, duplicates: 0, rejected: 0, telemetry: [] };
 
     const syncedAt = new Date();
+    const shouldAdvanceCursor =
+      pollOutcome.readings.length === 0 ||
+      ingestOutcome.accepted > 0 ||
+      ingestOutcome.duplicates > 0;
     const safeCursor: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(pollOutcome.nextCursor)) {
       if (/secret|token|password|session/i.test(k)) continue;
@@ -1511,42 +1552,76 @@ export class GpsService {
       }
     }
 
-    await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      await tx.integrationConfig.update({
-        where: { id: config.id },
-        data: {
-          lastSyncedAt: syncedAt,
-          syncCursorJson: safeCursor as unknown as object,
-          ...(pollOutcome.updatedCredentials
-            ? {
-                credentialsEncrypted: this.encryptionService.encryptSecret(
-                  JSON.stringify(pollOutcome.updatedCredentials),
-                  `${auth.organizationId}:${config.provider.code}`,
-                ),
-              }
-            : {}),
-        },
-      });
+    const effectiveLastSyncedAt = shouldAdvanceCursor
+      ? syncedAt
+      : config.lastSyncedAt ?? null;
+    const cursorUpdated = shouldAdvanceCursor && Object.keys(safeCursor).length > 0;
 
-      await this.auditService.record(
-        {
-          organizationId: auth.organizationId,
-          actorUserId: auth.userId,
-          action: 'GPS_INTEGRATION_SYNCED',
-          resourceType: 'IntegrationConfig',
-          resourceId: config.id,
-          metadata: {
-            providerCode: config.provider.code,
-            accepted: ingestOutcome.accepted,
-            duplicates: ingestOutcome.duplicates,
-            rejected: ingestOutcome.rejected,
-            pagesFetched: pollOutcome.pagesFetched,
-            sessionRefreshed: Boolean(pollOutcome.updatedCredentials),
+    if (shouldAdvanceCursor || pollOutcome.updatedCredentials) {
+      await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        await tx.integrationConfig.update({
+          where: { id: config.id },
+          data: {
+            ...(shouldAdvanceCursor
+              ? {
+                  lastSyncedAt: syncedAt,
+                  syncCursorJson: safeCursor as unknown as object,
+                }
+              : {}),
+            ...(pollOutcome.updatedCredentials
+              ? {
+                  credentialsEncrypted: this.encryptionService.encryptSecret(
+                    JSON.stringify(pollOutcome.updatedCredentials),
+                    `${auth.organizationId}:${config.provider.code}`,
+                  ),
+                }
+              : {}),
           },
-        },
-        tx,
-      );
-    });
+        });
+
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: 'GPS_INTEGRATION_SYNCED',
+            resourceType: 'IntegrationConfig',
+            resourceId: config.id,
+            metadata: {
+              providerCode: config.provider.code,
+              accepted: ingestOutcome.accepted,
+              duplicates: ingestOutcome.duplicates,
+              rejected: ingestOutcome.rejected,
+              pagesFetched: pollOutcome.pagesFetched,
+              cursorUpdated,
+              sessionRefreshed: Boolean(pollOutcome.updatedCredentials),
+            },
+          },
+          tx,
+        );
+      });
+    } else {
+      await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: 'GPS_INTEGRATION_SYNCED',
+            resourceType: 'IntegrationConfig',
+            resourceId: config.id,
+            metadata: {
+              providerCode: config.provider.code,
+              accepted: ingestOutcome.accepted,
+              duplicates: ingestOutcome.duplicates,
+              rejected: ingestOutcome.rejected,
+              pagesFetched: pollOutcome.pagesFetched,
+              cursorUpdated: false,
+              sessionRefreshed: false,
+            },
+          },
+          tx,
+        );
+      });
+    }
 
     return {
       integrationId: config.id,
@@ -1555,8 +1630,8 @@ export class GpsService {
       duplicates: ingestOutcome.duplicates,
       rejected: ingestOutcome.rejected,
       pagesFetched: pollOutcome.pagesFetched,
-      lastSyncedAt: syncedAt.toISOString(),
-      cursorUpdated: Object.keys(safeCursor).length > 0,
+      lastSyncedAt: effectiveLastSyncedAt ? effectiveLastSyncedAt.toISOString() : null,
+      cursorUpdated,
     };
   }
 }

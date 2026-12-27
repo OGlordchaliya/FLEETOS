@@ -660,4 +660,103 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       await gateway.close();
     }
   });
+
+  it('returns ACK=0 and avoids deduplicator caching when persistence accepts zero readings, then accepts retry once paired', async () => {
+    let acceptedCount = 0;
+    const onVerifiedReadings = vi.fn(async () => acceptedCount);
+    const gateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      resolveDeviceByImei: async (imei) =>
+        imei === validImei
+          ? {
+              id: 'dev-unpaired',
+              organizationId: '11111111-1111-4111-8111-111111111111',
+              integrationConfigId: 'cfg-tcp-1',
+              deviceIdentifier: validImei,
+              vehicleId: null,
+              status: 'ACTIVE',
+              allowedProtocols: ['TCP'],
+            }
+          : null,
+      onVerifiedReadings,
+    });
+
+    const { port } = await gateway.listen();
+    try {
+      const sock = createConnection({ host: '127.0.0.1', port });
+      const readExact = (n: number): Promise<Buffer> =>
+        new Promise((resolve, reject) => {
+          let buf = Buffer.alloc(0);
+          const onData = (chunk: Buffer) => {
+            buf = Buffer.concat([buf, chunk]);
+            if (buf.byteLength >= n) {
+              sock.off('data', onData);
+              resolve(buf.subarray(0, n));
+            }
+          };
+          sock.on('data', onData);
+          sock.once('error', reject);
+        });
+
+      const hsAck = readExact(1);
+      sock.write(buildImeiHandshake(validImei));
+      expect((await hsAck)[0]).toBe(0x01);
+
+      const packet = buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: Date.now() - 3_000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 45,
+        angle: 90,
+      });
+
+      const nackPromise = readExact(4);
+      sock.write(packet);
+      expect((await nackPromise).readUInt32BE(0)).toBe(0);
+      expect(onVerifiedReadings).toHaveBeenCalledTimes(1);
+
+      // Device retries same frame after pairing succeeds -> must NOT be dropped as duplicate
+      acceptedCount = 1;
+      const ackPromise = readExact(4);
+      sock.write(packet);
+      expect((await ackPromise).readUInt32BE(0)).toBe(1);
+      expect(onVerifiedReadings).toHaveBeenCalledTimes(2);
+      sock.destroy();
+    } finally {
+      await gateway.close();
+    }
+
+    // Distinct Codec 8E record bytes sharing identical timestamps produce distinct fingerprints
+    const decoder = new TeltonikaCodec8ProtocolAdapter();
+    const sameTs = Date.now() - 4_000;
+    const f1 = decoder.decodePacket({
+      transport: 'TCP',
+      authenticatedDeviceIdentifier: validImei,
+      receivedAt: new Date(),
+      rawPayload: buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: sameTs,
+        latitude: 19.076,
+        longitude: 72.8777,
+        speedKmh: 20,
+        angle: 10,
+      }),
+    });
+    const f2 = decoder.decodePacket({
+      transport: 'TCP',
+      authenticatedDeviceIdentifier: validImei,
+      receivedAt: new Date(),
+      rawPayload: buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: sameTs,
+        latitude: 19.086,
+        longitude: 72.8877,
+        speedKmh: 60,
+        angle: 180,
+      }),
+    });
+    expect(f1.packetFingerprint).not.toBe(f2.packetFingerprint);
+  });
 });

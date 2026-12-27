@@ -233,10 +233,7 @@ export class TelemetryProcessorService {
         });
       }
 
-      await tx.integrationConfig.update({
-        where: { id: integrationConfigId },
-        data: { lastSyncedAt: new Date() },
-      });
+
 
       accepted++;
       telemetryOut.push({
@@ -258,6 +255,13 @@ export class TelemetryProcessorService {
         dataSource: reading.dataSource as TelemetryDataSource,
         isSimulated,
         connectionStatus: DeviceConnectionStatus.ONLINE,
+      });
+    }
+
+    if ((accepted > 0 || duplicates > 0) && typeof tx.integrationConfig?.update === 'function') {
+      await tx.integrationConfig.update({
+        where: { id: integrationConfigId },
+        data: { lastSyncedAt: new Date() },
       });
     }
 
