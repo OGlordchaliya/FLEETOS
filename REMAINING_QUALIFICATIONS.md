@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-29  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Current Code Baseline Verified Locally (`task-8742`, `task-8747`, & `task-8754`, see also [PHASE_D_EXTERNAL_QUALIFICATION_CHECKLIST.md](./PHASE_D_EXTERNAL_QUALIFICATION_CHECKLIST.md)):**  
+**Current Code Baseline Verified Locally (`task-8950`, `task-8967`, & `task-8754`, see also [PHASE_D_EXTERNAL_QUALIFICATION_CHECKLIST.md](./PHASE_D_EXTERNAL_QUALIFICATION_CHECKLIST.md)):**  
 - Prisma Schema Validate PASS, TypeScript `5/5`, ESLint `0` warnings/errors, Production Builds `4/4` (`25/25` Next routes)  
-- Vitest Monorepo Total: **`47` files passed | `10` skipped (`57`) — `226` tests passed | `27` skipped (`253`), `0` failed** (`@fleetos/api` `181/208`, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`)  
+- Vitest Monorepo Total: **`47` files passed | `10` skipped (`57`) — `227` tests passed | `27` skipped (`254`), `0` failed** (`@fleetos/api` `182/209`, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`)  
 - Live `npm audit` via `ci-dependency-audit.mjs` (`task-8754`): `BLOCKED` exit `1` strictly on `@fleetos/mobile` transitive advisories (`tar@7.5.24`, `image-size@1.2.1`; `node-forge` safely updated `1.4.4 -> 1.6.0`); API & Web production dependencies remain **`0` critical / `0` high**.  
 **Master Register Totals (`146` unique IDs, `0` duplicates):** `VERIFIED: 109` | `IMPLEMENTED: 17` | `OPEN: 12` | `BLOCKED: 6` | `ACCEPTED_RISK: 1` | `DEFERRED: 1` | `ACCEPTED: 0`
 

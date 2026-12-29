@@ -1069,4 +1069,76 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
       await redisService.onModuleDestroy();
     }
   });
+
+  it('prevents unhandledRejection and uncaughtException when closing BullMQ Queue & Worker across reconnect boundary on unreachable Redis', { timeout: 15_000 }, async () => {
+    const unhandled: unknown[] = [];
+    const uncaught: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    const onUncaught = (err: unknown) => {
+      uncaught.push(err);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    process.on('uncaughtException', onUncaught);
+
+    try {
+      // Exercises the exact ~1000ms enqueue readiness timeout vs ioredis retryStrategy(1)=1000ms race on closed port 6399
+      for (const extraDelayMs of [0, 5]) {
+        const downRedis = new RedisService({
+          driver: 'bullmq',
+          redisUrl: 'redis://127.0.0.1:6399/0',
+          concurrency: 1,
+          offlineSweeperCron: '*/2 * * * *',
+          webhookReceiptReaperCron: '*/15 * * * *',
+          workersEnabled: true,
+        });
+        const queueService = new TelemetryQueueService(
+          {} as PrismaService,
+          { record: vi.fn() } as unknown as AuditService,
+          downRedis,
+        );
+        const worker = new TelemetryIngestWorker(
+          downRedis,
+          { processReadings: vi.fn() } as unknown as TelemetryProcessorService,
+          queueService,
+        );
+        worker.onModuleInit();
+
+        await expect(
+          queueService.enqueueTelemetryBatch({
+            organizationId: orgId,
+            integrationConfigId: cfgId,
+            ingestProtocol: IngestProtocol.WEBHOOK,
+            queuedAt: new Date().toISOString(),
+            readings: [
+              {
+                deviceIdentifier: 'CLOSE-RACE-DEV',
+                latitude: 19.076,
+                longitude: 72.8777,
+                recordedAt: new Date().toISOString(),
+                dataSource: TelemetryDataSource.WEBHOOK,
+                isSimulated: false,
+              },
+            ],
+          }),
+        ).rejects.toThrow(ServiceUnavailableException);
+
+        if (extraDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, extraDelayMs));
+        }
+
+        await worker.onModuleDestroy();
+        await queueService.onModuleDestroy();
+        await downRedis.onModuleDestroy();
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(unhandled).toEqual([]);
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      process.off('uncaughtException', onUncaught);
+    }
+  });
 });

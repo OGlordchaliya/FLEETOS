@@ -2,25 +2,25 @@
 
 **Report Date:** 2026-12-29  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Policy:** Every pass count, fail count, and skip count below is taken directly from actual post-edit command execution (`task-8427` baseline + final `task-8742`, `task-8747`, `task-8754`, `task-8663`, `npm.cmd ls`/`ci --dry-run`) and live GitHub Actions API records for **Run `#63` (`52460901320`) on `3fe2032`** prior to final `AUDIT-NEW-35` remediation commit (fresh Run `#64` executes upon push). **Skipped tests are NEVER counted as passed locally.**
+**Policy:** Every pass count, fail count, and skip count below is taken directly from actual post-edit command execution (`task-8427` baseline + final `task-8950`, `task-8967`, `task-8754`, `task-8663`, `npm.cmd ls`/`ci --dry-run`) and live GitHub Actions API records for **Run `#63` (`52460901320`) on `3fe2032`** / **Run `#64` (`52469949965` on `5a12617`)** prior to final `closeBullMqResourceSafely` fix (fresh **Run `#65`** executes upon push). **Skipped tests are NEVER counted as passed locally.**
 
 ---
 
-## 1. Local Post-Edit Execution Summary (`task-8742`, `task-8747`, `task-8754`, `task-8663`)
+## 1. Local Post-Edit Execution Summary (`task-8950`, `task-8967`, `task-8754`, `task-8663`)
 
 | Verification Check | Exact Command | Outcome / Exit | Observed Scope & Counts |
 |---|---|---:|---|
-| **Prisma Schema Validation** | `npm.cmd run prisma:validate --workspace=@fleetos/api` (`task-8742`) | `0` (`PASS`) | Schema validated cleanly (ephemeral session `DATABASE_URL`) |
-| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-8742`) | `0` (`PASS`) | **`5/5` workspaces** (`api`, `mobile`, `web`, `map-core`, `shared-types`) |
-| **ESLint** | `npm.cmd run lint` (`task-8742`) | `0` (`PASS`) | **`0` warnings, `0` errors** across `api` & `web` (`@fleetos/mobile` has no ESLint config) |
-| **Production Builds** | `npm.cmd run build` (`task-8742`) | `0` (`PASS`) | **`4/4` buildable workspaces** (`nest build`, `next build` `15.5.31` **`25/25` routes**, `map-core`, `shared-types`) |
+| **Prisma Schema Validation** | `npm.cmd run prisma:validate --workspace=@fleetos/api` (`task-8950`) | `0` (`PASS`) | Schema validated cleanly (ephemeral session `DATABASE_URL`) |
+| **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-8950`) | `0` (`PASS`) | **`5/5` workspaces** (`api`, `mobile`, `web`, `map-core`, `shared-types`) |
+| **ESLint** | `npm.cmd run lint` (`task-8950`) | `0` (`PASS`) | **`0` warnings, `0` errors** across `api` & `web` (`@fleetos/mobile` has no ESLint config) |
+| **Production Builds** | `npm.cmd run build` (`task-8950`) | `0` (`PASS`) | **`4/4` buildable workspaces** (`nest build`, `next build` `15.5.31` **`25/25` routes**, `map-core`, `shared-types`) |
 | **Lockfile Consistency** | `npm.cmd ci --dry-run --ignore-scripts` | `0` (`PASS`) | `up to date in 2s`; manifests match `package-lock.json` (`node-forge@1.6.0` preserved) |
 | **Mobile Config & Metro Export** | `expo config --type public --json`; `npx.cmd --workspace=@fleetos/mobile expo export --platform android` (`task-8663`) | `1` (`BLOCKED`) | `sdkVersion: 53.0.0` valid; Metro bundled 956 modules (82.4%) then failed on missing `expo-router` transitive peer `query-string`; native Android/iOS build unexecuted (`java`/`adb`/`gradle`/`xcodebuild`/`eas` `NOT_INSTALLED`) |
-| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-8747`) | `0` | **`36` passed \| `10` skipped (`46`) files — `181` passed \| `27` skipped (`208`) tests, `0` failed** |
-| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-8747`) | `0` | **`1` file — `3` passed, `0` failed** (`test/mobile-auth.spec.tsx`) |
-| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom 29.1.1`)** | `npm.cmd test` (`task-8747`) | `0` | **`9` files — `39` passed, `0` failed** (`IntegrationsPage.spec.tsx` `7/7`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`, etc.) |
-| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-8747`) | `0` | **`1` file — `3` passed, `0` failed** |
-| **Combined Monorepo Total** | `npm.cmd test` (`task-8747`) | **`0` (`PASS`)** | **`47` passed \| `10` skipped (`57`) files — `226` passed \| `27` skipped (`253`) tests, `0` failed** (`27/27` skipped passed live in CI `#63`, fresh CI `#64` pending push) |
+| **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-8967`) | `0` | **`36` passed \| `10` skipped (`46`) files — `182` passed \| `27` skipped (`209`) tests, `0` failed** |
+| **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-8967`) | `0` | **`1` file — `3` passed, `0` failed** (`test/mobile-auth.spec.tsx`) |
+| **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom 29.1.1`)** | `npm.cmd test` (`task-8967`) | `0` | **`9` files — `39` passed, `0` failed** (`IntegrationsPage.spec.tsx` `7/7`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`, etc.) |
+| **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-8967`) | `0` | **`1` file — `3` passed, `0` failed** |
+| **Combined Monorepo Total** | `npm.cmd test` (`task-8967`) | **`0` (`PASS`)** | **`47` passed \| `10` skipped (`57`) files — `227` passed \| `27` skipped (`254`) tests, `0` failed** (`27/27` skipped passed live in CI `#63` & assertions passed `27/27` in `#64`; fresh CI `#65` pending push) |
 | **Live Dependency Security Gate** | `node infra/scripts/ci-dependency-audit.mjs` (`task-8754`, post `node-forge@1.6.0` patch) | **`1` (`BLOCKED`)** | Root prod `0` crit, `2` high, `19` mod (`21` total); full `0` crit, `2` high (`devOnlyHighOrCrit=0`), `20` mod (`22` total); `@fleetos/api` `0 crit / 0 high / 3 mod`; `@fleetos/web` `0/0/0`; `@fleetos/mobile` `0 crit / 2 high / 17 mod` (`tar@7.5.24`, `image-size@1.2.1` unapproved -> fail-closed `exit 1`; transitive `node-forge@1.4.4 -> 1.6.0` verified clean) |
 
 ### Key Phase D Test Suites Executed in `task-8747`
@@ -29,7 +29,7 @@
 - `test/gps/geotab-adapter.spec.ts` (**`6/6`**): Password/session validation, SSRF redirect rejection, cluster `path` redirect, expired session renewal, closest-timestamp `StatusData` matching, multi-page `StatusData` (`500` rows/page) pagination, hex cursor validation & NaN filtering.
 - `test/gps/oem-sync-security.spec.ts` (**`7/7`**): Cross-tenant sync block (`403`/`404`), device-ownership & quota enforcement, `syncCursorJson` secret stripping, renewed `sessionId` persistence (including surviving transient telemetry write errors), non-`ACTIVE` `syncIntegrationDevices()` block, zero-accepted cursor/`lastSyncedAt` preservation, DNS-rebinding & socket `redirect: 'error'` proof.
 - `test/gps/integration-onboarding.spec.ts` (**`7/7`**): `D-08` catalog capabilities, AEAD (`org:provider`) encryption & secret redaction, input validation, `SAVED_UNVERIFIED`/`FAILED`/`VERIFIED`/rotated states, polling `verifyIntegration()` live `checkAccountHealth()` `VERIFIED` persistence, JWT/Tenant/RBAC HTTP guards, `GEOTAB` onboarding.
-- `test/health.service.spec.ts` (**`8/8`**) & `test/queues/queues-and-sweepers.spec.ts` (**`11/11`**): Worker readiness lifecycle (`disabled`, `initializing`, `running`, `unavailable`), `AUDIT-NEW-35` `tcpIngest` readiness states (`configured`, `active`, `verified`, `policySynchronized`, `503` drift degradation), Redis config/URI redaction, BullMQ retries, DLQ replay atomic claim & enum checks, offline/reaper/document sweepers, `waitUntilReady()` teardown rejection safety.
+- `test/health.service.spec.ts` (**`8/8`**) & `test/queues/queues-and-sweepers.spec.ts` (**`12/12`**): Worker readiness lifecycle (`disabled`, `initializing`, `running`, `unavailable`), `AUDIT-NEW-35` `tcpIngest` readiness states (`configured`, `active`, `verified`, `policySynchronized`, `503` drift degradation), Redis config/URI redaction, BullMQ retries, DLQ replay atomic claim & enum checks, offline/reaper/document sweepers, `waitUntilReady()` teardown rejection safety, and `closeBullMqResourceSafely()` Queue & Worker close-race safety on unreachable Redis.
 - `test/security/ci-policy-gates.spec.ts` (**`10/10`**): `AUDIT-NEW-32` 11-field exception validation & `AUDIT-NEW-33` 15-scenario release-gate resilience.
 - `apps/web/test/IntegrationsPage.spec.tsx` (**`7/7`**): `SIMULATOR`, `GENERIC_WEBHOOK`, `THIRD_PARTY_WEBHOOK`, `GEOTAB`, unsupported `SAMSARA`, `Sync Devices`/`Sync Telemetry`, `Check Status`, `Rotate Credentials` (`url` + `Show secret`), ARIA accessibility labels & `aria-pressed`, zero Web Storage writes.
 

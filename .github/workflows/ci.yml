@@ -246,8 +246,10 @@ jobs:
                   }
                 }
                 if (!emittedError) {
-                  const rawTail = `${r.stderr || ""}\n${r.stdout || ""}`.replace(/(?:\/\/[^:@\/\s]+:)[^@\/\s]+@/g, "//***:***@").replace(/[\r\n]+/g, " ").slice(-450);
-                  console.log(`::error title=Suite Non-Zero Exit (${rel} exit=${r.status} success=${Boolean(rep.success)})::${rawTail}`);
+                  const combinedRaw = `${r.stderr || ""}\n${r.stdout || ""}`.replace(/(?:\/\/[^:@\/\s]+:)[^@\/\s]+@/g, "//***:***@");
+                  const unhandledIdx = combinedRaw.indexOf("Unhandled Error");
+                  const rawSnippet = (unhandledIdx >= 0 ? combinedRaw.slice(unhandledIdx, unhandledIdx + 700) : combinedRaw.slice(-700)).replace(/[\r\n]+/g, " ");
+                  console.log(`::error title=Suite Non-Zero Exit (${rel} exit=${r.status} success=${Boolean(rep.success)})::${rawSnippet}`);
                 }
               }
               summary.push(`${rel}: ${p} passed, ${t - p} non-passed`);

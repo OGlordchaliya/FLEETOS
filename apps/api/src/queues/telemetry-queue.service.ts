@@ -27,7 +27,11 @@ import {
   type TelemetryDeadLetterJobPayload,
   type TelemetryIngestJobPayload,
 } from './queue.constants';
-import { sanitizeConnectionErrorMessage } from './queue.config';
+import {
+  closeBullMqResourceSafely,
+  sanitizeConnectionErrorMessage,
+  type BullMqClosableResource,
+} from './queue.config';
 import { RedisService } from './redis.service';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,7 +128,9 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
     this.ingestQueue = null;
     this.dlqQueue = null;
     this.sweeperQueue = null;
-    await Promise.allSettled(queues.map((q) => q.close()));
+    await Promise.allSettled(
+      queues.map((q) => closeBullMqResourceSafely(q as unknown as BullMqClosableResource)),
+    );
   }
 
   private getConnectionOptions(role: string): ConnectionOptions {

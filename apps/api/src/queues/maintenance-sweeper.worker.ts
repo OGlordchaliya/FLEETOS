@@ -10,7 +10,11 @@ import { AuditService } from '../audit/audit.service';
 import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReportExportJobsService } from '../reports/report-export-jobs.service';
-import { sanitizeConnectionErrorMessage } from './queue.config';
+import {
+  closeBullMqResourceSafely,
+  sanitizeConnectionErrorMessage,
+  type BullMqClosableResource,
+} from './queue.config';
 import {
   JOB_PURGE_EXPIRED_EXPORTS,
   JOB_PURGE_EXPIRED_RECEIPTS,
@@ -100,8 +104,9 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.healthTracker.markClosing();
     if (this.worker) {
-      await this.worker.close();
+      const worker = this.worker;
       this.worker = null;
+      await closeBullMqResourceSafely(worker as unknown as BullMqClosableResource);
     }
     this.healthTracker.markClosed();
   }

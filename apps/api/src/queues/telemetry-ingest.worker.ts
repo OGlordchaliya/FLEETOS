@@ -6,7 +6,11 @@ import {
 } from '@nestjs/common';
 import { UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
 import { TelemetryProcessorService, type IngestOutcome } from '../gps/telemetry-processor.service';
-import { sanitizeConnectionErrorMessage } from './queue.config';
+import {
+  closeBullMqResourceSafely,
+  sanitizeConnectionErrorMessage,
+  type BullMqClosableResource,
+} from './queue.config';
 import {
   DEFAULT_JOB_ATTEMPTS,
   JOB_INGEST_BATCH,
@@ -121,8 +125,9 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.healthTracker.markClosing();
     if (this.worker) {
-      await this.worker.close();
+      const worker = this.worker;
       this.worker = null;
+      await closeBullMqResourceSafely(worker as unknown as BullMqClosableResource);
     }
     this.healthTracker.markClosed();
     await this.drainPendingTerminalFailures();

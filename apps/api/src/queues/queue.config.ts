@@ -131,3 +131,71 @@ export function resolveQueueRuntimeConfig(): QueueRuntimeConfig {
     ...(queuePrefix ? { queuePrefix } : {}),
   };
 }
+
+interface BullMqConnectionLike {
+  initializing?: Promise<unknown>;
+  _client?: {
+    on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  };
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  removeAllListeners?: (...args: unknown[]) => unknown;
+}
+
+export interface BullMqClosableResource {
+  close?: (force?: boolean) => Promise<void>;
+  connection?: BullMqConnectionLike;
+  blockingConnection?: BullMqConnectionLike;
+}
+
+/**
+ * Safely closes a BullMQ Queue or Worker even while its underlying ioredis connection is still
+ * initializing or retrying against an unreachable broker. BullMQ's RedisConnection.close() invokes
+ * `removeAllListeners()` and `_client.off('error', ...)` before an in-flight `initializing`
+ * rejection or socket error finishes settling, which would otherwise emit `Unhandled 'error'`
+ * and trigger an unhandled rejection in Node.
+ */
+export async function closeBullMqResourceSafely(
+  resource: BullMqClosableResource | null | undefined,
+): Promise<void> {
+  if (!resource || typeof resource.close !== 'function') {
+    return;
+  }
+
+  const noop = (): void => undefined;
+  const conns = [resource.connection, resource.blockingConnection].filter(
+    (conn): conn is BullMqConnectionLike => Boolean(conn),
+  );
+
+  for (const conn of conns) {
+    conn.on?.('error', noop);
+    conn._client?.on?.('error', noop);
+    if (typeof conn.removeAllListeners === 'function') {
+      const origRemoveAllListeners = conn.removeAllListeners.bind(conn);
+      conn.removeAllListeners = (...args: unknown[]) => {
+        const result = origRemoveAllListeners(...args);
+        conn.on?.('error', noop);
+        conn._client?.on?.('error', noop);
+        return result;
+      };
+    }
+    if (conn.initializing) {
+      Promise.resolve(conn.initializing).catch(noop);
+    }
+  }
+
+  try {
+    await resource.close();
+  } finally {
+    for (const conn of conns) {
+      if (conn.initializing) {
+        await Promise.race([
+          Promise.resolve(conn.initializing).catch(noop),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 25);
+            timer.unref?.();
+          }),
+        ]);
+      }
+    }
+  }
+}
