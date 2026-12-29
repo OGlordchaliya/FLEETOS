@@ -2,7 +2,7 @@
 
 **Report Date:** 2026-12-29  
 **Local Host Environment:** Windows, Node.js `v26.13.0` (`npm.cmd`); Docker/`psql`/`redis-server`/`minio`/`clamd` unavailable locally (`B-12` `ACCEPTED_RISK`).  
-**Latest Completed Live CI Baseline:** **Run `#63` (`52460901320`, `3fe2032`)** (`5/7` isolated jobs `completed/success`) & **Run `#64` (`52469949965`, `5a12617`)** (`27/27` live assertions + `M-01` + API/Web Docker & Trivy passed; Step 14 hit BullMQ `close()` reconnect race resolved in `closeBullMqResourceSafely()`). Local post-edit closure checks **`task-8950`** (`5/5` typecheck / `0` lint / `4/4` build), **`task-8967`** (**`227` tests passed** / `27` skipped; `@fleetos/api` **`182/209`**, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`), & **`task-8754`** strict audit (`BLOCKED` exit `1`), pending fresh **Run `#65`** verification after push.
+**Latest Completed Live CI Baseline:** **Run `#65` (`52547708619`, `ddea8c8b92d360596c4b2ef8de9a05cf1256cea7`, following `5a12617` Run `#64` & `3fe2032` Run `#63`)** — `5/7` isolated jobs `completed/success` (`app-verify` `162581633915` **`27/27` live specs + `0` errors + `M-01`**, API & Web Docker HTTP boot, Trivy API & Web `PASS: critical=0(fixable=0), high=0(fixable=0)`); `dependency-audit` (`162581634023`) & `release-gate` (`162583849195`, `release-gate-decision` `1,873` B) `completed/failure` (`BLOCKED` strictly on `@fleetos/mobile` `image-size@1.2.1` & `tar@7.5.24`; `node-forge@1.6.0` cleared!). Supported locally by **`task-8950`** (`5/5` typecheck / `0` lint / `4/4` build), **`task-8967`** (**`227` tests passed** / `27` skipped; `@fleetos/api` **`182/209`**, `@fleetos/web` `39/39`, `@fleetos/mobile` `3/3`, `@fleetos/map-core` `3/3`), & **`task-8754`** strict audit (`BLOCKED` exit `1`).
 
 ---
 
@@ -14,13 +14,13 @@
 | **TypeScript Typecheck** | `npm.cmd run typecheck` (`task-8950`) | `0` | `5/5` workspaces | `0` | `0` | `api`, `mobile`, `web`, `map-core`, `shared-types` |
 | **ESLint** | `npm.cmd run lint` (`task-8950`) | `0` | `0` warnings/errors | `0` | `0` | Note: `next lint` deprecated in Next 16 |
 | **Production Builds** | `npm.cmd run build` (`task-8950`) | `0` | `4/4` buildable | `0` | `0` | `nest build`, `next build` (`15.5.31`, **`25/25` routes**), `map-core`, `shared-types` |
-| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103` & CI `#54`–`#64`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
+| **API Live Boot Probe** | `node apps/api/dist/main.js` (`task-7103` & CI `#54`–`#65`) | `0` | `/health/live` `200` | `0` | `0` | Also verified fail-closed `/health/ready` `503` without DB (`AUDIT-NEW-30`) |
 | **Edge WebGL & 17-Route UI Audit** | `npm.cmd run smoke:maplibre` (`task-7346`) | `0` | `59/59` tiles + `21/21` routes | `0` | `0` | WebGL 2.0 `ok`, **`overflowPx: 0`**, `0` console/uncaught errors |
 | **`@fleetos/api` Unit & Security (`vitest 5.1.2`)** | `npm.cmd test` (`task-8967`) | `0` | `36` files / **`182` tests** | `0` | `10` files / **`27` tests** | Includes `ci-policy-gates.spec.ts` (`10/10`), `tenant-rbac-guards.spec.ts` (`6/6`), `queues-and-sweepers.spec.ts` (**`12/12`**), **`teltonika-tcp-gateway.spec.ts` (`10/10`)**, **`health.service.spec.ts` (`8/8`)**, `samsara-adapter.spec.ts` (`7/7`), `geotab-adapter.spec.ts` (`6/6`), **`oem-sync-security.spec.ts` (`7/7`)**, `integration-onboarding.spec.ts` (`7/7`) |
 | **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-8967`) | `0` | `1` file / **`3` tests** | `0` | `0` | `test/mobile-auth.spec.tsx` (`3/3`) |
 | **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom@29.1.1`)** | `npm.cmd test` (`task-8967`) | `0` | `9` files / **`39` tests** | `0` | `0` | Includes `IntegrationsPage.spec.tsx` (`7/7`) & `ClipDivAndDesignSystem.spec.tsx` (`4/4`) |
 | **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-8967`) | `0` | `1` file / **`3` tests** | `0` | `0` | Less than `400ms` |
-| **Combined Monorepo Total** | `task-8967` | **`0`** | **`47` files / `227` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#63`) |
+| **Combined Monorepo Total** | `task-8967` | **`0`** | **`47` files / `227` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#65`) |
 
 ### New / Expanded Security & Stage 2 Regression Tests Verified (`2026-12-29`, `task-8747`)
 - `test/gps/teltonika-tcp-gateway.spec.ts` (**`10/10`**): **16 real `node:tls` X.509 TLS 1.2+/mTLS scenarios (`AUDIT-NEW-35`)** (leaf & CA validity checks, `x509.checkPrivateKey` mismatch block, Option A hot-reload policy immutability rejecting both `TLS-only -> mTLS` and `mTLS -> TLS-only`, no CA-inferred `mtlsEnabled`, controlled `restartListener()` & `restartFromEnv()` with zero plaintext fallback on invalid replacement certs, pre- vs post-rotation wire `fingerprint256`/`serialNumber` inspection on new `tls.connect` handshakes, server-side `tlsSocket.authorizationError` X.509 rejection before/after rotation with zero `resolveDeviceByImei` calls, failed rotations leaving active listener alive, concurrent handshakes across live rotation, live CA trust-store rotation `ca1 -> ca1+ca2 -> ca2`, and disk-backed `TcpTelemetryService.reloadTlsCertificates()`), plus unpaired `ACK=0` (inline + BullMQ), `MAX_CONSECUTIVE_BAD_FRAMES=5`, SHA-256 `dataField` `packetFingerprint`, `10s` pre-auth `handshakeTimeoutMs`, prod non-loopback guard, and Codec 8/8E durability.
@@ -54,14 +54,14 @@ Every locally skipped test resides inside `apps/api/test/integration/*.integrati
 
 ---
 
-## 3. Live GitHub Actions Verification (**Run `#63` / `52460901320` on `3fe2032`**, Following `#54`–`#62`)
+## 3. Live GitHub Actions Verification (**Run `#65` / `52547708619` on `ddea8c8b92d360596c4b2ef8de9a05cf1256cea7`**, Following `#54`–`#64`)
 
 | Job | Job ID | Outcome | Verified Evidence |
 |---|---|---|---|
-| `app-verify` | `162289276847` | `success` | **`total=27 passed=27 failed=0 skipped=0 todo=0`**, `M-01` restore `postgis=3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1 rls_tables=29 force_rls=29 roles=10` |
-| `build-api-image` | `162289277208` | `success` | Real API Docker image built & booted; live `/health/live` `200` + `/health/ready` `503` verified (`AUDIT-NEW-30`) |
-| `build-web-image` | `162289277169` | `success` | Real Web Docker image built & booted; live `GET /` `200` verified |
-| `trivy-api` | `162289682034` | `success` | `aquasec/trivy:0.77.0` policy gate passed cleanly (0 annotations) |
-| `trivy-web` | `162290045187` | `success` | `aquasec/trivy:0.77.0` policy gate passed cleanly (0 annotations) |
-| `dependency-audit` | `162289277166` | `failure` *(Policy Block)* | Intentionally `BLOCKED` strictly on unapproved prod high `@fleetos/mobile` `tar@7.5.24` & `image-size@1.2.1` (`AUDIT-NEW-31`; `node-forge@1.6.0` cleared!) |
-| `release-gate` | `162290914485` | `failure` *(Policy Block)* | Intentionally `BLOCKED` (`dependency-audit` failed); uploaded all **6** artifacts (`release-gate-decision` `1,874` B, `dependency-audit-reports` `16,704` B, `trivy-api-reports` `16,657` B, `trivy-web-reports` `12,071` B, `fleetos-api-image` `120,334,962` B, `fleetos-web-image` `190,219,701` B) |
+| `app-verify` | `162581633915` | `success` | **`total=27 passed=27 failed=0 skipped=0 todo=0`** (`telemetry-pipeline-e2e` `4/4` `0` errors), `M-01` restore `postgis=3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1 rls_tables=29 force_rls=29 roles=10` |
+| `build-api-image` | `162581633543` | `success` | Real API Docker image built & booted; live `/health/live` `200` + `/health/ready` `503` verified (`AUDIT-NEW-30`) |
+| `build-web-image` | `162581634014` | `success` | Real Web Docker image built & booted; live `GET /` `200` verified |
+| `trivy-api` | `162582347877` | `success` | `aquasec/trivy:0.77.0` **`PASS: critical=0(fixable=0), high=0(fixable=0)`** |
+| `trivy-web` | `162582784360` | `success` | `aquasec/trivy:0.77.0` **`PASS: critical=0(fixable=0), high=0(fixable=0)`** |
+| `dependency-audit` | `162581634023` | `failure` *(Policy Block)* | Intentionally `BLOCKED` strictly on unapproved prod high `@fleetos/mobile` `tar@7.5.24` & `image-size@1.2.1` (`AUDIT-NEW-31`; `node-forge@1.6.0` cleared!) |
+| `release-gate` | `162583849195` | `failure` *(Policy Block)* | Intentionally `BLOCKED` strictly on `dependency-audit` (`app-verify` passed); uploaded all **6** artifacts (`release-gate-decision` `1,873` B, `dependency-audit-reports` `16,726` B, `trivy-api-reports` `16,669` B, `trivy-web-reports` `12,067` B, `fleetos-api-image` `120,337,195` B, `fleetos-web-image` `190,199,128` B) |
