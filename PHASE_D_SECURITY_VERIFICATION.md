@@ -19,12 +19,12 @@
 ## 2. Phase D Core Security Controls Verification
 
 1. **Pre-Tenant Device Lookup & PostgreSQL RLS (`29` `FORCE RLS` Tables):**
-   - `fn_gps_resolve_tcp_device_by_imei(TEXT)` (`migration 20261220000001`) and `fn_gps_resolve_active_webhook_integration` / `fn_gps_list_active_organization_ids` run under `NOLOGIN` owner `fleetos_auth_definer`, executable ONLY by `fleetos_auth`, explicitly denied (`SQLSTATE 42501`) to `fleetos_app` (`tenant-rls.integration.spec.ts` verified in `Run #61`).
+   - `fn_gps_resolve_tcp_device_by_imei(TEXT)` (`migration 20261220000001`) and `fn_gps_resolve_active_webhook_integration` / `fn_gps_list_active_organization_ids` run under `NOLOGIN` owner `fleetos_auth_definer`, executable ONLY by `fleetos_auth`, explicitly denied (`SQLSTATE 42501`) to `fleetos_app` (`tenant-rls.integration.spec.ts` verified in `Run #63`).
    - Fails closed (`null`) if `0` or `>1` active matching IMEIs exist across tenants, or if organization is `SUSPENDED` / integration `status !== 'ACTIVE'`.
    - All telemetry inserts, geofence evaluations, dead-letter writes/replays (`ST1-02`/`ST1-03`), and sweeper updates (`D-03`/`D-07`) execute inside `prisma.runInTenantTransaction(organizationId, ...)` under `fleetos_app` with strict `fn_current_tenant_id()`.
 2. **Webhook Authenticity, Raw Bytes & Replay Prevention:**
    - Express `captureRawRequestBody` (`256 KB` cap on `/api/v1/gps/webhooks/:configId`) supplies exact raw bytes to timing-safe HMAC-SHA256 verification (`GENERIC_WEBHOOK`, `THIRD_PARTY_WEBHOOK`, `SAMSARA`).
-   - Replay keys (`webhook_receipts`) commit inside the same tenant transaction as telemetry ingestion or BullMQ enqueue (rolling back on queue outage), and reject duplicates with `P2002 -> HTTP 401` (`webhook-security.spec.ts` `5/5`, live PG E2E `Run #61`).
+   - Replay keys (`webhook_receipts`) commit inside the same tenant transaction as telemetry ingestion or BullMQ enqueue (rolling back on queue outage), and reject duplicates with `P2002 -> HTTP 401` (`webhook-security.spec.ts` `5/5`, live PG E2E `Run #63`).
 3. **No False Acknowledgements or Stale Deduplication (`D-06` P0):**
    - `TcpTelemetryGateway` never writes `BoundedPacketDeduplicator` or sends `ACK = N` unless persistence/enqueue durably succeeds for all decoded records (`persistedOrDuplicateCount === decoded.readings.length`).
    - Unpaired devices (`vehicleId === null`) fail closed (`ACK = 0`) in both inline AND BullMQ queue modes (`teltonika-tcp-gateway.spec.ts` `10/10`).

@@ -18,7 +18,7 @@
 | **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-8520`) | `0` | **`1` file — `3` passed, `0` failed** (`test/mobile-auth.spec.tsx`) |
 | **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom 29.1.1`)** | `npm.cmd test` (`task-8520`) | `0` | **`9` files — `39` passed, `0` failed** (`IntegrationsPage.spec.tsx` `7/7`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`, etc.) |
 | **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-8520`) | `0` | **`1` file — `3` passed, `0` failed** |
-| **Combined Monorepo Total** | `task-8520` | **`0`** | **`47` files / `225` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#62`) |
+| **Combined Monorepo Total** | `npm.cmd test` (`task-8520`) | **`0` (`PASS`)** | **`47` passed \| `10` skipped (`57`) files — `225` passed \| `27` skipped (`252`) tests, `0` failed** (`27/27` skipped passed live in CI `#63`) |
 | **Live Dependency Security Gate** | `node infra/scripts/ci-dependency-audit.mjs` (`task-8515`, post `node-forge@1.6.0` patch) | **`1` (`BLOCKED`)** | Root prod `0` crit, `2` high, `19` mod (`21` total); full `0` crit, `2` high (`devOnlyHighOrCrit=0`), `20` mod (`22` total); `@fleetos/api` `0 crit / 0 high / 3 mod`; `@fleetos/web` `0/0/0`; `@fleetos/mobile` `0 crit / 2 high / 17 mod` (`tar@7.5.24`, `image-size@1.2.1` unapproved -> fail-closed `exit 1`; transitive `node-forge@1.4.4 -> 1.6.0` safely patched) |
 
 ### Key Phase D Test Suites Executed in `task-8520`
