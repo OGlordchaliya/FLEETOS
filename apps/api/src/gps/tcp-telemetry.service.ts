@@ -1,21 +1,44 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { readFileSync } from 'node:fs';
 import { IngestProtocol } from '@fleetos/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 import { TelemetryQueueService } from '../queues/telemetry-queue.service';
-import { TcpTelemetryGateway, type TcpTlsConfig } from './adapters/tcp-telemetry-gateway';
+import {
+  TcpTelemetryGateway,
+  type TcpTlsConfig,
+  validateTlsMaterial,
+} from './adapters/tcp-telemetry-gateway';
 import type { RegisteredProtocolDevice } from './adapters/protocol-ingestion.interface';
 import { TelemetryProcessorService } from './telemetry-processor.service';
 
+export interface TcpListenerStartConfig {
+  host: string;
+  port: number;
+  maxConnections?: number;
+  idleTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
+  maxPacketsPerMinute?: number;
+  onTlsClientError?: (sanitizedReason: string) => void;
+  tls?: TcpTlsConfig;
+}
+
 export interface TcpTelemetryServiceStatus {
   enabled: boolean;
+  configured: boolean;
   listening: boolean;
+  state: 'disabled' | 'active' | 'restarting' | 'error';
   host: string | null;
   port: number | null;
   tlsEnabled: boolean;
   mtlsEnabled: boolean;
+  mtlsConfigured: boolean;
   tlsCertExpiresAt: string | null;
+  tlsCertFingerprint256: string | null;
+  lastTlsRotationStatus: 'none' | 'succeeded' | 'failed';
+  lastClientError: string | null;
+  rejectedClientHandshakes: number;
+  lastError: string | null;
 }
 
 /**
@@ -27,20 +50,37 @@ export interface TcpTelemetryServiceStatus {
 export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TcpTelemetryService.name);
   private gateway: TcpTelemetryGateway | null = null;
+  private activeConfig: TcpListenerStartConfig | null = null;
+  private state: 'disabled' | 'active' | 'restarting' | 'error' = 'disabled';
   private boundHost: string | null = null;
   private boundPort: number | null = null;
+  private lastError: string | null = null;
 
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly telemetryProcessor: TelemetryProcessorService,
-    @Optional() private readonly telemetryQueueService?: TelemetryQueueService,
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(TelemetryProcessorService) private readonly telemetryProcessor: TelemetryProcessorService,
+    @Optional() @Inject(TelemetryQueueService) private readonly telemetryQueueService?: TelemetryQueueService,
   ) {}
 
   async onModuleInit(): Promise<void> {
     if (process.env.TCP_INGEST_ENABLED !== 'true') {
+      this.state = 'disabled';
       return;
     }
 
+    let listenerConfig: TcpListenerStartConfig;
+    try {
+      listenerConfig = this.resolveListenerConfigFromEnv();
+    } catch (error) {
+      this.state = 'error';
+      this.lastError = sanitizeConnectionErrorMessage(error);
+      throw error;
+    }
+
+    await this.startListener(listenerConfig);
+  }
+
+  private resolveListenerConfigFromEnv(): TcpListenerStartConfig {
     const host = process.env.TCP_INGEST_HOST?.trim() || '127.0.0.1';
     const isProd = (process.env.NODE_ENV ?? '').toLowerCase() === 'production';
     const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
@@ -77,7 +117,7 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       ? Math.min(Math.max(Math.trunc(parsedRate), 1), 1200)
       : 120;
 
-    await this.startListener({
+    return {
       host,
       port,
       maxConnections,
@@ -85,7 +125,7 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       idleTimeoutMs,
       maxPacketsPerMinute,
       ...(tlsConfig ? { tls: tlsConfig } : {}),
-    });
+    };
   }
 
   private loadTlsConfigFromEnv(): TcpTlsConfig | null {
@@ -111,24 +151,23 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       throw new Error('TCP_INGEST_MTLS_REQUIRED=true requires TCP_INGEST_TLS_CA_PATH.');
     }
 
-    return {
-      cert: readFileSync(certPath),
-      key: readFileSync(keyPath),
-      ...(caPath ? { ca: readFileSync(caPath) } : {}),
-      requestCert: Boolean(mtlsRequired || caPath),
-      minVersion: 'TLSv1.2',
-    };
+    try {
+      return {
+        cert: readFileSync(certPath),
+        key: readFileSync(keyPath),
+        ...(caPath ? { ca: readFileSync(caPath) } : {}),
+        // mTLS enforcement requires explicit TCP_INGEST_MTLS_REQUIRED=true; CA presence alone must NOT enable mTLS.
+        requestCert: mtlsRequired,
+        minVersion: 'TLSv1.2',
+      };
+    } catch (error) {
+      throw new Error(
+        `Failed to read TCP telemetry TLS material: ${sanitizeConnectionErrorMessage(error)}`,
+      );
+    }
   }
 
-  async startListener(config: {
-    host: string;
-    port: number;
-    maxConnections?: number;
-    idleTimeoutMs?: number;
-    handshakeTimeoutMs?: number;
-    maxPacketsPerMinute?: number;
-    tls?: TcpTlsConfig;
-  }): Promise<{ host: string; port: number }> {
+  async startListener(config: TcpListenerStartConfig): Promise<{ host: string; port: number }> {
     const gateway = new TcpTelemetryGateway({
       host: config.host,
       port: config.port,
@@ -136,6 +175,7 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       idleTimeoutMs: config.idleTimeoutMs,
       handshakeTimeoutMs: config.handshakeTimeoutMs,
       maxPacketsPerMinute: config.maxPacketsPerMinute,
+      ...(config.onTlsClientError ? { onTlsClientError: config.onTlsClientError } : {}),
       ...(config.tls ? { tls: config.tls } : {}),
       resolveDeviceByImei: async (imei): Promise<RegisteredProtocolDevice | null> => {
         const record = await this.prisma.resolveTcpDeviceByImei(imei);
@@ -183,13 +223,21 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     try {
       const bound = await gateway.listen();
       this.gateway = gateway;
+      this.activeConfig = config;
       this.boundHost = bound.host;
       this.boundPort = bound.port;
+      this.state = 'active';
+      this.lastError = null;
       this.logger.log(`TCP telemetry listener active on ${bound.host}:${bound.port}`);
       return bound;
     } catch (error) {
+      this.gateway = null;
+      this.boundHost = null;
+      this.boundPort = null;
+      this.state = 'error';
+      this.lastError = sanitizeConnectionErrorMessage(error);
       this.logger.error(
-        `Failed to start TCP telemetry listener: ${sanitizeConnectionErrorMessage(error)}`,
+        `Failed to start TCP telemetry listener: ${this.lastError}`,
       );
       throw error;
     }
@@ -197,18 +245,90 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Reloads TCP TLS/mTLS key, cert, and CA material from configured environment paths without dropping the socket.
+   * Refuses TLS enforcement policy transitions (TLS-only <-> mTLS); use `restartListener()` / `restartFromEnv()` instead.
    */
-  reloadTlsCertificates(): { validTo: string } {
+  reloadTlsCertificates(): { validTo: string; fingerprint256: string } {
     if (!this.gateway) {
-      throw new Error('Cannot reload TCP TLS certificates: listener is not running.');
+      const msg = 'Cannot reload TCP TLS certificates: listener is not running.';
+      this.lastError = msg;
+      throw new Error(msg);
     }
-    const tlsConfig = this.loadTlsConfigFromEnv();
-    if (!tlsConfig) {
-      throw new Error(
-        'Cannot reload TCP TLS certificates: TCP_INGEST_TLS_CERT_PATH and TCP_INGEST_TLS_KEY_PATH are not set.',
-      );
+    try {
+      const tlsConfig = this.loadTlsConfigFromEnv();
+      if (!tlsConfig) {
+        throw new Error(
+          'Cannot reload TCP TLS certificates: TCP_INGEST_TLS_CERT_PATH and TCP_INGEST_TLS_KEY_PATH are not set.',
+        );
+      }
+      const rotated = this.gateway.reloadTlsCertificates(tlsConfig);
+      this.lastError = null;
+      return rotated;
+    } catch (error) {
+      this.lastError = sanitizeConnectionErrorMessage(error);
+      throw error;
     }
-    return this.gateway.reloadTlsCertificates(tlsConfig);
+  }
+
+  /**
+   * Option A controlled listener restart for TLS/mTLS enforcement-policy transitions.
+   * Validates the replacement TLS configuration BEFORE closing the running secure listener,
+   * never falls back to plaintext if replacement fails, and reports failed transitions cleanly.
+   */
+  async restartListener(nextConfigOverride?: Partial<TcpListenerStartConfig>): Promise<{ host: string; port: number }> {
+    const base = this.activeConfig ?? {
+      host: this.boundHost ?? '127.0.0.1',
+      port: this.boundPort ?? 0,
+    };
+    const candidate: TcpListenerStartConfig = {
+      ...base,
+      ...nextConfigOverride,
+      host: nextConfigOverride?.host ?? base.host,
+      port: nextConfigOverride?.port ?? base.port,
+    };
+
+    try {
+      if (candidate.tls) {
+        validateTlsMaterial(candidate.tls);
+      }
+    } catch (error) {
+      this.lastError = sanitizeConnectionErrorMessage(error);
+      if (!this.gateway) {
+        this.state = 'error';
+      }
+      throw error;
+    }
+
+    const previous = this.gateway;
+    this.state = 'restarting';
+    if (previous) {
+      this.gateway = null;
+      this.boundHost = null;
+      this.boundPort = null;
+      await previous.close();
+    }
+
+    return this.startListener(candidate);
+  }
+
+  /**
+   * Option A controlled restart driven by updated `TCP_INGEST_*` environment configuration.
+   * Validates replacement env + TLS files before touching the currently running listener.
+   */
+  async restartFromEnv(): Promise<{ host: string; port: number }> {
+    let candidate: TcpListenerStartConfig;
+    try {
+      candidate = this.resolveListenerConfigFromEnv();
+      if (candidate.tls) {
+        validateTlsMaterial(candidate.tls);
+      }
+    } catch (error) {
+      this.lastError = sanitizeConnectionErrorMessage(error);
+      if (!this.gateway) {
+        this.state = 'error';
+      }
+      throw error;
+    }
+    return this.restartListener(candidate);
   }
 
   getStatus(): TcpTelemetryServiceStatus {
@@ -216,15 +336,29 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       tlsEnabled: false,
       mtlsEnabled: false,
       certExpiresAt: null,
+      certFingerprint256: null,
+      lastRotationStatus: 'none' as const,
+      lastTlsError: null,
+      lastClientError: null,
+      rejectedClientHandshakes: 0,
     };
+    const enabled = process.env.TCP_INGEST_ENABLED === 'true';
     return {
-      enabled: process.env.TCP_INGEST_ENABLED === 'true',
+      enabled,
+      configured: enabled,
       listening: this.gateway !== null,
+      state: this.state,
       host: this.boundHost,
       port: this.boundPort,
       tlsEnabled: tlsMeta.tlsEnabled,
       mtlsEnabled: tlsMeta.mtlsEnabled,
+      mtlsConfigured: process.env.TCP_INGEST_MTLS_REQUIRED === 'true',
       tlsCertExpiresAt: tlsMeta.certExpiresAt,
+      tlsCertFingerprint256: tlsMeta.certFingerprint256,
+      lastTlsRotationStatus: tlsMeta.lastRotationStatus,
+      lastClientError: tlsMeta.lastClientError,
+      rejectedClientHandshakes: tlsMeta.rejectedClientHandshakes,
+      lastError: this.lastError ?? tlsMeta.lastTlsError,
     };
   }
 
@@ -234,6 +368,7 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     this.gateway = null;
     this.boundHost = null;
     this.boundPort = null;
+    this.state = 'disabled';
     await active.close();
   }
 }

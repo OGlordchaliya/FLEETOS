@@ -242,4 +242,83 @@ describe('HealthService & Worker Runtime Readiness Monitoring (D1-AUDIT-01)', ()
     );
     await expect(controller.getReadiness()).rejects.toThrow(ServiceUnavailableException);
   });
+
+  it('AUDIT-NEW-35: distinguishes TCP/TLS configured, active, verified, and policy-drift states in /health/ready', async () => {
+    const activeVerifiedTcp = {
+      getStatus: vi.fn().mockReturnValue({
+        enabled: true,
+        configured: true,
+        listening: true,
+        state: 'active',
+        host: '127.0.0.1',
+        port: 5027,
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        mtlsConfigured: true,
+        tlsCertExpiresAt: new Date(Date.now() + 86_400_000 * 30).toISOString(),
+        tlsCertFingerprint256: 'AA:BB:CC',
+        lastTlsRotationStatus: 'succeeded',
+        lastClientError: null,
+        rejectedClientHandshakes: 0,
+        lastError: null,
+      }),
+    };
+    const healthyCtrl = new HealthController(
+      new HealthService(readyDb, undefined, undefined, undefined, undefined, undefined, activeVerifiedTcp as never),
+    );
+    const healthyRes = await healthyCtrl.getReadiness();
+    expect(healthyRes.status).toBe('ready');
+    expect(healthyRes.tcpIngest).toMatchObject({
+      status: 'active',
+      configured: true,
+      active: true,
+      verified: true,
+      policySynchronized: true,
+      tlsEnabled: true,
+      mtlsEnabled: true,
+      mtlsConfigured: true,
+    });
+
+    // Policy drift: env requires mTLS but listener is still TLS-only -> active yet unverified & degraded 503
+    const driftedTcp = {
+      getStatus: vi.fn().mockReturnValue({
+        enabled: true,
+        configured: true,
+        listening: true,
+        state: 'active',
+        host: '127.0.0.1',
+        port: 5027,
+        tlsEnabled: true,
+        mtlsEnabled: false,
+        mtlsConfigured: true,
+        tlsCertExpiresAt: new Date(Date.now() + 86_400_000 * 30).toISOString(),
+        tlsCertFingerprint256: 'AA:BB:CC',
+        lastTlsRotationStatus: 'failed',
+        lastClientError: null,
+        rejectedClientHandshakes: 0,
+        lastError: 'Cannot transition a TLS-only listener to mTLS via certificate hot-reload',
+      }),
+    };
+    const driftedCtrl = new HealthController(
+      new HealthService(readyDb, undefined, undefined, undefined, undefined, undefined, driftedTcp as never),
+    );
+    await expect(driftedCtrl.getReadiness()).rejects.toThrow(ServiceUnavailableException);
+    const driftedStatus = await new HealthService(
+      readyDb,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      driftedTcp as never,
+    ).getReadiness();
+    expect(driftedStatus.tcpIngest).toMatchObject({
+      status: 'active',
+      active: true,
+      verified: false,
+      policySynchronized: false,
+      mtlsEnabled: false,
+      mtlsConfigured: true,
+    });
+  });
 });

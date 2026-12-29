@@ -1112,31 +1112,35 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
     });
     await expect(expiredCaGateway.listen()).rejects.toThrow(/CA certificate.*expired/i);
 
+    const tlsErrorsObserved: string[] = [];
+    const resolveMtlsDevice = vi.fn(async (imei: string) =>
+      imei === validImei
+        ? {
+            id: 'dev-mtls',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+            integrationConfigId: 'cfg-mtls',
+            deviceIdentifier: validImei,
+            vehicleId: 'veh-mtls',
+            status: 'ACTIVE' as const,
+            allowedProtocols: ['TCP' as const],
+          }
+        : null,
+    );
     const onMtlsReadings = vi.fn().mockResolvedValue(1);
     const mtlsGateway = new TcpTelemetryGateway({
       host: '127.0.0.1',
       port: 0,
       tls: { key: srvKeyPem, cert: srvCert1, ca: caCert, requestCert: true },
-      resolveDeviceByImei: async (imei) =>
-        imei === validImei
-          ? {
-              id: 'dev-mtls',
-              organizationId: '11111111-1111-4111-8111-111111111111',
-              integrationConfigId: 'cfg-mtls',
-              deviceIdentifier: validImei,
-              vehicleId: 'veh-mtls',
-              status: 'ACTIVE',
-              allowedProtocols: ['TCP'],
-            }
-          : null,
+      onTlsClientError: (reason) => tlsErrorsObserved.push(reason),
+      resolveDeviceByImei: resolveMtlsDevice,
       onVerifiedReadings: onMtlsReadings,
     });
 
     const connectMtlsAndSend = async (connOpts: {
       port: number;
       ca: string;
-      cert: string;
-      key: string;
+      cert?: string;
+      key?: string;
       timestampMs: number;
       speedKmh?: number;
     }) =>
@@ -1155,8 +1159,8 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
           host: '127.0.0.1',
           port: connOpts.port,
           ca: connOpts.ca,
-          cert: connOpts.cert,
-          key: connOpts.key,
+          ...(connOpts.cert ? { cert: connOpts.cert } : {}),
+          ...(connOpts.key ? { key: connOpts.key } : {}),
         });
         let stage = 0;
         let peerInfo: {
@@ -1209,12 +1213,17 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
         tlsSock.once('error', reject);
       });
 
-    const expectHandshakeOrClientCertRejected = async (connOpts: {
-      port: number;
-      ca: string;
-      cert?: string;
-      key?: string;
-    }) => {
+    const expectHandshakeOrClientCertRejected = async (
+      connOpts: {
+        port: number;
+        ca: string;
+        cert?: string;
+        key?: string;
+      },
+      options?: { expectServerTlsErrorPattern?: RegExp; gateway?: TcpTelemetryGateway },
+    ) => {
+      const targetGateway = options?.gateway ?? mtlsGateway;
+      const beforeRejects = targetGateway.getTlsMetadata().rejectedClientHandshakes;
       await expect(
         new Promise<void>((resolve, reject) => {
           const sock = createTlsConnection({
@@ -1234,7 +1243,7 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
           };
           sock.once('error', fail);
           sock.once('secureConnect', () => {
-            // In TLS 1.3 a server without client cert fails immediately before IMEI ACK is sent.
+            // In TLS 1.3 a client waiting on server post-handshake CertificateRequest verifies server rejects before app ACK.
             sock.write(buildImeiHandshake(validImei));
           });
           sock.once('data', (chunk) => {
@@ -1252,13 +1261,29 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
           });
         }),
       ).rejects.toThrow();
+
+      if (options?.expectServerTlsErrorPattern) {
+        // Wait briefly for server tlsClientError event propagation
+        for (let i = 0; i < 10; i++) {
+          if (targetGateway.getTlsMetadata().rejectedClientHandshakes > beforeRejects) break;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        const meta = targetGateway.getTlsMetadata();
+        expect(meta.rejectedClientHandshakes).toBeGreaterThan(beforeRejects);
+        expect(meta.lastClientError ?? '').toMatch(options.expectServerTlsErrorPattern);
+      }
     };
 
     const { port: tlsPort } = await mtlsGateway.listen();
     try {
       const initialX509 = new X509Certificate(srvCert1);
       const rotatedX509 = new X509Certificate(srvCert2);
-      expect(mtlsGateway.getTlsMetadata()).toMatchObject({ tlsEnabled: true, mtlsEnabled: true });
+      expect(mtlsGateway.getTlsMetadata()).toMatchObject({
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        certFingerprint256: initialX509.fingerprint256,
+        lastRotationStatus: 'none',
+      });
 
       // 1-2. Initial mTLS connection inspects server peer cert before rotation
       const before = await connectMtlsAndSend({
@@ -1277,14 +1302,32 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       expect(Date.parse(before.peer.validTo)).toBeGreaterThan(Date.now());
       expect(onMtlsReadings).toHaveBeenCalledTimes(1);
 
-      // Untrusted client CA cert & missing client cert MUST fail
+      // CORRECTED negative mTLS test (Section 2.5):
+      // Client trusts the legitimate server CA (`ca: caCert`) so the server cert passes client validation,
+      // and presents an untrusted client cert (`Rogue-CA`) -> proves rejection happened on the SERVER side!
+      const resolveCountBeforeNeg = resolveMtlsDevice.mock.calls.length;
+      await expectHandshakeOrClientCertRejected(
+        {
+          port: tlsPort,
+          ca: caCert,
+          cert: untrustedCliCert,
+          key: cliKeyPem,
+        },
+        { expectServerTlsErrorPattern: /UNABLE_TO_VERIFY_LEAF_SIGNATURE|unknown ca|certificate/i },
+      );
+      await expectHandshakeOrClientCertRejected(
+        { port: tlsPort, ca: caCert },
+        { expectServerTlsErrorPattern: /peer did not return a certificate|certificate required/i },
+      );
+      expect(resolveMtlsDevice).toHaveBeenCalledTimes(resolveCountBeforeNeg);
+
+      // Separate client-side validation check: client trusting Rogue-CA rejects server srvCert1
       await expectHandshakeOrClientCertRejected({
         port: tlsPort,
         ca: rogueCaCert,
-        cert: untrustedCliCert,
+        cert: validCliCert,
         key: cliKeyPem,
       });
-      await expectHandshakeOrClientCertRejected({ port: tlsPort, ca: caCert });
 
       // 3-6. Hot-rotate BOTH private key & server cert -> verify NEW connection sees NEW cert
       const rotated = mtlsGateway.reloadTlsCertificates({
@@ -1293,7 +1336,15 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
         ca: caCert,
         requestCert: true,
       });
+      expect(rotated.fingerprint256).toBe(rotatedX509.fingerprint256);
       expect(Date.parse(rotated.validTo)).toBeGreaterThan(Date.parse(before.peer.validTo));
+      expect(mtlsGateway.getTlsMetadata()).toMatchObject({
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        certFingerprint256: rotatedX509.fingerprint256,
+        lastRotationStatus: 'succeeded',
+        lastTlsError: null,
+      });
 
       const after = await connectMtlsAndSend({
         port: tlsPort,
@@ -1313,16 +1364,22 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       expect(Date.parse(after.peer.validTo)).toBeGreaterThan(Date.parse(before.peer.validTo));
       expect(onMtlsReadings).toHaveBeenCalledTimes(2);
 
-      // Post-rotation negative checks: wrong client CA expectation, missing client cert, untrusted client cert
-      await expectHandshakeOrClientCertRejected({
-        port: tlsPort,
-        ca: rogueCaCert,
-        cert: validCliCert,
-        key: cliKeyPem,
-      });
-      await expectHandshakeOrClientCertRejected({ port: tlsPort, ca: caCert });
+      // Post-rotation negative server-side checks: untrusted client cert & missing client cert while client trusts server caCert
+      await expectHandshakeOrClientCertRejected(
+        {
+          port: tlsPort,
+          ca: caCert,
+          cert: untrustedCliCert,
+          key: cliKeyPem,
+        },
+        { expectServerTlsErrorPattern: /UNABLE_TO_VERIFY_LEAF_SIGNATURE|unknown ca|certificate/i },
+      );
+      await expectHandshakeOrClientCertRejected(
+        { port: tlsPort, ca: caCert },
+        { expectServerTlsErrorPattern: /peer did not return a certificate|certificate required/i },
+      );
 
-      // 7-9. Failed rotations (expired cert, mismatched key, mTLS downgrade) MUST NOT disturb active context
+      // 7-9. Failed rotations (expired cert, mismatched key, expired CA, mTLS downgrade) MUST NOT disturb active context
       expect(() =>
         mtlsGateway.reloadTlsCertificates({
           key: srvKeyPem2,
@@ -1331,6 +1388,9 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
           requestCert: true,
         }),
       ).toThrow(/expired/i);
+      expect(mtlsGateway.getTlsMetadata().lastRotationStatus).toBe('failed');
+      expect(mtlsGateway.getTlsMetadata().lastTlsError).toMatch(/expired/i);
+
       expect(() =>
         mtlsGateway.reloadTlsCertificates({
           key: cliKeyPem,
@@ -1343,10 +1403,20 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
         mtlsGateway.reloadTlsCertificates({
           key: srvKeyPem2,
           cert: srvCert2,
+          ca: expiredCaCert,
+          requestCert: true,
+        }),
+      ).toThrow(/CA certificate.*expired/i);
+      expect(() =>
+        mtlsGateway.reloadTlsCertificates({
+          key: srvKeyPem2,
+          cert: srvCert2,
+          ca: caCert,
           requestCert: false,
         }),
       ).toThrow(/downgrade active mTLS/i);
       expect(Date.parse(mtlsGateway.getTlsMetadata().certExpiresAt!)).toBe(Date.parse(rotated.validTo));
+      expect(mtlsGateway.getTlsMetadata().certFingerprint256).toBe(rotatedX509.fingerprint256);
 
       const afterFailedRotate = await connectMtlsAndSend({
         port: tlsPort,
@@ -1385,13 +1455,16 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       expect(c2.ack).toBe(1);
       expect(c2.peer.fingerprint256).toBe(initialX509.fingerprint256);
 
-      // 11. CA trust-store rotation: caCert -> (caCert + caCert2 overlap) -> caCert2 only
-      await expectHandshakeOrClientCertRejected({
-        port: tlsPort,
-        ca: caCert,
-        cert: validCliCert2,
-        key: cliKeyPem2,
-      });
+      // 11. CA trust-store rotation under active mTLS: caCert -> (caCert + caCert2 overlap) -> caCert2 only
+      await expectHandshakeOrClientCertRejected(
+        {
+          port: tlsPort,
+          ca: caCert,
+          cert: validCliCert2,
+          key: cliKeyPem2,
+        },
+        { expectServerTlsErrorPattern: /UNABLE_TO_VERIFY_LEAF_SIGNATURE|unknown ca|certificate/i },
+      );
       mtlsGateway.reloadTlsCertificates({
         key: srvKeyPem2,
         cert: srvCert2,
@@ -1429,17 +1502,74 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
         timestampMs: Date.now() - 6_000,
       });
       expect(newCaOnly.ack).toBe(1);
-      await expectHandshakeOrClientCertRejected({
-        port: tlsPort,
-        ca: caCert,
-        cert: validCliCert,
-        key: cliKeyPem,
-      });
+      await expectHandshakeOrClientCertRejected(
+        {
+          port: tlsPort,
+          ca: caCert,
+          cert: validCliCert,
+          key: cliKeyPem,
+        },
+        { expectServerTlsErrorPattern: /UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|unknown ca|certificate/i },
+      );
+      expect(tlsErrorsObserved.length).toBeGreaterThanOrEqual(5);
     } finally {
       await mtlsGateway.close();
     }
 
-    // 12. Disk-backed hot rotation via TcpTelemetryService.reloadTlsCertificates()
+    // 12. AUDIT-NEW-35 Option A: TLS-only (even when CA exists!) never infers mTLS;
+    // hot-reload rejects TLS-only -> mTLS transitions; controlled restart genuinely enforces mTLS + recovers cleanly.
+    const tlsOnlyGateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      // Intentionally supply CA with requestCert: false to verify CA existence alone never enables mTLS
+      tls: { key: srvKeyPem, cert: srvCert1, ca: caCert, requestCert: false },
+      resolveDeviceByImei: resolveMtlsDevice,
+      onVerifiedReadings: async () => 1,
+    });
+    const { port: tlsOnlyPort } = await tlsOnlyGateway.listen();
+    try {
+      expect(tlsOnlyGateway.getTlsMetadata()).toMatchObject({
+        tlsEnabled: true,
+        mtlsEnabled: false,
+        certFingerprint256: new X509Certificate(srvCert1).fingerprint256,
+      });
+
+      // TLS-only accepts connections WITHOUT a client cert
+      const tlsOnlyAck = await connectMtlsAndSend({
+        port: tlsOnlyPort,
+        ca: caCert,
+        timestampMs: Date.now() - 5_000,
+      });
+      expect(tlsOnlyAck.ack).toBe(1);
+
+      // Valid TLS-only server cert rotation succeeds
+      const tlsOnlyRot = tlsOnlyGateway.reloadTlsCertificates({
+        key: srvKeyPem2,
+        cert: srvCert2,
+        ca: caCert,
+        requestCert: false,
+      });
+      expect(tlsOnlyRot.fingerprint256).toBe(new X509Certificate(srvCert2).fingerprint256);
+
+      // Transitioning TLS-only -> mTLS via hot-reload MUST FAIL and preserve mtlsEnabled: false
+      expect(() =>
+        tlsOnlyGateway.reloadTlsCertificates({
+          key: srvKeyPem2,
+          cert: srvCert2,
+          ca: caCert,
+          requestCert: true,
+        }),
+      ).toThrow(/restart listener with mTLS/i);
+      expect(tlsOnlyGateway.getTlsMetadata()).toMatchObject({
+        tlsEnabled: true,
+        mtlsEnabled: false,
+        lastRotationStatus: 'failed',
+      });
+    } finally {
+      await tlsOnlyGateway.close();
+    }
+
+    // 13. Service-level Option A controlled restart (TLS-only -> mTLS enforcement) & restart error preservation
     const tempDir = mkdtempSync(join(tmpdir(), 'fleetos-tls-rot-'));
     const certPath = join(tempDir, 'server.crt');
     const keyPath = join(tempDir, 'server.key');
@@ -1457,9 +1587,20 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       ca: process.env.TCP_INGEST_TLS_CA_PATH,
       mtls: process.env.TCP_INGEST_MTLS_REQUIRED,
     };
+    const svcResolveImei = vi.fn(async (imei: string) =>
+      imei === validImei
+        ? {
+            id: 'dev-svc',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+            integrationConfigId: 'cfg-svc',
+            deviceIdentifier: validImei,
+            vehicleId: 'veh-svc',
+          }
+        : null,
+    );
     const svc = new TcpTelemetryService(
-      { resolveTcpDeviceByImei: async () => null } as unknown as PrismaService,
-      { processReadings: async () => ({ accepted: 0, duplicates: 0, rejected: 0 }) } as unknown as TelemetryProcessorService,
+      { resolveTcpDeviceByImei: svcResolveImei } as unknown as PrismaService,
+      { processReadings: async (orgId: string, cfgId: string, readings: unknown[]) => ({ accepted: readings.length, duplicates: 0, rejected: 0 }) } as unknown as TelemetryProcessorService,
       { isAsyncIngestionEnabled: () => false } as unknown as TelemetryQueueService,
     );
     try {
@@ -1469,32 +1610,123 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       process.env.TCP_INGEST_TLS_CERT_PATH = certPath;
       process.env.TCP_INGEST_TLS_KEY_PATH = keyPath;
       process.env.TCP_INGEST_TLS_CA_PATH = caPath;
-      process.env.TCP_INGEST_MTLS_REQUIRED = 'true';
+      // Start TLS-only even with CA_PATH populated!
+      process.env.TCP_INGEST_MTLS_REQUIRED = 'false';
       await svc.onModuleInit();
-      const statusBefore = svc.getStatus();
-      expect(statusBefore).toMatchObject({ listening: true, tlsEnabled: true, mtlsEnabled: true });
 
+      const statusTlsOnly = svc.getStatus();
+      expect(statusTlsOnly).toMatchObject({
+        listening: true,
+        state: 'active',
+        tlsEnabled: true,
+        mtlsEnabled: false,
+        mtlsConfigured: false,
+        tlsCertFingerprint256: new X509Certificate(srvCert1).fingerprint256,
+      });
+
+      // Hot cert renewal on disk keeps TLS-only active cleanly
       writeFileSync(certPath, srvCert2, 'utf8');
       writeFileSync(keyPath, srvKeyPem2, 'utf8');
       const svcRotated = svc.reloadTlsCertificates();
-      expect(Date.parse(svcRotated.validTo)).toBe(Date.parse(new X509Certificate(srvCert2).validTo));
+      expect(svcRotated.fingerprint256).toBe(new X509Certificate(srvCert2).fingerprint256);
 
-      const servedCert = await new Promise<string>((resolve, reject) => {
-        const cli = createTlsConnection({
-          host: '127.0.0.1',
-          port: statusBefore.port!,
-          ca: caCert,
-          cert: validCliCert,
-          key: cliKeyPem,
-        });
-        cli.once('secureConnect', () => {
-          const fp = cli.getPeerCertificate(true).fingerprint256;
-          cli.destroy();
-          resolve(fp);
-        });
-        cli.once('error', reject);
+      // Flipping MTLS_REQUIRED=true without restart: hot reload rejects, mtlsEnabled stays truthfully false
+      process.env.TCP_INGEST_MTLS_REQUIRED = 'true';
+      expect(() => svc.reloadTlsCertificates()).toThrow(/restart listener/i);
+      const drifted = svc.getStatus();
+      expect(drifted.mtlsEnabled).toBe(false);
+      expect(drifted.mtlsConfigured).toBe(true);
+      expect(drifted.lastTlsRotationStatus).toBe('failed');
+
+      // Existing TLS-only listener STILL accepts connection without client cert until controlled restart
+      const preRestartAck = await connectMtlsAndSend({
+        port: drifted.port!,
+        ca: caCert,
+        timestampMs: Date.now() - 4_000,
       });
-      expect(servedCert).toBe(new X509Certificate(srvCert2).fingerprint256);
+      expect(preRestartAck.ack).toBe(1);
+
+      // Pre-validation failure during controlled restart preserves existing active listener cleanly
+      await expect(
+        svc.restartListener({
+          tls: { key: cliKeyPem, cert: srvCert2, ca: caCert, requestCert: true },
+        }),
+      ).rejects.toThrow(/does not match/i);
+      expect(svc.getStatus()).toMatchObject({
+        listening: true,
+        state: 'active',
+        tlsEnabled: true,
+        mtlsEnabled: false,
+      });
+
+      // Option A controlled restart transitions TLS-only -> mTLS and GENUINELY enforces client certs!
+      const restarted = await svc.restartFromEnv();
+      const postRestartStatus = svc.getStatus();
+      expect(postRestartStatus).toMatchObject({
+        listening: true,
+        state: 'active',
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        mtlsConfigured: true,
+        lastError: null,
+        port: restarted.port,
+      });
+
+      const resolveCountBeforePostRestartNeg = svcResolveImei.mock.calls.length;
+      await expectHandshakeOrClientCertRejected({
+        port: restarted.port,
+        ca: caCert,
+      });
+      await expectHandshakeOrClientCertRejected({
+        port: restarted.port,
+        ca: caCert,
+        cert: untrustedCliCert,
+        key: cliKeyPem,
+      });
+      expect(svcResolveImei).toHaveBeenCalledTimes(resolveCountBeforePostRestartNeg);
+      expect(svc.getStatus().rejectedClientHandshakes).toBeGreaterThanOrEqual(2);
+      expect(svc.getStatus().lastClientError ?? '').toMatch(
+        /UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|peer did not return a certificate/i,
+      );
+
+      const postRestartMtls = await connectMtlsAndSend({
+        port: restarted.port,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 3_000,
+      });
+      expect(postRestartMtls.ack).toBe(1);
+      expect(postRestartMtls.peer.fingerprint256).toBe(new X509Certificate(srvCert2).fingerprint256);
+
+      // Post-close bind failure during restart fails closed without plaintext fallback, then recovers cleanly
+      await expect(
+        svc.restartListener({
+          host: '203.0.113.250',
+          port: 0,
+          tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+        }),
+      ).rejects.toThrow();
+      expect(svc.getStatus()).toMatchObject({
+        listening: false,
+        state: 'error',
+        tlsEnabled: false,
+        mtlsEnabled: false,
+      });
+
+      const recovered = await svc.restartListener({
+        host: '127.0.0.1',
+        port: 0,
+        tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+      });
+      expect(svc.getStatus()).toMatchObject({
+        listening: true,
+        state: 'active',
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        port: recovered.port,
+        lastError: null,
+      });
     } finally {
       await svc.onModuleDestroy();
       if (prevTlsEnv.enabled === undefined) delete process.env.TCP_INGEST_ENABLED;

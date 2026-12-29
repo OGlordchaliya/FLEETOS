@@ -1,6 +1,7 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ObjectStorageService } from '../documents/object-storage.service';
 import { VirusScannerService, type AntivirusHealthReport } from '../documents/virus-scanner.interface';
+import { TcpTelemetryService } from '../gps/tcp-telemetry.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../queues/maintenance-sweeper.worker';
 import type { QueueDriver } from '../queues/queue.constants';
@@ -21,6 +22,23 @@ export interface HealthStatus {
   timestamp: string;
 }
 
+export interface TcpIngestHealthReport {
+  status: 'disabled' | 'active' | 'restarting' | 'unavailable';
+  enabled: boolean;
+  configured: boolean;
+  active: boolean;
+  verified: boolean;
+  policySynchronized: boolean;
+  listening: boolean;
+  tlsEnabled: boolean;
+  mtlsEnabled: boolean;
+  mtlsConfigured: boolean;
+  tlsCertExpiresAt: string | null;
+  tlsCertFingerprint256: string | null;
+  lastTlsRotationStatus: 'none' | 'succeeded' | 'failed';
+  lastError: string | null;
+}
+
 export interface ReadinessStatus {
   status: 'ready' | 'degraded';
   database: 'connected' | 'disconnected';
@@ -29,6 +47,7 @@ export interface ReadinessStatus {
   storage: 'connected' | 'disconnected' | 'not_configured';
   antivirus: AntivirusHealthReport;
   workers: WorkersReadiness;
+  tcpIngest: TcpIngestHealthReport;
   timestamp: string;
 }
 
@@ -62,12 +81,13 @@ function resolveDeploymentMode(queueDriver: QueueDriver, workersEnabled: boolean
 @Injectable()
 export class HealthService {
   constructor(
-    @Optional() private readonly prisma?: PrismaService,
-    @Optional() private readonly redisService?: RedisService,
-    @Optional() private readonly telemetryIngestWorker?: TelemetryIngestWorker,
-    @Optional() private readonly maintenanceSweeperWorker?: MaintenanceSweeperWorker,
-    @Optional() private readonly objectStorage?: ObjectStorageService,
-    @Optional() private readonly virusScanner?: VirusScannerService,
+    @Optional() @Inject(PrismaService) private readonly prisma?: PrismaService,
+    @Optional() @Inject(RedisService) private readonly redisService?: RedisService,
+    @Optional() @Inject(TelemetryIngestWorker) private readonly telemetryIngestWorker?: TelemetryIngestWorker,
+    @Optional() @Inject(MaintenanceSweeperWorker) private readonly maintenanceSweeperWorker?: MaintenanceSweeperWorker,
+    @Optional() @Inject(ObjectStorageService) private readonly objectStorage?: ObjectStorageService,
+    @Optional() @Inject(VirusScannerService) private readonly virusScanner?: VirusScannerService,
+    @Optional() @Inject(TcpTelemetryService) private readonly tcpTelemetryService?: TcpTelemetryService,
   ) {}
 
   getStatus(): HealthStatus {
@@ -133,8 +153,98 @@ export class HealthService {
     // Only degrade readiness if an external AV engine is explicitly configured and unreachable.
     const antivirusReady = !antivirusReport.configured || antivirusReport.healthy;
 
+    const tcpStatus = this.tcpTelemetryService?.getStatus();
+    const tcpEnvEnabled = process.env.TCP_INGEST_ENABLED === 'true';
+    const tcpMtlsConfigured = process.env.TCP_INGEST_MTLS_REQUIRED === 'true';
+    let tcpIngest: TcpIngestHealthReport;
+    let tcpReady = true;
+    if (!tcpStatus) {
+      tcpIngest = {
+        status: 'disabled',
+        enabled: tcpEnvEnabled,
+        configured: tcpEnvEnabled,
+        active: false,
+        verified: false,
+        policySynchronized: !tcpEnvEnabled,
+        listening: false,
+        tlsEnabled: false,
+        mtlsEnabled: false,
+        mtlsConfigured: tcpMtlsConfigured,
+        tlsCertExpiresAt: null,
+        tlsCertFingerprint256: null,
+        lastTlsRotationStatus: 'none',
+        lastError: null,
+      };
+    } else if (!tcpStatus.enabled && !tcpStatus.listening && tcpStatus.state === 'disabled') {
+      tcpIngest = {
+        status: 'disabled',
+        enabled: false,
+        configured: false,
+        active: false,
+        verified: false,
+        policySynchronized: true,
+        listening: false,
+        tlsEnabled: false,
+        mtlsEnabled: false,
+        mtlsConfigured: tcpStatus.mtlsConfigured,
+        tlsCertExpiresAt: null,
+        tlsCertFingerprint256: null,
+        lastTlsRotationStatus: tcpStatus.lastTlsRotationStatus,
+        lastError: tcpStatus.lastError,
+      };
+    } else if (tcpStatus.listening && tcpStatus.state === 'active') {
+      const policySynchronized = !tcpStatus.mtlsConfigured || tcpStatus.mtlsEnabled;
+      const certNotExpired =
+        !tcpStatus.tlsEnabled ||
+        (tcpStatus.tlsCertExpiresAt !== null && Date.parse(tcpStatus.tlsCertExpiresAt) > Date.now());
+      const verified =
+        policySynchronized &&
+        certNotExpired &&
+        tcpStatus.lastTlsRotationStatus !== 'failed' &&
+        tcpStatus.lastError === null;
+      if (!policySynchronized) {
+        tcpReady = false;
+      }
+      tcpIngest = {
+        status: 'active',
+        enabled: tcpStatus.enabled,
+        configured: tcpStatus.configured,
+        active: true,
+        verified,
+        policySynchronized,
+        listening: true,
+        tlsEnabled: tcpStatus.tlsEnabled,
+        mtlsEnabled: tcpStatus.mtlsEnabled,
+        mtlsConfigured: tcpStatus.mtlsConfigured,
+        tlsCertExpiresAt: tcpStatus.tlsCertExpiresAt,
+        tlsCertFingerprint256: tcpStatus.tlsCertFingerprint256,
+        lastTlsRotationStatus: tcpStatus.lastTlsRotationStatus,
+        lastError: !policySynchronized
+          ? tcpStatus.lastError ?? 'mTLS required in configuration but listener must be restarted to enforce client certs'
+          : tcpStatus.lastError,
+      };
+    } else {
+      tcpReady = false;
+      tcpIngest = {
+        status: tcpStatus.state === 'restarting' ? 'restarting' : 'unavailable',
+        enabled: tcpStatus.enabled,
+        configured: tcpStatus.configured,
+        active: false,
+        verified: false,
+        policySynchronized: false,
+        listening: tcpStatus.listening,
+        tlsEnabled: tcpStatus.tlsEnabled,
+        mtlsEnabled: tcpStatus.mtlsEnabled,
+        mtlsConfigured: tcpStatus.mtlsConfigured,
+        tlsCertExpiresAt: tcpStatus.tlsCertExpiresAt,
+        tlsCertFingerprint256: tcpStatus.tlsCertFingerprint256,
+        lastTlsRotationStatus: tcpStatus.lastTlsRotationStatus,
+        lastError: tcpStatus.lastError ?? 'TCP telemetry listener is not active',
+      };
+    }
+
     return {
-      status: dbReady && queueReady && workersReady && storageReady && antivirusReady ? 'ready' : 'degraded',
+      status: dbReady && queueReady && workersReady && storageReady && antivirusReady && tcpReady ? 'ready' : 'degraded',
       database: dbReady ? 'connected' : 'disconnected',
       queueDriver,
       redis: redisStatus,
@@ -147,6 +257,7 @@ export class HealthService {
         telemetryIngest,
         maintenanceSweeper,
       },
+      tcpIngest,
       timestamp: new Date().toISOString(),
     };
   }
