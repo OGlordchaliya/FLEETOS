@@ -1,6 +1,14 @@
 import { BadRequestException } from '@nestjs/common';
-import { createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import {
+  createSign,
+  generateKeyPairSync,
+  type KeyObject,
+  X509Certificate,
+} from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { connect as createTlsConnection } from 'node:tls';
 import { IngestProtocol, TelemetryDataSource } from '@fleetos/shared-types';
 import { describe, expect, it, vi } from 'vitest';
@@ -956,9 +964,12 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
     };
 
     const caKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const caKeys2 = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const rogueCaKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const srvKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const srvKeys2 = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const cliKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const cliKeys2 = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const now = Date.now();
     const past = new Date(now - 86_400_000 * 30);
     const future = new Date(now + 86_400_000 * 60);
@@ -973,6 +984,26 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       issuerKey: caKeys.privateKey,
       notBefore: past,
       notAfter: future2,
+      isCa: true,
+    });
+    const caCert2 = signX509({
+      serial: 3,
+      subjectCn: 'FleetOS-Next-CA',
+      issuerCn: 'FleetOS-Next-CA',
+      pubKey: caKeys2.publicKey,
+      issuerKey: caKeys2.privateKey,
+      notBefore: past,
+      notAfter: future2,
+      isCa: true,
+    });
+    const expiredCaCert = signX509({
+      serial: 4,
+      subjectCn: 'Expired-Test-CA',
+      issuerCn: 'Expired-Test-CA',
+      pubKey: caKeys2.publicKey,
+      issuerKey: caKeys2.privateKey,
+      notBefore: past,
+      notAfter: expiredDate,
       isCa: true,
     });
     const rogueCaCert = signX509({
@@ -1000,7 +1031,7 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       serial: 11,
       subjectCn: '127.0.0.1',
       issuerCn: 'FleetOS-Test-CA',
-      pubKey: srvKeys.publicKey,
+      pubKey: srvKeys2.publicKey,
       issuerKey: caKeys.privateKey,
       notBefore: past,
       notAfter: future2,
@@ -1028,6 +1059,16 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       notAfter: future,
       extKeyUsage: 'client',
     });
+    const validCliCert2 = signX509({
+      serial: 22,
+      subjectCn: 'teltonika-dev-next',
+      issuerCn: 'FleetOS-Next-CA',
+      pubKey: cliKeys2.publicKey,
+      issuerKey: caKeys2.privateKey,
+      notBefore: past,
+      notAfter: future2,
+      extKeyUsage: 'client',
+    });
     const untrustedCliCert = signX509({
       serial: 21,
       subjectCn: 'rogue-dev',
@@ -1039,9 +1080,11 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       extKeyUsage: 'client',
     });
     const srvKeyPem = srvKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+    const srvKeyPem2 = srvKeys2.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
     const cliKeyPem = cliKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+    const cliKeyPem2 = cliKeys2.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
 
-    // Expired server certificate MUST be rejected fail-closed at startup
+    // Expired server certificate, mismatched key/cert pair, and expired CA MUST fail-closed at startup
     const expiredGateway = new TcpTelemetryGateway({
       host: '127.0.0.1',
       port: 0,
@@ -1050,6 +1093,24 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       onVerifiedReadings: async () => 1,
     });
     await expect(expiredGateway.listen()).rejects.toThrow(/expired/i);
+
+    const mismatchedGateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      tls: { key: cliKeyPem, cert: srvCert1, ca: caCert, requestCert: true },
+      resolveDeviceByImei: async () => null,
+      onVerifiedReadings: async () => 1,
+    });
+    await expect(mismatchedGateway.listen()).rejects.toThrow(/does not match/i);
+
+    const expiredCaGateway = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      tls: { key: srvKeyPem, cert: srvCert1, ca: expiredCaCert, requestCert: true },
+      resolveDeviceByImei: async () => null,
+      onVerifiedReadings: async () => 1,
+    });
+    await expect(expiredCaGateway.listen()).rejects.toThrow(/CA certificate.*expired/i);
 
     const onMtlsReadings = vi.fn().mockResolvedValue(1);
     const mtlsGateway = new TcpTelemetryGateway({
@@ -1071,21 +1132,54 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       onVerifiedReadings: onMtlsReadings,
     });
 
-    const { port: tlsPort } = await mtlsGateway.listen();
-    try {
-      expect(mtlsGateway.getTlsMetadata()).toMatchObject({ tlsEnabled: true, mtlsEnabled: true });
-
-      // Valid mTLS connection succeeds end-to-end (IMEI -> Codec 8E -> ACK=1)
-      const ackVal = await new Promise<number>((resolve, reject) => {
+    const connectMtlsAndSend = async (connOpts: {
+      port: number;
+      ca: string;
+      cert: string;
+      key: string;
+      timestampMs: number;
+      speedKmh?: number;
+    }) =>
+      new Promise<{
+        ack: number;
+        authorized: boolean;
+        peer: {
+          fingerprint256: string;
+          serialNumber: string;
+          subjectCN?: string;
+          issuerCN?: string;
+          validTo: string;
+        };
+      }>((resolve, reject) => {
         const tlsSock = createTlsConnection({
           host: '127.0.0.1',
-          port: tlsPort,
-          ca: caCert,
-          cert: validCliCert,
-          key: cliKeyPem,
+          port: connOpts.port,
+          ca: connOpts.ca,
+          cert: connOpts.cert,
+          key: connOpts.key,
         });
         let stage = 0;
+        let peerInfo: {
+          fingerprint256: string;
+          serialNumber: string;
+          subjectCN?: string;
+          issuerCN?: string;
+          validTo: string;
+        } | null = null;
+        let authorized = false;
+
         tlsSock.once('secureConnect', () => {
+          authorized = tlsSock.authorized;
+          const peer = tlsSock.getPeerCertificate(true);
+          const subjectCN = Array.isArray(peer.subject?.CN) ? peer.subject.CN[0] : peer.subject?.CN;
+          const issuerCN = Array.isArray(peer.issuer?.CN) ? peer.issuer.CN[0] : peer.issuer?.CN;
+          peerInfo = {
+            fingerprint256: peer.fingerprint256,
+            serialNumber: peer.serialNumber,
+            subjectCN,
+            issuerCN,
+            validTo: peer.valid_to,
+          };
           tlsSock.write(buildImeiHandshake(validImei));
         });
         tlsSock.on('data', (chunk) => {
@@ -1095,60 +1189,329 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
             tlsSock.write(
               buildTeltonikaPacket({
                 codecId: TELTONIKA_CODEC_8E,
-                timestampMs: Date.now() - 2_000,
+                timestampMs: connOpts.timestampMs,
                 latitude: 19.076,
                 longitude: 72.8777,
-                speedKmh: 50,
+                speedKmh: connOpts.speedKmh ?? 50,
                 angle: 90,
               }),
             );
           } else {
             const val = chunk.readUInt32BE(0);
             tlsSock.destroy();
-            resolve(val);
+            if (!peerInfo) {
+              reject(new Error('Missing peer certificate info on TLS socket'));
+              return;
+            }
+            resolve({ ack: val, authorized, peer: peerInfo });
           }
         });
         tlsSock.once('error', reject);
       });
-      expect(ackVal).toBe(1);
-      expect(onMtlsReadings).toHaveBeenCalledTimes(1);
 
-      // Untrusted client CA cert MUST fail TLS handshake cleanly
+    const expectHandshakeOrClientCertRejected = async (connOpts: {
+      port: number;
+      ca: string;
+      cert?: string;
+      key?: string;
+    }) => {
       await expect(
         new Promise<void>((resolve, reject) => {
-          const badCli = createTlsConnection({
+          const sock = createTlsConnection({
             host: '127.0.0.1',
-            port: tlsPort,
-            ca: rogueCaCert,
-            cert: untrustedCliCert,
-            key: cliKeyPem,
+            port: connOpts.port,
+            ca: connOpts.ca,
+            ...(connOpts.cert ? { cert: connOpts.cert } : {}),
+            ...(connOpts.key ? { key: connOpts.key } : {}),
           });
-          badCli.once('error', reject);
-          badCli.once('secureConnect', () => {
-            badCli.destroy();
-            resolve();
+          let settled = false;
+          const fail = (err: Error) => {
+            if (!settled) {
+              settled = true;
+              sock.destroy();
+              reject(err);
+            }
+          };
+          sock.once('error', fail);
+          sock.once('secureConnect', () => {
+            // In TLS 1.3 a server without client cert fails immediately before IMEI ACK is sent.
+            sock.write(buildImeiHandshake(validImei));
+          });
+          sock.once('data', (chunk) => {
+            if (!settled) {
+              settled = true;
+              sock.destroy();
+              resolve(void chunk);
+            }
+          });
+          sock.once('close', (hadError) => {
+            if (!settled) {
+              settled = true;
+              reject(new Error(`Socket closed without TLS auth (hadError=${hadError})`));
+            }
           });
         }),
       ).rejects.toThrow();
+    };
 
-      // Hot-rotate to valid renewed cert; reject rotating to expired cert
+    const { port: tlsPort } = await mtlsGateway.listen();
+    try {
+      const initialX509 = new X509Certificate(srvCert1);
+      const rotatedX509 = new X509Certificate(srvCert2);
+      expect(mtlsGateway.getTlsMetadata()).toMatchObject({ tlsEnabled: true, mtlsEnabled: true });
+
+      // 1-2. Initial mTLS connection inspects server peer cert before rotation
+      const before = await connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 20_000,
+      });
+      expect(before.ack).toBe(1);
+      expect(before.authorized).toBe(true);
+      expect(before.peer.fingerprint256).toBe(initialX509.fingerprint256);
+      expect(before.peer.serialNumber).toBe(initialX509.serialNumber);
+      expect(before.peer.subjectCN).toBe('127.0.0.1');
+      expect(before.peer.issuerCN).toBe('FleetOS-Test-CA');
+      expect(Date.parse(before.peer.validTo)).toBeGreaterThan(Date.now());
+      expect(onMtlsReadings).toHaveBeenCalledTimes(1);
+
+      // Untrusted client CA cert & missing client cert MUST fail
+      await expectHandshakeOrClientCertRejected({
+        port: tlsPort,
+        ca: rogueCaCert,
+        cert: untrustedCliCert,
+        key: cliKeyPem,
+      });
+      await expectHandshakeOrClientCertRejected({ port: tlsPort, ca: caCert });
+
+      // 3-6. Hot-rotate BOTH private key & server cert -> verify NEW connection sees NEW cert
       const rotated = mtlsGateway.reloadTlsCertificates({
-        key: srvKeyPem,
+        key: srvKeyPem2,
         cert: srvCert2,
         ca: caCert,
         requestCert: true,
       });
-      expect(Date.parse(rotated.validTo)).toBeGreaterThan(Date.now());
+      expect(Date.parse(rotated.validTo)).toBeGreaterThan(Date.parse(before.peer.validTo));
+
+      const after = await connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 18_000,
+      });
+      expect(after.ack).toBe(1);
+      expect(after.authorized).toBe(true);
+      expect(after.peer.fingerprint256).toBe(rotatedX509.fingerprint256);
+      expect(after.peer.fingerprint256).not.toBe(before.peer.fingerprint256);
+      expect(after.peer.serialNumber).toBe(rotatedX509.serialNumber);
+      expect(after.peer.serialNumber).not.toBe(before.peer.serialNumber);
+      expect(after.peer.subjectCN).toBe('127.0.0.1');
+      expect(after.peer.issuerCN).toBe('FleetOS-Test-CA');
+      expect(Date.parse(after.peer.validTo)).toBeGreaterThan(Date.parse(before.peer.validTo));
+      expect(onMtlsReadings).toHaveBeenCalledTimes(2);
+
+      // Post-rotation negative checks: wrong client CA expectation, missing client cert, untrusted client cert
+      await expectHandshakeOrClientCertRejected({
+        port: tlsPort,
+        ca: rogueCaCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+      });
+      await expectHandshakeOrClientCertRejected({ port: tlsPort, ca: caCert });
+
+      // 7-9. Failed rotations (expired cert, mismatched key, mTLS downgrade) MUST NOT disturb active context
       expect(() =>
         mtlsGateway.reloadTlsCertificates({
-          key: srvKeyPem,
+          key: srvKeyPem2,
           cert: expiredSrvCert,
           ca: caCert,
           requestCert: true,
         }),
       ).toThrow(/expired/i);
+      expect(() =>
+        mtlsGateway.reloadTlsCertificates({
+          key: cliKeyPem,
+          cert: srvCert2,
+          ca: caCert,
+          requestCert: true,
+        }),
+      ).toThrow(/does not match/i);
+      expect(() =>
+        mtlsGateway.reloadTlsCertificates({
+          key: srvKeyPem2,
+          cert: srvCert2,
+          requestCert: false,
+        }),
+      ).toThrow(/downgrade active mTLS/i);
+      expect(Date.parse(mtlsGateway.getTlsMetadata().certExpiresAt!)).toBe(Date.parse(rotated.validTo));
+
+      const afterFailedRotate = await connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 16_000,
+      });
+      expect(afterFailedRotate.ack).toBe(1);
+      expect(afterFailedRotate.peer.fingerprint256).toBe(rotatedX509.fingerprint256);
+
+      // 10. Concurrent handshakes spanning live cert rotation back to srvCert1 complete safely
+      const concurrentBase = Date.now() - 12_000;
+      const p1 = connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: concurrentBase - 1_000,
+      });
+      mtlsGateway.reloadTlsCertificates({
+        key: srvKeyPem,
+        cert: srvCert1,
+        ca: caCert,
+        requestCert: true,
+      });
+      const p2 = connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: concurrentBase - 500,
+      });
+      const [c1, c2] = await Promise.all([p1, p2]);
+      expect(c1.ack).toBe(1);
+      expect(c2.ack).toBe(1);
+      expect(c2.peer.fingerprint256).toBe(initialX509.fingerprint256);
+
+      // 11. CA trust-store rotation: caCert -> (caCert + caCert2 overlap) -> caCert2 only
+      await expectHandshakeOrClientCertRejected({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert2,
+        key: cliKeyPem2,
+      });
+      mtlsGateway.reloadTlsCertificates({
+        key: srvKeyPem2,
+        cert: srvCert2,
+        ca: `${caCert}\n${caCert2}`,
+        requestCert: true,
+      });
+      const overlap1 = await connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 8_000,
+      });
+      const overlap2 = await connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert2,
+        key: cliKeyPem2,
+        timestampMs: Date.now() - 7_000,
+      });
+      expect(overlap1.ack).toBe(1);
+      expect(overlap2.ack).toBe(1);
+
+      mtlsGateway.reloadTlsCertificates({
+        key: srvKeyPem2,
+        cert: srvCert2,
+        ca: caCert2,
+        requestCert: true,
+      });
+      const newCaOnly = await connectMtlsAndSend({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert2,
+        key: cliKeyPem2,
+        timestampMs: Date.now() - 6_000,
+      });
+      expect(newCaOnly.ack).toBe(1);
+      await expectHandshakeOrClientCertRejected({
+        port: tlsPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+      });
     } finally {
       await mtlsGateway.close();
+    }
+
+    // 12. Disk-backed hot rotation via TcpTelemetryService.reloadTlsCertificates()
+    const tempDir = mkdtempSync(join(tmpdir(), 'fleetos-tls-rot-'));
+    const certPath = join(tempDir, 'server.crt');
+    const keyPath = join(tempDir, 'server.key');
+    const caPath = join(tempDir, 'ca.crt');
+    writeFileSync(certPath, srvCert1, 'utf8');
+    writeFileSync(keyPath, srvKeyPem, 'utf8');
+    writeFileSync(caPath, caCert, 'utf8');
+
+    const prevTlsEnv = {
+      enabled: process.env.TCP_INGEST_ENABLED,
+      host: process.env.TCP_INGEST_HOST,
+      port: process.env.TCP_INGEST_PORT,
+      cert: process.env.TCP_INGEST_TLS_CERT_PATH,
+      key: process.env.TCP_INGEST_TLS_KEY_PATH,
+      ca: process.env.TCP_INGEST_TLS_CA_PATH,
+      mtls: process.env.TCP_INGEST_MTLS_REQUIRED,
+    };
+    const svc = new TcpTelemetryService(
+      { resolveTcpDeviceByImei: async () => null } as unknown as PrismaService,
+      { processReadings: async () => ({ accepted: 0, duplicates: 0, rejected: 0 }) } as unknown as TelemetryProcessorService,
+      { isAsyncIngestionEnabled: () => false } as unknown as TelemetryQueueService,
+    );
+    try {
+      process.env.TCP_INGEST_ENABLED = 'true';
+      process.env.TCP_INGEST_HOST = '127.0.0.1';
+      process.env.TCP_INGEST_PORT = '0';
+      process.env.TCP_INGEST_TLS_CERT_PATH = certPath;
+      process.env.TCP_INGEST_TLS_KEY_PATH = keyPath;
+      process.env.TCP_INGEST_TLS_CA_PATH = caPath;
+      process.env.TCP_INGEST_MTLS_REQUIRED = 'true';
+      await svc.onModuleInit();
+      const statusBefore = svc.getStatus();
+      expect(statusBefore).toMatchObject({ listening: true, tlsEnabled: true, mtlsEnabled: true });
+
+      writeFileSync(certPath, srvCert2, 'utf8');
+      writeFileSync(keyPath, srvKeyPem2, 'utf8');
+      const svcRotated = svc.reloadTlsCertificates();
+      expect(Date.parse(svcRotated.validTo)).toBe(Date.parse(new X509Certificate(srvCert2).validTo));
+
+      const servedCert = await new Promise<string>((resolve, reject) => {
+        const cli = createTlsConnection({
+          host: '127.0.0.1',
+          port: statusBefore.port!,
+          ca: caCert,
+          cert: validCliCert,
+          key: cliKeyPem,
+        });
+        cli.once('secureConnect', () => {
+          const fp = cli.getPeerCertificate(true).fingerprint256;
+          cli.destroy();
+          resolve(fp);
+        });
+        cli.once('error', reject);
+      });
+      expect(servedCert).toBe(new X509Certificate(srvCert2).fingerprint256);
+    } finally {
+      await svc.onModuleDestroy();
+      if (prevTlsEnv.enabled === undefined) delete process.env.TCP_INGEST_ENABLED;
+      else process.env.TCP_INGEST_ENABLED = prevTlsEnv.enabled;
+      if (prevTlsEnv.host === undefined) delete process.env.TCP_INGEST_HOST;
+      else process.env.TCP_INGEST_HOST = prevTlsEnv.host;
+      if (prevTlsEnv.port === undefined) delete process.env.TCP_INGEST_PORT;
+      else process.env.TCP_INGEST_PORT = prevTlsEnv.port;
+      if (prevTlsEnv.cert === undefined) delete process.env.TCP_INGEST_TLS_CERT_PATH;
+      else process.env.TCP_INGEST_TLS_CERT_PATH = prevTlsEnv.cert;
+      if (prevTlsEnv.key === undefined) delete process.env.TCP_INGEST_TLS_KEY_PATH;
+      else process.env.TCP_INGEST_TLS_KEY_PATH = prevTlsEnv.key;
+      if (prevTlsEnv.ca === undefined) delete process.env.TCP_INGEST_TLS_CA_PATH;
+      else process.env.TCP_INGEST_TLS_CA_PATH = prevTlsEnv.ca;
+      if (prevTlsEnv.mtls === undefined) delete process.env.TCP_INGEST_MTLS_REQUIRED;
+      else process.env.TCP_INGEST_MTLS_REQUIRED = prevTlsEnv.mtls;
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

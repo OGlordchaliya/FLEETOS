@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { X509Certificate } from 'node:crypto';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { createServer, type Server, type Socket } from 'node:net';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:tls';
 import { sanitizeConnectionErrorMessage } from '../../queues/queue.config';
@@ -42,23 +42,25 @@ export interface TcpTelemetryGatewayOptions {
 
 const MAX_CONSECUTIVE_BAD_FRAMES = 5;
 
-function validateTlsMaterial(tls: TcpTlsConfig): { validFrom: string; validTo: string; expiresInDays: number } {
-  if (!tls.key || !tls.cert) {
-    throw new Error('TCP TLS configuration requires both key and cert.');
+function extractPemCertBlocks(input: string | Buffer): Buffer[] {
+  const text = Buffer.isBuffer(input) ? input.toString('utf8') : input;
+  const matches = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
+  if (matches && matches.length > 0) {
+    return matches.map((block) => Buffer.from(block, 'utf8'));
   }
-  if (tls.requestCert && !tls.ca) {
-    throw new Error('TCP mTLS (requestCert=true) requires a trusted CA bundle (ca).');
-  }
-  const x509 = new X509Certificate(tls.cert);
-  const validFromMs = Date.parse(x509.validFrom);
-  const validToMs = Date.parse(x509.validTo);
+  return [Buffer.isBuffer(input) ? input : Buffer.from(input)];
+}
+
+function assertValidX509Window(cert: X509Certificate, label: string): { validFrom: string; validTo: string; expiresInDays: number } {
+  const validFromMs = Date.parse(cert.validFrom);
+  const validToMs = Date.parse(cert.validTo);
   const nowMs = Date.now();
   if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs)) {
-    throw new Error('Unable to parse TCP telemetry TLS certificate validity dates.');
+    throw new Error(`Unable to parse TCP telemetry ${label} validity dates.`);
   }
   if (nowMs < validFromMs || nowMs > validToMs) {
     throw new Error(
-      `TCP telemetry TLS certificate is expired or not yet valid (validTo=${new Date(validToMs).toISOString()}).`,
+      `TCP telemetry ${label} is expired or not yet valid (validTo=${new Date(validToMs).toISOString()}).`,
     );
   }
   const expiresInDays = Math.floor((validToMs - nowMs) / 86_400_000);
@@ -66,6 +68,49 @@ function validateTlsMaterial(tls: TcpTlsConfig): { validFrom: string; validTo: s
     validFrom: new Date(validFromMs).toISOString(),
     validTo: new Date(validToMs).toISOString(),
     expiresInDays,
+  };
+}
+
+function validateTlsMaterial(tls: TcpTlsConfig): {
+  validFrom: string;
+  validTo: string;
+  expiresInDays: number;
+  caExpiringSoonDays: number | null;
+} {
+  if (!tls.key || !tls.cert) {
+    throw new Error('TCP TLS configuration requires both key and cert.');
+  }
+  if (tls.requestCert && !tls.ca) {
+    throw new Error('TCP mTLS (requestCert=true) requires a trusted CA bundle (ca).');
+  }
+  const x509 = new X509Certificate(tls.cert);
+  const leafMeta = assertValidX509Window(x509, 'TLS certificate');
+
+  let privateKey: ReturnType<typeof createPrivateKey>;
+  try {
+    privateKey = createPrivateKey(tls.key);
+  } catch (err) {
+    throw new Error(`Invalid TCP telemetry TLS private key: ${sanitizeConnectionErrorMessage(err)}`);
+  }
+  if (!x509.checkPrivateKey(privateKey)) {
+    throw new Error('TCP telemetry TLS private key does not match certificate public key.');
+  }
+
+  let caExpiringSoonDays: number | null = null;
+  if (tls.ca) {
+    const caBlocks = extractPemCertBlocks(tls.ca);
+    for (const caBlock of caBlocks) {
+      const caCert = new X509Certificate(caBlock);
+      const caMeta = assertValidX509Window(caCert, 'TLS CA certificate');
+      if (caExpiringSoonDays === null || caMeta.expiresInDays < caExpiringSoonDays) {
+        caExpiringSoonDays = caMeta.expiresInDays;
+      }
+    }
+  }
+
+  return {
+    ...leafMeta,
+    caExpiringSoonDays,
   };
 }
 
@@ -86,6 +131,8 @@ export class TcpTelemetryGateway {
   private readonly activeSockets = new Set<Socket>();
   private readonly inFlightFingerprints = new Set<string>();
   private server: Server | TlsServer | null = null;
+  private tlsEnabled = false;
+  private mtlsEnabled = false;
   private tlsCertExpiresAt: string | null = null;
 
   constructor(private readonly options: TcpTelemetryGatewayOptions) {
@@ -115,13 +162,17 @@ export class TcpTelemetryGateway {
       try {
         if (this.options.tls) {
           const certMeta = validateTlsMaterial(this.options.tls);
-          this.tlsCertExpiresAt = certMeta.validTo;
+          const requireClientCert = Boolean(this.options.tls.requestCert || this.options.tls.ca);
           if (certMeta.expiresInDays < 30) {
             this.logger.warn(
               `TCP telemetry TLS certificate expires in ${certMeta.expiresInDays} day(s) (${certMeta.validTo}).`,
             );
           }
-          const requireClientCert = Boolean(this.options.tls.requestCert || this.options.tls.ca);
+          if (certMeta.caExpiringSoonDays !== null && certMeta.caExpiringSoonDays < 30) {
+            this.logger.warn(
+              `TCP telemetry TLS CA certificate expires in ${certMeta.caExpiringSoonDays} day(s).`,
+            );
+          }
           const tlsServer = createTlsServer(
             {
               key: this.options.tls.key,
@@ -138,8 +189,13 @@ export class TcpTelemetryGateway {
               `TCP TLS client handshake rejected: ${sanitizeConnectionErrorMessage(err)}`,
             );
           });
+          this.tlsEnabled = true;
+          this.mtlsEnabled = requireClientCert;
+          this.tlsCertExpiresAt = certMeta.validTo;
           server = tlsServer;
         } else {
+          this.tlsEnabled = false;
+          this.mtlsEnabled = false;
           this.tlsCertExpiresAt = null;
           server = createServer((socket) => this.handleConnection(socket));
         }
@@ -162,30 +218,39 @@ export class TcpTelemetryGateway {
 
   getTlsMetadata(): { tlsEnabled: boolean; mtlsEnabled: boolean; certExpiresAt: string | null } {
     return {
-      tlsEnabled: Boolean(this.options.tls),
-      mtlsEnabled: Boolean(this.options.tls && (this.options.tls.requestCert || this.options.tls.ca)),
+      tlsEnabled: this.tlsEnabled,
+      mtlsEnabled: this.mtlsEnabled,
       certExpiresAt: this.tlsCertExpiresAt,
     };
   }
 
   /**
    * Validates new certificate/key/CA material before applying zero-downtime TLS context rotation.
+   * Refuses mTLS downgrades or mismatched private keys without disturbing the active TLS context.
    */
   reloadTlsCertificates(nextTls: TcpTlsConfig): { validTo: string } {
     if (!this.server || !('setSecureContext' in this.server)) {
       throw new Error('Cannot rotate TLS context on an inactive or plaintext TCP server.');
     }
+    if (this.mtlsEnabled && (!nextTls.ca || nextTls.requestCert === false)) {
+      throw new Error(
+        'Cannot downgrade active mTLS listener without a trusted CA bundle during certificate rotation.',
+      );
+    }
     const certMeta = validateTlsMaterial(nextTls);
-    const requireClientCert = Boolean(nextTls.requestCert || nextTls.ca);
+    if (certMeta.expiresInDays < 30) {
+      this.logger.warn(
+        `Rotated TCP telemetry TLS certificate expires in ${certMeta.expiresInDays} day(s) (${certMeta.validTo}).`,
+      );
+    }
     this.server.setSecureContext({
       key: nextTls.key,
       cert: nextTls.cert,
       ...(nextTls.ca ? { ca: nextTls.ca } : {}),
       minVersion: nextTls.minVersion ?? 'TLSv1.2',
     });
-    if (requireClientCert && !nextTls.ca) {
-      throw new Error('TCP mTLS requires a trusted CA bundle.');
-    }
+    this.tlsEnabled = true;
+    this.mtlsEnabled = Boolean(this.mtlsEnabled || nextTls.requestCert || nextTls.ca);
     this.tlsCertExpiresAt = certMeta.validTo;
     return { validTo: certMeta.validTo };
   }

@@ -195,6 +195,22 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Reloads TCP TLS/mTLS key, cert, and CA material from configured environment paths without dropping the socket.
+   */
+  reloadTlsCertificates(): { validTo: string } {
+    if (!this.gateway) {
+      throw new Error('Cannot reload TCP TLS certificates: listener is not running.');
+    }
+    const tlsConfig = this.loadTlsConfigFromEnv();
+    if (!tlsConfig) {
+      throw new Error(
+        'Cannot reload TCP TLS certificates: TCP_INGEST_TLS_CERT_PATH and TCP_INGEST_TLS_KEY_PATH are not set.',
+      );
+    }
+    return this.gateway.reloadTlsCertificates(tlsConfig);
+  }
+
   getStatus(): TcpTelemetryServiceStatus {
     const tlsMeta = this.gateway?.getTlsMetadata() ?? {
       tlsEnabled: false,
