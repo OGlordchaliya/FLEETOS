@@ -2,7 +2,7 @@
 
 **Report Date:** 2026-12-29  
 **Repository:** `OGlordchaliya/FLEETOS` (`main`)  
-**Policy:** Every pass count, fail count, and skip count below is taken directly from actual post-edit command execution (`task-8427`, `task-8520`, `task-8515`, `npm.cmd ls`) and authenticated/public GitHub Actions API records (**Run `#62` / `52150831272`** on `c95752d`, covering all Stage 1 & Stage 2 live integration specs prior to the final TLS-rotation hardening & `node-forge@1.6.0` patch). **Skipped tests are NEVER counted as passed locally.**
+**Policy:** Every pass count, fail count, and skip count below is taken directly from actual post-edit command execution (`task-8427`, `task-8520`, `task-8515`, `npm.cmd ls`) and live GitHub Actions API records for **Run `#63` (`52460901320`) on `3fe2032`**, covering ALL final Stage 1 & Stage 2 unit, MapLibre, container, and live PostgreSQL/PostGIS/Redis/MinIO tests. **Skipped tests are NEVER counted as passed locally.**
 
 ---
 
@@ -18,7 +18,7 @@
 | **`@fleetos/mobile` Unit & Auth (`vitest 5.1.2`)** | `npm.cmd test` (`task-8520`) | `0` | **`1` file — `3` passed, `0` failed** (`test/mobile-auth.spec.tsx`) |
 | **`@fleetos/web` Component & Unit (`vitest 5.1.2`, `jsdom 29.1.1`)** | `npm.cmd test` (`task-8520`) | `0` | **`9` files — `39` passed, `0` failed** (`IntegrationsPage.spec.tsx` `7/7`, `LiveTrackingViewportLifecycle.spec.tsx` `6/6`, etc.) |
 | **`@fleetos/map-core` Unit (`vitest 5.1.2`)** | `npm.cmd test` (`task-8520`) | `0` | **`1` file — `3` passed, `0` failed** |
-| **Combined Monorepo Vitest Total** | `task-8520` | **`0`** | **`47` passed \| `10` skipped (`57`) files — `225` passed \| `27` skipped (`252`) tests, `0` failed** |
+| **Combined Monorepo Total** | `task-8520` | **`0`** | **`47` files / `225` tests** | **`0`** | **`10` files / `27` tests** | Skipped tests NEVER counted as passed locally (`27/27` passed in CI `#62`) |
 | **Live Dependency Security Gate** | `node infra/scripts/ci-dependency-audit.mjs` (`task-8515`, post `node-forge@1.6.0` patch) | **`1` (`BLOCKED`)** | Root prod `0` crit, `2` high, `19` mod (`21` total); full `0` crit, `2` high (`devOnlyHighOrCrit=0`), `20` mod (`22` total); `@fleetos/api` `0 crit / 0 high / 3 mod`; `@fleetos/web` `0/0/0`; `@fleetos/mobile` `0 crit / 2 high / 17 mod` (`tar@7.5.24`, `image-size@1.2.1` unapproved -> fail-closed `exit 1`; transitive `node-forge@1.4.4 -> 1.6.0` safely patched) |
 
 ### Key Phase D Test Suites Executed in `task-8520`
@@ -33,15 +33,13 @@
 
 ---
 
-## 2. Live CI Execution Baseline (GitHub Actions **Run `#62` / `52150831272`** on `c95752d`)
+## 2. Live CI Execution Baseline (GitHub Actions **Run `#63` / `52460901320`** on `3fe2032`)
 
-All `7` isolated CI jobs executed prior to the `2026-12-29` TLS rotation test expansion & `node-forge@1.6.0` patch (following `Run #61` / `52143271134` on ZIP27 baseline `1a8b2d4`):
-- **`app-verify` (`161261125750`):** `completed / success` — DB migrations/seed (`postgis/postgis:16-3.4`), `redis:7-alpine`, `chainguard/minio`, Chromium MapLibre WebGL smoke, **`Live Integration Suite`: `total=27 passed=27 failed=0 skipped=0 todo=0`**, **`M-01 Restore Drill`: `postgis=3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1 rls_tables=29 force_rls=29 roles=10`**.
-- **`build-api-image` (`161261125719`) & `build-web-image` (`161261125324`):** `completed / success` (non-root `UID!=0`, zero `/app` `.env`/key leaks, live HTTP `/health/live` `200`, `/health/ready` `503` w/o DB, web `GET /` `200`).
-- **`trivy-api` (`161261504822`) & `trivy-web` (`161261891288`):** `completed / success` (`aquasec/trivy:0.77.0`: **`PASS: critical=0(fixable=0), high=0(fixable=0)`** on both images).
-- **`dependency-audit` (`161261125759`) & `release-gate` (`161262479332`):** `completed / failure` — intentionally fail-closed `BLOCKED` enforcing `AUDIT-NEW-31` (`@fleetos/mobile` `tar@7.5.24` & `image-size@1.2.1`); uploaded all `6` artifacts (`release-gate-decision`: `1,874` B).
-
-> The final TLS-rotation hardening + `node-forge@1.6.0` commit will be pushed and verified against fresh GitHub Actions **Run `#63`**.
+All `7` isolated CI jobs executed against final code commit `3fe2032d349c2729a708ab88ec0815a6b614d1fe` (`2026-12-29T06:01:05Z`–`06:05:23Z`), following `Run #62` (`52150831272`) & ZIP27 `Run #61` (`52143271134`):
+- **`app-verify` (`162289276847`):** `completed / success` — DB migrations/seed (`postgis/postgis:16-3.4`), `redis:7-alpine`, `chainguard/minio`, monorepo unit/security suite (incl. all 12 TLS/mTLS post-rotation & CA rotation scenarios), Chromium MapLibre WebGL smoke, **`Live Integration Suite`: `total=27 passed=27 failed=0 skipped=0 todo=0`**, **`M-01 Restore Drill`: `postgis=3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1 rls_tables=29 force_rls=29 roles=10`**.
+- **`build-api-image` (`162289277208`) & `build-web-image` (`162289277169`):** `completed / success` (non-root `UID!=0`, zero `/app` `.env`/key leaks, live HTTP `/health/live` `200`, `/health/ready` `503` w/o DB, web `GET /` `200`).
+- **`trivy-api` (`162289682034`) & `trivy-web` (`162290045187`):** `completed / success` (`aquasec/trivy:0.77.0` policy gate passed on both container images; 0 warning/failure annotations).
+- **`dependency-audit` (`162289277166`) & `release-gate` (`162290914485`):** `completed / failure` — intentionally fail-closed `BLOCKED` enforcing `AUDIT-NEW-31` strictly on `@fleetos/mobile` `image-size@1.2.1` & `tar@7.5.24` (`node-forge@1.6.0` cleared!); uploaded all `6` artifacts (`release-gate-decision`: `1,874` B).
 
 ---
 
@@ -49,7 +47,7 @@ All `7` isolated CI jobs executed prior to the `2026-12-29` TLS rotation test ex
 
 Why skipped locally: **Zero local `docker`, `psql`, `redis-server`, or MinIO daemons exist on the Windows workstation (`B-12` `ACCEPTED_RISK`; `RUN_DB_INTEGRATION_TESTS` / `RUN_REDIS_INTEGRATION_TESTS` / `RUN_MINIO_INTEGRATION_TESTS` unset).** All 27 tests execute automatically and passed `27/27 (0 failed, 0 skipped)` inside CI (`postgis:16-3.4` + `redis:7-alpine` + `chainguard/minio`).
 
-| # | Spec File | Exact `it(...)` Test Name | Local Skip Reason | Needs External Vendor Creds? | Needs Physical Hardware? | Env Dependent? | Executed & Passed in CI (`Run #62`)? | Genuine Coverage Gap? |
+| # | Spec File | Exact `it(...)` Test Name | Local Skip Reason | Needs External Vendor Creds? | Needs Physical Hardware? | Env Dependent? | Executed & Passed in CI (`Run #63`)? | Genuine Coverage Gap? |
 |---:|---|---|---|---|---|---|---|---|
 | 1 | `distributed-throttle-redis.integration.spec.ts` | `shares atomic Redis rate limits across two independent NestJS HTTP instances, resets after TTL, and sets non-immortal TTLs` | `RUN_REDIS_INTEGRATION_TESTS !== 'true'` | No | No | Yes (`redis`) | **Yes (`3/3`)** | Local-only env gap |
 | 2 | `distributed-throttle-redis.integration.spec.ts` | `blocks trailing-slash and spoofed X-Forwarded-For bypasses on sensitive auth routes across instances` | `RUN_REDIS_INTEGRATION_TESTS !== 'true'` | No | No | Yes (`redis`) | **Yes (`3/3`)** | Local-only env gap |
