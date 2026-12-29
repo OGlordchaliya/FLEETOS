@@ -265,6 +265,10 @@ export class TcpTelemetryGateway {
     });
   }
 
+  getActiveConnectionCount(): number {
+    return this.activeSockets.size;
+  }
+
   getTlsMetadata(): TcpGatewayTlsMetadata {
     return {
       tlsEnabled: this.tlsEnabled,
@@ -339,19 +343,66 @@ export class TcpTelemetryGateway {
     }
   }
 
-  async close(): Promise<void> {
-    for (const sock of this.activeSockets) {
-      sock.destroy();
-    }
-    this.activeSockets.clear();
+  async close(options?: { drainTimeoutMs?: number }): Promise<void> {
+    const drainTimeoutMs = Math.max(0, Math.min(options?.drainTimeoutMs ?? 150, 5_000));
     this.tlsEnabled = false;
     this.mtlsEnabled = false;
     this.tlsCertExpiresAt = null;
     this.tlsCertFingerprint256 = null;
-    if (!this.server) return;
+
     const srv = this.server;
     this.server = null;
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    if (!srv) {
+      for (const sock of this.activeSockets) {
+        sock.destroy();
+      }
+      this.activeSockets.clear();
+      return;
+    }
+
+    // Stop accepting new connections immediately while giving in-flight frames a brief bounded drain window.
+    const serverClosedPromise = new Promise<void>((resolve, reject) => {
+      srv.close((err) => {
+        if (err && (err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
+    });
+
+    if (this.activeSockets.size > 0) {
+      for (const sock of this.activeSockets) {
+        if (drainTimeoutMs > 0) {
+          sock.end();
+        } else {
+          sock.destroy();
+        }
+      }
+
+      if (drainTimeoutMs > 0 && this.activeSockets.size > 0) {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          serverClosedPromise.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, drainTimeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) {
+          clearTimeout(timer);
+        }
+      }
+
+      for (const sock of this.activeSockets) {
+        if (!sock.destroyed) {
+          sock.destroy();
+        }
+      }
+      this.activeSockets.clear();
+    }
+
+    await serverClosedPromise;
   }
 
   private handleConnection(socket: Socket): void {

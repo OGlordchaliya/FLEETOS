@@ -26,8 +26,10 @@ export interface TcpIngestHealthReport {
   status: 'disabled' | 'active' | 'restarting' | 'unavailable';
   enabled: boolean;
   configured: boolean;
+  validated: boolean;
   active: boolean;
   verified: boolean;
+  operationallyReady: boolean;
   policySynchronized: boolean;
   listening: boolean;
   tlsEnabled: boolean;
@@ -36,6 +38,7 @@ export interface TcpIngestHealthReport {
   tlsCertExpiresAt: string | null;
   tlsCertFingerprint256: string | null;
   lastTlsRotationStatus: 'none' | 'succeeded' | 'failed';
+  lastRestartStatus: 'none' | 'succeeded' | 'rolled_back' | 'failed';
   lastError: string | null;
 }
 
@@ -163,8 +166,10 @@ export class HealthService {
         status: 'disabled',
         enabled: tcpEnvEnabled,
         configured: tcpEnvEnabled,
+        validated: false,
         active: false,
         verified: false,
+        operationallyReady: false,
         policySynchronized: !tcpEnvEnabled,
         listening: false,
         tlsEnabled: false,
@@ -173,6 +178,7 @@ export class HealthService {
         tlsCertExpiresAt: null,
         tlsCertFingerprint256: null,
         lastTlsRotationStatus: 'none',
+        lastRestartStatus: 'none',
         lastError: null,
       };
     } else if (!tcpStatus.enabled && !tcpStatus.listening && tcpStatus.state === 'disabled') {
@@ -180,8 +186,10 @@ export class HealthService {
         status: 'disabled',
         enabled: false,
         configured: false,
+        validated: false,
         active: false,
         verified: false,
+        operationallyReady: false,
         policySynchronized: true,
         listening: false,
         tlsEnabled: false,
@@ -190,6 +198,7 @@ export class HealthService {
         tlsCertExpiresAt: null,
         tlsCertFingerprint256: null,
         lastTlsRotationStatus: tcpStatus.lastTlsRotationStatus,
+        lastRestartStatus: tcpStatus.lastRestartStatus ?? 'none',
         lastError: tcpStatus.lastError,
       };
     } else if (tcpStatus.listening && tcpStatus.state === 'active') {
@@ -197,20 +206,29 @@ export class HealthService {
       const certNotExpired =
         !tcpStatus.tlsEnabled ||
         (tcpStatus.tlsCertExpiresAt !== null && Date.parse(tcpStatus.tlsCertExpiresAt) > Date.now());
+      const validated = tcpStatus.validated ?? (tcpStatus.lastTlsRotationStatus !== 'failed' && certNotExpired);
+      const lastRestartStatus = tcpStatus.lastRestartStatus ?? 'none';
       const verified =
+        validated &&
         policySynchronized &&
         certNotExpired &&
         tcpStatus.lastTlsRotationStatus !== 'failed' &&
-        tcpStatus.lastError === null;
-      if (!policySynchronized) {
+        (tcpStatus.lastError === null ||
+          lastRestartStatus === 'rolled_back' ||
+          (lastRestartStatus === 'failed' && tcpStatus.listening));
+      const queueHealthyForTcp = queueDriver !== 'bullmq' || redisHealthy;
+      const operationallyReady = verified && queueHealthyForTcp;
+      if (!policySynchronized || !certNotExpired || !queueHealthyForTcp) {
         tcpReady = false;
       }
       tcpIngest = {
         status: 'active',
         enabled: tcpStatus.enabled,
         configured: tcpStatus.configured,
+        validated,
         active: true,
         verified,
+        operationallyReady,
         policySynchronized,
         listening: true,
         tlsEnabled: tcpStatus.tlsEnabled,
@@ -219,9 +237,12 @@ export class HealthService {
         tlsCertExpiresAt: tcpStatus.tlsCertExpiresAt,
         tlsCertFingerprint256: tcpStatus.tlsCertFingerprint256,
         lastTlsRotationStatus: tcpStatus.lastTlsRotationStatus,
+        lastRestartStatus,
         lastError: !policySynchronized
           ? tcpStatus.lastError ?? 'mTLS required in configuration but listener must be restarted to enforce client certs'
-          : tcpStatus.lastError,
+          : !queueHealthyForTcp
+            ? tcpStatus.lastError ?? 'TCP telemetry listener active but BullMQ Redis broker is unavailable'
+            : tcpStatus.lastError,
       };
     } else {
       tcpReady = false;
@@ -229,8 +250,10 @@ export class HealthService {
         status: tcpStatus.state === 'restarting' ? 'restarting' : 'unavailable',
         enabled: tcpStatus.enabled,
         configured: tcpStatus.configured,
+        validated: tcpStatus.validated ?? false,
         active: false,
         verified: false,
+        operationallyReady: false,
         policySynchronized: false,
         listening: tcpStatus.listening,
         tlsEnabled: tcpStatus.tlsEnabled,
@@ -239,7 +262,12 @@ export class HealthService {
         tlsCertExpiresAt: tcpStatus.tlsCertExpiresAt,
         tlsCertFingerprint256: tcpStatus.tlsCertFingerprint256,
         lastTlsRotationStatus: tcpStatus.lastTlsRotationStatus,
-        lastError: tcpStatus.lastError ?? 'TCP telemetry listener is not active',
+        lastRestartStatus: tcpStatus.lastRestartStatus ?? 'none',
+        lastError:
+          tcpStatus.lastError ??
+          (tcpStatus.state === 'restarting'
+            ? 'TCP telemetry listener restart in progress'
+            : 'TCP telemetry listener is not active'),
       };
     }
 

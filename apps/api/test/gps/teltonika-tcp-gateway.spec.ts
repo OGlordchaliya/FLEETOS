@@ -6,7 +6,7 @@ import {
   X509Certificate,
 } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createConnection } from 'node:net';
+import { createConnection, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as createTlsConnection } from 'node:tls';
@@ -1699,7 +1699,7 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       expect(postRestartMtls.ack).toBe(1);
       expect(postRestartMtls.peer.fingerprint256).toBe(new X509Certificate(srvCert2).fingerprint256);
 
-      // Post-close bind failure during restart fails closed without plaintext fallback, then recovers cleanly
+      // Pre-bind failure on different host/port (overlap mode) MUST preserve the active mTLS listener cleanly!
       await expect(
         svc.restartListener({
           host: '203.0.113.250',
@@ -1708,24 +1708,332 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
         }),
       ).rejects.toThrow();
       expect(svc.getStatus()).toMatchObject({
-        listening: false,
-        state: 'error',
-        tlsEnabled: false,
-        mtlsEnabled: false,
+        listening: true,
+        state: 'active',
+        validated: true,
+        active: true,
+        operationallyReady: true,
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        port: restarted.port,
+        lastRestartStatus: 'failed',
+      });
+      // Active listener STILL serves authenticated mTLS traffic with zero downtime!
+      const survivedOverlapFail = await connectMtlsAndSend({
+        port: restarted.port,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 2_500,
+      });
+      expect(survivedOverlapFail.ack).toBe(1);
+
+      // Overlap bind failure against an already-occupied port also leaves previous mTLS listener unaffected
+      const holdOpenSock = createNetServer();
+      await new Promise<void>((res) => holdOpenSock.listen(0, '127.0.0.1', () => res()));
+      const occupiedAddr = holdOpenSock.address();
+      const occupiedPort = typeof occupiedAddr === 'object' && occupiedAddr ? occupiedAddr.port : 0;
+      try {
+        await expect(
+          svc.restartListener({
+            host: '127.0.0.1',
+            port: occupiedPort,
+            tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+          }),
+        ).rejects.toThrow(/EADDRINUSE|listen/i);
+        expect(svc.getStatus()).toMatchObject({
+          listening: true,
+          state: 'active',
+          port: restarted.port,
+          lastRestartStatus: 'failed',
+        });
+      } finally {
+        await new Promise<void>((res) => holdOpenSock.close(() => res()));
+      }
+
+      // Same-port fixed bind + existing open connection graceful drain during controlled restart
+      const fixedPortSock = createNetServer();
+      await new Promise<void>((res) => fixedPortSock.listen(0, '127.0.0.1', () => res()));
+      const fixedAddr = fixedPortSock.address();
+      const fixedPort = typeof fixedAddr === 'object' && fixedAddr ? fixedAddr.port : 0;
+      await new Promise<void>((res) => fixedPortSock.close(() => res()));
+
+      const boundFixed = await svc.restartListener({
+        host: '127.0.0.1',
+        port: fixedPort,
+        tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+      });
+      expect(boundFixed.port).toBe(fixedPort);
+
+      // Hold an open authenticated mTLS client socket across controlled same-port restart -> bounded drain closes it cleanly
+      const danglingSocket = createTlsConnection({
+        host: '127.0.0.1',
+        port: fixedPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+      });
+      await new Promise<void>((res, rej) => {
+        danglingSocket.once('secureConnect', () => res());
+        danglingSocket.once('error', rej);
+      });
+      // Give server activeSockets event tick time to register socket
+      await new Promise((r) => setTimeout(r, 20));
+      expect(svc.getStatus().activeConnections).toBeGreaterThanOrEqual(1);
+      danglingSocket.on('error', () => undefined);
+      await svc.restartListener(
+        {
+          host: '127.0.0.1',
+          port: fixedPort,
+          tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+        },
+        { drainTimeoutMs: 50 },
+      );
+      expect(svc.getStatus()).toMatchObject({
+        listening: true,
+        state: 'active',
+        validated: true,
+        operationallyReady: true,
+        activeConnections: 0,
+        lastRestartStatus: 'succeeded',
+        port: fixedPort,
+      });
+      danglingSocket.destroy();
+
+      // Simulate same-port hijack + same-port failure -> rollback fails cleanly, fails closed (no plaintext)
+      const gwPrivate = svc as unknown as {
+        createGateway: (cfg: unknown) => TcpTelemetryGateway;
+      };
+      const origCreateGateway = gwPrivate.createGateway.bind(svc);
+      let blocker: ReturnType<typeof createNetServer> | null = null;
+      let interceptCount = 0;
+      const failOnceOnListen = vi.spyOn(gwPrivate, 'createGateway').mockImplementation((cfg) => {
+        interceptCount += 1;
+        if (interceptCount === 1) {
+          return {
+            listen: async () => {
+              blocker = createNetServer();
+              await new Promise<void>((res, rej) => {
+                blocker!.once('error', rej);
+                blocker!.listen(fixedPort, '127.0.0.1', () => res());
+              });
+              throw new Error(`listen EADDRINUSE: address already in use 127.0.0.1:${fixedPort}`);
+            },
+            close: async () => undefined,
+            getTlsMetadata: () => ({
+              tlsEnabled: false,
+              mtlsEnabled: false,
+              certExpiresAt: null,
+              certFingerprint256: null,
+              lastRotationStatus: 'none' as const,
+              lastTlsError: null,
+              lastClientError: null,
+              rejectedClientHandshakes: 0,
+            }),
+            getActiveConnectionCount: () => 0,
+          } as unknown as TcpTelemetryGateway;
+        }
+        return origCreateGateway(cfg);
       });
 
+      await expect(
+        svc.restartListener({
+          host: '127.0.0.1',
+          port: fixedPort,
+          tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: false },
+        }),
+      ).rejects.toThrow(/EADDRINUSE/i);
+      failOnceOnListen.mockRestore();
+      expect(svc.getStatus()).toMatchObject({
+        listening: false,
+        state: 'error',
+        validated: false,
+        active: false,
+        operationallyReady: false,
+        tlsEnabled: false,
+        mtlsEnabled: false,
+        lastRestartStatus: 'failed',
+      });
+
+      // Release hijacked port -> recovery restart succeeds cleanly!
+      if (blocker) {
+        const toClose = blocker as ReturnType<typeof createNetServer>;
+        await new Promise<void>((res) => toClose.close(() => res()));
+      }
       const recovered = await svc.restartListener({
         host: '127.0.0.1',
-        port: 0,
+        port: fixedPort,
         tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
       });
       expect(svc.getStatus()).toMatchObject({
         listening: true,
         state: 'active',
+        validated: true,
+        operationallyReady: true,
         tlsEnabled: true,
         mtlsEnabled: true,
         port: recovered.port,
+        lastRestartStatus: 'succeeded',
         lastError: null,
+      });
+
+      // Same-port rollback success: replacement activation throws non-bind error -> automatically restores previous mTLS config
+      let rollbackCall = 0;
+      const rollbackSpy = vi.spyOn(gwPrivate, 'createGateway').mockImplementation((cfg) => {
+        rollbackCall += 1;
+        if (rollbackCall === 1) {
+          return {
+            listen: async () => {
+              throw new Error('Simulated replacement TLS initialization failure');
+            },
+            close: async () => undefined,
+            getTlsMetadata: () => ({
+              tlsEnabled: false,
+              mtlsEnabled: false,
+              certExpiresAt: null,
+              certFingerprint256: null,
+              lastRotationStatus: 'none' as const,
+              lastTlsError: null,
+              lastClientError: null,
+              rejectedClientHandshakes: 0,
+            }),
+            getActiveConnectionCount: () => 0,
+          } as unknown as TcpTelemetryGateway;
+        }
+        return origCreateGateway(cfg);
+      });
+      await expect(
+        svc.restartListener({
+          host: '127.0.0.1',
+          port: fixedPort,
+          tls: { key: srvKeyPem, cert: srvCert1, requestCert: false },
+        }),
+      ).rejects.toThrow(/Simulated replacement TLS initialization failure/);
+      rollbackSpy.mockRestore();
+      expect(svc.getStatus()).toMatchObject({
+        listening: true,
+        state: 'active',
+        validated: true,
+        operationallyReady: true,
+        tlsEnabled: true,
+        mtlsEnabled: true,
+        port: fixedPort,
+        lastRestartStatus: 'rolled_back',
+      });
+      const postRollbackAck = await connectMtlsAndSend({
+        port: fixedPort,
+        ca: caCert,
+        cert: validCliCert,
+        key: cliKeyPem,
+        timestampMs: Date.now() - 2_000,
+      });
+      expect(postRollbackAck.ack).toBe(1);
+
+      // Existing listener shutdown failure stops restart safely in error state instead of racing port bind
+      const activeGw = (svc as unknown as { gateway: TcpTelemetryGateway }).gateway;
+      const origGwClose = activeGw.close.bind(activeGw);
+      const closeErrSpy = vi
+        .spyOn(activeGw, 'close')
+        .mockRejectedValueOnce(new Error('Simulated socket close EIO'));
+      await expect(
+        svc.restartListener({
+          host: '127.0.0.1',
+          port: fixedPort,
+          tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+        }),
+      ).rejects.toThrow(/Simulated socket close EIO/);
+      closeErrSpy.mockRestore();
+      expect(svc.getStatus()).toMatchObject({
+        listening: false,
+        state: 'error',
+        validated: false,
+        operationallyReady: false,
+        lastRestartStatus: 'failed',
+      });
+      await origGwClose({ drainTimeoutMs: 0 });
+      await svc.restartListener({
+        host: '127.0.0.1',
+        port: fixedPort,
+        tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+      });
+
+      // Concurrent restart requests serialize/reject cleanly without leaving orphaned state
+      let releaseFirstListen!: () => void;
+      const slowGate = new Promise<void>((res) => {
+        releaseFirstListen = res;
+      });
+      let slowCall = 0;
+      const concSpy = vi.spyOn(gwPrivate, 'createGateway').mockImplementation((cfg) => {
+        slowCall += 1;
+        const inner = origCreateGateway(cfg);
+        if (slowCall === 1) {
+          const origListen = inner.listen.bind(inner);
+          inner.listen = async () => {
+            await slowGate;
+            return origListen();
+          };
+        }
+        return inner;
+      });
+      const firstRestart = svc.restartListener({
+        host: '127.0.0.1',
+        port: 0,
+        tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+      });
+      expect(svc.getStatus()).toMatchObject({
+        state: 'restarting',
+        restartInProgress: true,
+        active: false,
+        operationallyReady: false,
+      });
+      await expect(
+        svc.restartListener({
+          host: '127.0.0.1',
+          port: 0,
+          tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+        }),
+      ).rejects.toThrow(/already in progress/i);
+      releaseFirstListen();
+      const afterConcurrent = await firstRestart;
+      concSpy.mockRestore();
+      expect(svc.getStatus()).toMatchObject({
+        listening: true,
+        state: 'active',
+        restartInProgress: false,
+        operationallyReady: true,
+        port: afterConcurrent.port,
+      });
+
+      // Application shutdown during in-flight restart aborts cleanly with zero orphan listeners
+      let releaseShutdownGate!: () => void;
+      const shutdownGate = new Promise<void>((res) => {
+        releaseShutdownGate = res;
+      });
+      const shutdownSpy = vi.spyOn(gwPrivate, 'createGateway').mockImplementation((cfg) => {
+        const inner = origCreateGateway(cfg);
+        const origListen = inner.listen.bind(inner);
+        inner.listen = async () => {
+          await shutdownGate;
+          return origListen();
+        };
+        return inner;
+      });
+      const midShutdownRestart = svc.restartListener({
+        host: '127.0.0.1',
+        port: 0,
+        tls: { key: srvKeyPem2, cert: srvCert2, ca: caCert, requestCert: true },
+      });
+      const destroyPromise = svc.onModuleDestroy();
+      releaseShutdownGate();
+      await expect(midShutdownRestart).rejects.toThrow(/shutting down|shutdown/i);
+      await destroyPromise;
+      shutdownSpy.mockRestore();
+      expect(svc.getStatus()).toMatchObject({
+        listening: false,
+        state: 'disabled',
+        restartInProgress: false,
+        active: false,
+        operationallyReady: false,
       });
     } finally {
       await svc.onModuleDestroy();

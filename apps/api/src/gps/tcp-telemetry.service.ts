@@ -26,8 +26,15 @@ export interface TcpListenerStartConfig {
 export interface TcpTelemetryServiceStatus {
   enabled: boolean;
   configured: boolean;
+  validated: boolean;
+  active: boolean;
+  operationallyReady: boolean;
   listening: boolean;
   state: 'disabled' | 'active' | 'restarting' | 'error';
+  restartInProgress: boolean;
+  lastRestartStatus: 'none' | 'succeeded' | 'rolled_back' | 'failed';
+  restartCount: number;
+  activeConnections: number;
   host: string | null;
   port: number | null;
   tlsEnabled: boolean;
@@ -52,6 +59,12 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
   private gateway: TcpTelemetryGateway | null = null;
   private activeConfig: TcpListenerStartConfig | null = null;
   private state: 'disabled' | 'active' | 'restarting' | 'error' = 'disabled';
+  private validated = false;
+  private restartInFlight = false;
+  private shuttingDown = false;
+  private activeRestartPromise: Promise<{ host: string; port: number }> | null = null;
+  private lastRestartStatus: 'none' | 'succeeded' | 'rolled_back' | 'failed' = 'none';
+  private restartCount = 0;
   private boundHost: string | null = null;
   private boundPort: number | null = null;
   private lastError: string | null = null;
@@ -63,15 +76,22 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit(): Promise<void> {
+    this.shuttingDown = false;
     if (process.env.TCP_INGEST_ENABLED !== 'true') {
       this.state = 'disabled';
+      this.validated = false;
       return;
     }
 
     let listenerConfig: TcpListenerStartConfig;
     try {
       listenerConfig = this.resolveListenerConfigFromEnv();
+      if (listenerConfig.tls) {
+        validateTlsMaterial(listenerConfig.tls);
+      }
+      this.validated = true;
     } catch (error) {
+      this.validated = false;
       this.state = 'error';
       this.lastError = sanitizeConnectionErrorMessage(error);
       throw error;
@@ -167,8 +187,8 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async startListener(config: TcpListenerStartConfig): Promise<{ host: string; port: number }> {
-    const gateway = new TcpTelemetryGateway({
+  private createGateway(config: TcpListenerStartConfig): TcpTelemetryGateway {
+    return new TcpTelemetryGateway({
       host: config.host,
       port: config.port,
       maxConnections: config.maxConnections,
@@ -219,9 +239,25 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
         return outcome.accepted + outcome.duplicates;
       },
     });
+  }
 
+  async startListener(config: TcpListenerStartConfig): Promise<{ host: string; port: number }> {
+    if (this.shuttingDown) {
+      throw new Error('Cannot start TCP telemetry listener while service is shutting down.');
+    }
+    if (config.tls) {
+      validateTlsMaterial(config.tls);
+    }
+    this.validated = true;
+
+    const gateway = this.createGateway(config);
     try {
       const bound = await gateway.listen();
+      if (this.shuttingDown) {
+        await gateway.close({ drainTimeoutMs: 0 }).catch(() => undefined);
+        this.state = 'disabled';
+        throw new Error('TCP telemetry listener start aborted during application shutdown.');
+      }
       this.gateway = gateway;
       this.activeConfig = config;
       this.boundHost = bound.host;
@@ -270,14 +306,32 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Option A controlled listener restart for TLS/mTLS enforcement-policy transitions.
-   * Validates the replacement TLS configuration BEFORE closing the running secure listener,
-   * never falls back to plaintext if replacement fails, and reports failed transitions cleanly.
+   * Serialized controlled restart for TLS/mTLS policy transitions (`AUDIT-NEW-36`):
+   * 1. Pre-validates replacement config + TLS material before modifying any active listener.
+   * 2. Rejects overlapping concurrent restarts and aborts safely on application shutdown.
+   * 3. Uses pre-bind overlap (`listen()` replacement before closing prior listener) when target
+   *    address/port differs or `port === 0`, preserving the active listener with zero drop if bind fails.
+   * 4. On same fixed `host:port` where socket rebind is mutually exclusive, drains/closes prior
+   *    listener cleanly and attempts automatic rollback to `previousConfig` if replacement bind fails.
    */
-  async restartListener(nextConfigOverride?: Partial<TcpListenerStartConfig>): Promise<{ host: string; port: number }> {
-    const base = this.activeConfig ?? {
-      host: this.boundHost ?? '127.0.0.1',
-      port: this.boundPort ?? 0,
+  async restartListener(
+    nextConfigOverride?: Partial<TcpListenerStartConfig>,
+    options?: { drainTimeoutMs?: number },
+  ): Promise<{ host: string; port: number }> {
+    if (this.shuttingDown) {
+      throw new Error('Cannot restart TCP telemetry listener while service is shutting down.');
+    }
+    if (this.restartInFlight) {
+      throw new Error('TCP telemetry listener restart already in progress.');
+    }
+
+    const previous = this.gateway;
+    const previousConfig = this.activeConfig;
+    const previousHost = this.boundHost;
+    const previousPort = this.boundPort;
+    const base = previousConfig ?? {
+      host: previousHost ?? '127.0.0.1',
+      port: previousPort ?? 0,
     };
     const candidate: TcpListenerStartConfig = {
       ...base,
@@ -291,30 +345,176 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
         validateTlsMaterial(candidate.tls);
       }
     } catch (error) {
+      this.lastRestartStatus = 'failed';
       this.lastError = sanitizeConnectionErrorMessage(error);
       if (!this.gateway) {
+        this.validated = false;
         this.state = 'error';
       }
       throw error;
     }
 
-    const previous = this.gateway;
+    this.restartInFlight = true;
+    const restartPromise = this.executeRestartTransition(
+      candidate,
+      previous,
+      previousConfig,
+      previousHost,
+      previousPort,
+      options?.drainTimeoutMs ?? 150,
+    );
+    this.activeRestartPromise = restartPromise;
+    try {
+      return await restartPromise;
+    } finally {
+      this.restartInFlight = false;
+      if (this.activeRestartPromise === restartPromise) {
+        this.activeRestartPromise = null;
+      }
+    }
+  }
+
+  private async executeRestartTransition(
+    candidate: TcpListenerStartConfig,
+    previous: TcpTelemetryGateway | null,
+    previousConfig: TcpListenerStartConfig | null,
+    previousHost: string | null,
+    previousPort: number | null,
+    drainTimeoutMs: number,
+  ): Promise<{ host: string; port: number }> {
+    const canPreBindOverlap = Boolean(
+      previous &&
+        (candidate.port === 0 ||
+          candidate.host !== previousHost ||
+          candidate.port !== previousPort),
+    );
+
     this.state = 'restarting';
+
+    if (canPreBindOverlap && previous) {
+      const replacement = this.createGateway(candidate);
+      let bound: { host: string; port: number };
+      try {
+        bound = await replacement.listen();
+      } catch (error) {
+        await replacement.close({ drainTimeoutMs: 0 }).catch(() => undefined);
+        const msg = sanitizeConnectionErrorMessage(error);
+        this.lastRestartStatus = 'failed';
+        this.lastError = msg;
+        if (!this.shuttingDown) {
+          this.state = 'active';
+          this.validated = true;
+        } else {
+          this.gateway = null;
+          this.boundHost = null;
+          this.boundPort = null;
+          this.state = 'disabled';
+          await previous.close({ drainTimeoutMs: 0 }).catch(() => undefined);
+        }
+        throw error;
+      }
+
+      if (this.shuttingDown) {
+        await replacement.close({ drainTimeoutMs: 0 }).catch(() => undefined);
+        await previous.close({ drainTimeoutMs: 0 }).catch(() => undefined);
+        this.gateway = null;
+        this.boundHost = null;
+        this.boundPort = null;
+        this.state = 'disabled';
+        throw new Error('TCP telemetry listener restart aborted during application shutdown.');
+      }
+
+      this.gateway = replacement;
+      this.activeConfig = candidate;
+      this.boundHost = bound.host;
+      this.boundPort = bound.port;
+      this.state = 'active';
+      this.validated = true;
+      this.lastRestartStatus = 'succeeded';
+      this.restartCount += 1;
+      this.lastError = null;
+      this.logger.log(`TCP telemetry listener restarted via overlap bind on ${bound.host}:${bound.port}`);
+
+      try {
+        await previous.close({ drainTimeoutMs });
+      } catch (closeErr) {
+        this.logger.warn(
+          `Previous TCP telemetry listener closed with error after overlap swap: ${sanitizeConnectionErrorMessage(closeErr)}`,
+        );
+      }
+      return bound;
+    }
+
     if (previous) {
       this.gateway = null;
       this.boundHost = null;
       this.boundPort = null;
-      await previous.close();
+      try {
+        await previous.close({ drainTimeoutMs });
+      } catch (closeErr) {
+        this.validated = false;
+        this.state = 'error';
+        this.lastRestartStatus = 'failed';
+        this.lastError = `Failed to close previous TCP telemetry listener: ${sanitizeConnectionErrorMessage(closeErr)}`;
+        throw closeErr;
+      }
     }
 
-    return this.startListener(candidate);
+    if (this.shuttingDown) {
+      this.state = 'disabled';
+      throw new Error('TCP telemetry listener restart aborted during application shutdown.');
+    }
+
+    try {
+      const bound = await this.startListener(candidate);
+      this.lastRestartStatus = 'succeeded';
+      this.restartCount += 1;
+      return bound;
+    } catch (startErr) {
+      const startMsg = sanitizeConnectionErrorMessage(startErr);
+      if (previous && previousConfig && !this.shuttingDown) {
+        try {
+          const rollbackGateway = this.createGateway(previousConfig);
+          const restored = await rollbackGateway.listen();
+          this.gateway = rollbackGateway;
+          this.activeConfig = previousConfig;
+          this.boundHost = restored.host;
+          this.boundPort = restored.port;
+          this.state = 'active';
+          this.validated = true;
+          this.lastRestartStatus = 'rolled_back';
+          this.lastError = `Restart failed (${startMsg}); rolled back to previous secure listener.`;
+          this.logger.warn(this.lastError);
+        } catch (rollbackErr) {
+          this.gateway = null;
+          this.boundHost = null;
+          this.boundPort = null;
+          this.validated = false;
+          this.state = 'error';
+          this.lastRestartStatus = 'failed';
+          this.lastError = `Restart failed (${startMsg}); rollback also failed (${sanitizeConnectionErrorMessage(rollbackErr)}).`;
+        }
+      } else {
+        this.validated = false;
+        this.lastRestartStatus = 'failed';
+        this.lastError = startMsg;
+      }
+      throw startErr;
+    }
   }
 
   /**
-   * Option A controlled restart driven by updated `TCP_INGEST_*` environment configuration.
+   * Controlled restart driven by updated `TCP_INGEST_*` environment configuration.
    * Validates replacement env + TLS files before touching the currently running listener.
    */
-  async restartFromEnv(): Promise<{ host: string; port: number }> {
+  async restartFromEnv(options?: { drainTimeoutMs?: number }): Promise<{ host: string; port: number }> {
+    if (this.shuttingDown) {
+      throw new Error('Cannot restart TCP telemetry listener while service is shutting down.');
+    }
+    if (this.restartInFlight) {
+      throw new Error('TCP telemetry listener restart already in progress.');
+    }
+
     let candidate: TcpListenerStartConfig;
     try {
       candidate = this.resolveListenerConfigFromEnv();
@@ -322,13 +522,15 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
         validateTlsMaterial(candidate.tls);
       }
     } catch (error) {
+      this.lastRestartStatus = 'failed';
       this.lastError = sanitizeConnectionErrorMessage(error);
       if (!this.gateway) {
+        this.validated = false;
         this.state = 'error';
       }
       throw error;
     }
-    return this.restartListener(candidate);
+    return this.restartListener(candidate, options);
   }
 
   getStatus(): TcpTelemetryServiceStatus {
@@ -343,16 +545,37 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       rejectedClientHandshakes: 0,
     };
     const enabled = process.env.TCP_INGEST_ENABLED === 'true';
+    const listening = this.gateway !== null;
+    const active = listening && this.state === 'active';
+    const mtlsConfigured = process.env.TCP_INGEST_MTLS_REQUIRED === 'true';
+    const policySynchronized = !mtlsConfigured || tlsMeta.mtlsEnabled;
+    const certNotExpired =
+      !tlsMeta.tlsEnabled ||
+      (tlsMeta.certExpiresAt !== null && Date.parse(tlsMeta.certExpiresAt) > Date.now());
+    const operationallyReady =
+      active &&
+      this.validated &&
+      policySynchronized &&
+      certNotExpired &&
+      tlsMeta.lastRotationStatus !== 'failed';
+
     return {
       enabled,
       configured: enabled,
-      listening: this.gateway !== null,
+      validated: this.validated,
+      active,
+      operationallyReady,
+      listening,
       state: this.state,
+      restartInProgress: this.restartInFlight,
+      lastRestartStatus: this.lastRestartStatus,
+      restartCount: this.restartCount,
+      activeConnections: this.gateway?.getActiveConnectionCount() ?? 0,
       host: this.boundHost,
       port: this.boundPort,
       tlsEnabled: tlsMeta.tlsEnabled,
       mtlsEnabled: tlsMeta.mtlsEnabled,
-      mtlsConfigured: process.env.TCP_INGEST_MTLS_REQUIRED === 'true',
+      mtlsConfigured,
       tlsCertExpiresAt: tlsMeta.certExpiresAt,
       tlsCertFingerprint256: tlsMeta.certFingerprint256,
       lastTlsRotationStatus: tlsMeta.lastRotationStatus,
@@ -363,7 +586,14 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    if (!this.gateway) return;
+    this.shuttingDown = true;
+    if (this.activeRestartPromise) {
+      await Promise.allSettled([this.activeRestartPromise]);
+    }
+    if (!this.gateway) {
+      this.state = 'disabled';
+      return;
+    }
     const active = this.gateway;
     this.gateway = null;
     this.boundHost = null;

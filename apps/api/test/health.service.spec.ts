@@ -271,8 +271,10 @@ describe('HealthService & Worker Runtime Readiness Monitoring (D1-AUDIT-01)', ()
     expect(healthyRes.tcpIngest).toMatchObject({
       status: 'active',
       configured: true,
+      validated: true,
       active: true,
       verified: true,
+      operationallyReady: true,
       policySynchronized: true,
       tlsEnabled: true,
       mtlsEnabled: true,
@@ -284,8 +286,10 @@ describe('HealthService & Worker Runtime Readiness Monitoring (D1-AUDIT-01)', ()
       getStatus: vi.fn().mockReturnValue({
         enabled: true,
         configured: true,
+        validated: true,
         listening: true,
         state: 'active',
+        lastRestartStatus: 'none',
         host: '127.0.0.1',
         port: 5027,
         tlsEnabled: true,
@@ -314,11 +318,108 @@ describe('HealthService & Worker Runtime Readiness Monitoring (D1-AUDIT-01)', ()
     ).getReadiness();
     expect(driftedStatus.tcpIngest).toMatchObject({
       status: 'active',
+      validated: true,
       active: true,
       verified: false,
+      operationallyReady: false,
       policySynchronized: false,
       mtlsEnabled: false,
       mtlsConfigured: true,
+    });
+
+    // Restarting state surfaces 'restarting' + operationallyReady=false -> HTTP 503 degraded
+    const restartingTcp = {
+      getStatus: vi.fn().mockReturnValue({
+        enabled: true,
+        configured: true,
+        validated: true,
+        active: false,
+        operationallyReady: false,
+        listening: false,
+        state: 'restarting',
+        lastRestartStatus: 'none',
+        tlsEnabled: false,
+        mtlsEnabled: false,
+        mtlsConfigured: true,
+        tlsCertExpiresAt: null,
+        tlsCertFingerprint256: null,
+        lastTlsRotationStatus: 'none',
+        lastClientError: null,
+        rejectedClientHandshakes: 0,
+        lastError: null,
+      }),
+    };
+    const restartingCtrl = new HealthController(
+      new HealthService(readyDb, undefined, undefined, undefined, undefined, undefined, restartingTcp as never),
+    );
+    await expect(restartingCtrl.getReadiness()).rejects.toThrow(ServiceUnavailableException);
+    const restartingStatus = await new HealthService(
+      readyDb,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      restartingTcp as never,
+    ).getReadiness();
+    expect(restartingStatus.tcpIngest).toMatchObject({
+      status: 'restarting',
+      configured: true,
+      validated: true,
+      active: false,
+      operationallyReady: false,
+    });
+
+    // Failed restart state surfaces 'unavailable' + validated=false -> HTTP 503 degraded
+    const failedRestartTcp = {
+      getStatus: vi.fn().mockReturnValue({
+        enabled: true,
+        configured: true,
+        validated: false,
+        active: false,
+        operationallyReady: false,
+        listening: false,
+        state: 'error',
+        lastRestartStatus: 'failed',
+        tlsEnabled: false,
+        mtlsEnabled: false,
+        mtlsConfigured: true,
+        tlsCertExpiresAt: null,
+        tlsCertFingerprint256: null,
+        lastTlsRotationStatus: 'none',
+        lastClientError: null,
+        rejectedClientHandshakes: 0,
+        lastError: 'listen EADDRINUSE',
+      }),
+    };
+    const failedCtrl = new HealthController(
+      new HealthService(readyDb, undefined, undefined, undefined, undefined, undefined, failedRestartTcp as never),
+    );
+    await expect(failedCtrl.getReadiness()).rejects.toThrow(ServiceUnavailableException);
+
+    // BullMQ Redis outage marks tcpIngest operationallyReady=false even while socket stays bound
+    const downRedis = {
+      getConfig: vi.fn().mockReturnValue({ driver: 'bullmq', workersEnabled: false }),
+      ping: vi.fn().mockResolvedValue({ configured: true, driver: 'bullmq', healthy: false }),
+    } as unknown as RedisService;
+    const bullmqOutageHealth = new HealthService(
+      readyDb,
+      downRedis,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      activeVerifiedTcp as never,
+    );
+    const bullmqOutageRes = await bullmqOutageHealth.getReadiness();
+    expect(bullmqOutageRes.status).toBe('degraded');
+    expect(bullmqOutageRes.tcpIngest).toMatchObject({
+      status: 'active',
+      configured: true,
+      validated: true,
+      active: true,
+      verified: true,
+      operationallyReady: false,
     });
   });
 });

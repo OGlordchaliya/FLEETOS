@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import {
   BadRequestException,
   type ExecutionContext,
@@ -38,6 +39,7 @@ import { HealthService } from '../../src/health/health.service';
 import type { PrismaService } from '../../src/prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.worker';
 import {
+  closeBullMqResourceSafely,
   redactConnectionUrl,
   resolveQueueRuntimeConfig,
   sanitizeConnectionErrorMessage,
@@ -1130,8 +1132,34 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
 
         await worker.onModuleDestroy();
         await queueService.onModuleDestroy();
+        // Repeated idempotent shutdown calls must never throw or leak error listeners
+        await worker.onModuleDestroy();
+        await queueService.onModuleDestroy();
         await downRedis.onModuleDestroy();
       }
+
+      // Verify closeBullMqResourceSafely restores removeAllListeners and keeps listener count bounded on repeated close calls
+      const fakeConn = new EventEmitter() as EventEmitter & {
+        initializing?: Promise<unknown>;
+        _client?: EventEmitter;
+      };
+      const fakeClient = new EventEmitter();
+      fakeConn._client = fakeClient;
+      fakeConn.initializing = Promise.reject(new Error('late init failure'));
+      const origRemoveAll = fakeConn.removeAllListeners;
+      const fakeQueue = Object.assign(new EventEmitter(), {
+        connection: fakeConn,
+        close: vi.fn(async () => {
+          fakeConn.removeAllListeners();
+        }),
+      });
+      await closeBullMqResourceSafely(fakeQueue);
+      await closeBullMqResourceSafely(fakeQueue);
+      await closeBullMqResourceSafely(fakeQueue);
+      expect(fakeConn.removeAllListeners).toBe(origRemoveAll);
+      expect(fakeConn.listenerCount('error')).toBeLessThanOrEqual(1);
+      expect(fakeClient.listenerCount('error')).toBeLessThanOrEqual(1);
+      expect(fakeQueue.listenerCount('error')).toBeLessThanOrEqual(1);
 
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(unhandled).toEqual([]);
