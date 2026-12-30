@@ -266,7 +266,11 @@ export class GeotabGpsAdapter implements GpsProviderAdapter {
   }
 
   private resolveServerBase(server: string | undefined): string {
-    return assertAllowedOemBaseUrl(server || DEFAULT_GEOTAB_SERVER, {
+    const cleaned = (server || DEFAULT_GEOTAB_SERVER)
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\/apiv1$/i, '');
+    return assertAllowedOemBaseUrl(cleaned || DEFAULT_GEOTAB_SERVER, {
       allowInsecureLoopback: this.clientOptions.allowInsecureLoopback,
       allowedHostSuffixes: GEOTAB_ALLOWED_HOST_SUFFIXES,
     });

@@ -20,6 +20,9 @@ export function validateTelemetryReading(
   if (!reading.deviceIdentifier || reading.deviceIdentifier.trim().length === 0) {
     return { valid: false, reason: 'Missing deviceIdentifier' };
   }
+  if (reading.deviceIdentifier.trim().length > 120) {
+    return { valid: false, reason: 'deviceIdentifier exceeds maximum length of 120 characters' };
+  }
 
   if (
     !Number.isFinite(reading.latitude) ||
@@ -50,6 +53,30 @@ export function validateTelemetryReading(
     return { valid: false, reason: 'Invalid fuelLevelPct (expected 0..100)' };
   }
 
+  if (
+    reading.heading !== undefined &&
+    reading.heading !== null &&
+    (!Number.isFinite(reading.heading) || reading.heading < 0 || reading.heading > 360)
+  ) {
+    return { valid: false, reason: 'Invalid heading (expected 0..360)' };
+  }
+
+  if (
+    reading.odometerKm !== undefined &&
+    reading.odometerKm !== null &&
+    (!Number.isFinite(reading.odometerKm) || reading.odometerKm < 0)
+  ) {
+    return { valid: false, reason: 'Invalid odometerKm (expected non-negative value)' };
+  }
+
+  if (
+    reading.accuracyMeters !== undefined &&
+    reading.accuracyMeters !== null &&
+    (!Number.isFinite(reading.accuracyMeters) || reading.accuracyMeters < 0)
+  ) {
+    return { valid: false, reason: 'Invalid accuracyMeters (expected non-negative value)' };
+  }
+
   if (reading.sensors !== undefined && reading.sensors !== null) {
     if (typeof reading.sensors !== 'object' || Array.isArray(reading.sensors)) {
       return { valid: false, reason: 'Sensors metadata must be a key-value map' };
@@ -76,6 +103,13 @@ export function validateTelemetryReading(
   const recordedAtDate = new Date(reading.recordedAt);
   if (Number.isNaN(recordedAtDate.getTime())) {
     return { valid: false, reason: 'Invalid recordedAt timestamp' };
+  }
+
+  if (recordedAtDate.getUTCFullYear() < 2000) {
+    return {
+      valid: false,
+      reason: 'Telemetry timestamp precedes minimum operational year (2000)',
+    };
   }
 
   if (recordedAtDate.getTime() > now.getTime() + MAX_FUTURE_SKEW_MS) {

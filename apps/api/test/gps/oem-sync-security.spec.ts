@@ -515,4 +515,82 @@ describe('Phase D Stage 2 OEM Sync Tenant Isolation, Secret Scrubbing & Quota Se
       sessionId: renewedSession,
     });
   });
+
+  it('prevents concurrent overlapping syncIntegrationTelemetry calls per integration and verifies SAMSARA webhookSecretHash drift', async () => {
+    const base64Secret = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8').toString('base64');
+    const driftedConfig = {
+      id: cfgA,
+      organizationId: orgA,
+      name: 'Samsara Dual Check',
+      status: 'ACTIVE',
+      ownershipMode: 'CUSTOMER_OWNED',
+      lastSyncedAt: null,
+      createdAt: new Date('2026-12-20T00:00:00Z'),
+      webhookSecretHash: 'wrong-drifted-hash',
+      credentialsEncrypted: encryption.encryptSecret(
+        JSON.stringify({
+          apiToken: 'samsara_token_123456789012',
+          webhookSecret: base64Secret,
+        }),
+        `${orgA}:SAMSARA`,
+      ),
+      syncCursorJson: null,
+      provider: { code: 'SAMSARA', name: 'Samsara', integrationMode: GpsIntegrationMode.OEM_TELEMATICS, isActive: true },
+    };
+
+    let releaseSlowPoll!: () => void;
+    const pollGate = new Promise<void>((res) => {
+      releaseSlowPoll = res;
+    });
+
+    const prismaConcurrent = {
+      runInTenantTransaction: vi.fn((_o: string, fn: (t: unknown) => Promise<unknown>) =>
+        fn({
+          integrationConfig: {
+            findFirst: vi.fn().mockResolvedValue(driftedConfig),
+            update: vi.fn().mockResolvedValue({}),
+          },
+          auditLog: {
+            findMany: vi.fn().mockResolvedValue([]),
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const gpsConcurrent = new GpsService(
+      prismaConcurrent,
+      encryption,
+      {} as EntitlementService,
+      { record: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService,
+      { processReadings: vi.fn().mockResolvedValue({ accepted: 0, duplicates: 0, rejected: 0, telemetry: [] }) } as unknown as TelemetryProcessorService,
+    );
+
+    const reg = (gpsConcurrent as unknown as { adapterRegistry: { get: (c: string) => Record<string, unknown> } }).adapterRegistry;
+    const samsaraAdapter = reg.get('SAMSARA') as {
+      checkAccountHealth: () => Promise<unknown>;
+      pollDevicesWithCursor: () => Promise<unknown>;
+    };
+    vi.spyOn(samsaraAdapter, 'checkAccountHealth').mockResolvedValue({ healthy: true, detail: 'OK' });
+
+    const verifyDrifted = await gpsConcurrent.verifyIntegration(authA, cfgA);
+    expect(verifyDrifted.verified).toBe(false);
+    expect(verifyDrifted.connectionStatus).toBe('FAILED');
+    expect(verifyDrifted.detail).toContain('webhook secret hash mismatch');
+
+    vi.spyOn(samsaraAdapter, 'pollDevicesWithCursor').mockImplementation(async () => {
+      await pollGate;
+      return { readings: [], nextCursor: { endCursor: 'c2' }, pagesFetched: 1 };
+    });
+
+    const firstSync = gpsConcurrent.syncIntegrationTelemetry(authA, cfgA);
+    await expect(gpsConcurrent.syncIntegrationTelemetry(authA, cfgA)).rejects.toThrow(
+      /already in progress/i,
+    );
+    releaseSlowPoll();
+    await expect(firstSync).resolves.toMatchObject({ integrationId: cfgA, cursorUpdated: true });
+    // After first sync completes cleanly, subsequent syncs are allowed again
+    await expect(gpsConcurrent.syncIntegrationTelemetry(authA, cfgA)).resolves.toMatchObject({
+      integrationId: cfgA,
+    });
+  });
 });

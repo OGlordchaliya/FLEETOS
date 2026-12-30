@@ -1169,4 +1169,89 @@ describe('Phase D Stage 1 — Queues, Redis Config, Adapter Capabilities & Sweep
       process.off('uncaughtException', onUncaught);
     }
   });
+
+  it('serializes concurrent onModuleDestroy/closeRedisClients teardowns and verifies BullMQ v5 / ioredis v5 compatibility contract', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const apiPkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    expect(apiPkg.dependencies['bullmq']).toMatch(/^\^?5\./);
+    expect(apiPkg.dependencies['ioredis']).toMatch(/^\^?5\./);
+
+    // 1. Concurrent TelemetryIngestWorker.onModuleDestroy calls await the exact same in-flight close
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((res) => {
+      releaseClose = res;
+    });
+    const slowCloseFn = vi.fn(async () => {
+      await closeGate;
+    });
+    const disabledRedis = new RedisService({
+      ...resolveQueueRuntimeConfig(),
+      driver: 'inline',
+      redisUrl: null,
+      workersEnabled: false,
+    });
+    const qSvc = new TelemetryQueueService({} as PrismaService, {} as AuditService, disabledRedis);
+    const worker = new TelemetryIngestWorker(
+      disabledRedis,
+      {} as TelemetryProcessorService,
+      qSvc,
+    );
+    (worker as unknown as { worker: unknown }).worker = Object.assign(new EventEmitter(), {
+      close: slowCloseFn,
+      connection: { status: 'ready', removeAllListeners: vi.fn(), quit: vi.fn().mockResolvedValue('OK') },
+    });
+
+    const p1 = worker.onModuleDestroy();
+    const p2 = worker.onModuleDestroy();
+    let secondSettledEarly = false;
+    void p2.then(() => {
+      secondSettledEarly = true;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(secondSettledEarly).toBe(false);
+    releaseClose();
+    await Promise.all([p1, p2]);
+    expect(slowCloseFn).toHaveBeenCalledTimes(1);
+
+    // 2. Concurrent MaintenanceSweeperWorker, TelemetryQueueService, RedisService, & RedisIoAdapter teardowns
+    const sweeperClose = vi.fn().mockResolvedValue(undefined);
+    const sweeper = new MaintenanceSweeperWorker(
+      disabledRedis,
+      {} as PrismaService,
+      {} as AlertsService,
+      {} as AuditService,
+    );
+    (sweeper as unknown as { worker: unknown }).worker = Object.assign(new EventEmitter(), {
+      close: sweeperClose,
+    });
+    await Promise.all([sweeper.onModuleDestroy(), sweeper.onModuleDestroy()]);
+    expect(sweeperClose).toHaveBeenCalledTimes(1);
+
+    const queueClose = vi.fn().mockResolvedValue(undefined);
+    (qSvc as unknown as { ingestQueue: unknown }).ingestQueue = Object.assign(new EventEmitter(), {
+      close: queueClose,
+    });
+    await Promise.all([qSvc.onModuleDestroy(), qSvc.onModuleDestroy()]);
+    expect(queueClose).toHaveBeenCalledTimes(1);
+
+    const redisClientQuit = vi.fn().mockResolvedValue('OK');
+    (disabledRedis as unknown as { managedClients: Set<unknown> }).managedClients.add({
+      status: 'ready',
+      quit: redisClientQuit,
+      disconnect: vi.fn(),
+    });
+    await Promise.all([disabledRedis.onModuleDestroy(), disabledRedis.onModuleDestroy()]);
+    expect(redisClientQuit).toHaveBeenCalledTimes(1);
+
+    const adapter = new RedisIoAdapter({} as never, disabledRedis);
+    expect(adapter.getStatus()).toMatchObject({
+      configured: false,
+      connected: false,
+      mode: 'memory-fallback',
+    });
+    await Promise.all([adapter.closeRedisClients(), adapter.closeRedisClients()]);
+  });
 });

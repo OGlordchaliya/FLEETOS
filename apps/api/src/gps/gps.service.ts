@@ -91,6 +91,7 @@ import {
 export class GpsService {
   private readonly adapterRegistry = createDefaultGpsAdapterRegistry();
   private readonly protocolRegistry = createDefaultProtocolAdapterRegistry();
+  private readonly activeSyncConfigs = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -572,7 +573,12 @@ export class GpsService {
           const parsed = JSON.parse(decryptedRaw) as Record<string, unknown>;
           const normalized = this.normalizeAdapterCredentials(adapter, parsed);
 
-          if (adapter.supportsWebhook && !adapter.supportsPolling) {
+          if (
+            adapter.supportsWebhook &&
+            (!adapter.supportsPolling ||
+              Boolean(normalized['webhookSecret']) ||
+              Boolean(row.webhookSecretHash))
+          ) {
             const secret = normalized['webhookSecret'];
             const expectedHash = secret
               ? this.encryptionService.hashOpaqueToken(secret)
@@ -589,7 +595,8 @@ export class GpsService {
               credentialCheckError =
                 'Stored webhook secret hash mismatch; rotate webhook credentials to restore verification.';
             }
-          } else if (adapter.supportsPolling && typeof adapter.checkAccountHealth === 'function') {
+          }
+          if (adapter.supportsPolling && typeof adapter.checkAccountHealth === 'function') {
             const health = await adapter.checkAccountHealth(normalized);
             if (health.updatedCredentials) {
               await tx.integrationConfig.update({
@@ -604,7 +611,7 @@ export class GpsService {
             }
             if (health.healthy) {
               pollingHealth = { healthy: true, detail: health.detail };
-            } else {
+            } else if (!credentialCheckError) {
               credentialCheckError =
                 health.detail ?? 'Live provider connectivity verification failed.';
             }
@@ -1145,6 +1152,16 @@ export class GpsService {
       outcome = await this.prisma.runInTenantTransaction(
         integration.organizationId,
         async (tx) => {
+          if (typeof tx.organization?.findUnique === 'function') {
+            const org = await tx.organization.findUnique({
+              where: { id: integration.organizationId },
+              select: { status: true },
+            });
+            if (org?.status === 'SUSPENDED') {
+              throw new ForbiddenException('Organization is suspended.');
+            }
+          }
+
           const receipt = await tx.webhookReceipt.create({
             data: {
               organizationId: integration.organizationId,
@@ -1494,169 +1511,179 @@ export class GpsService {
     auth: AuthContext,
     integrationId: string,
   ): Promise<GpsProviderSyncResultView> {
-    const config = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) =>
-      tx.integrationConfig.findFirst({
-        where: { id: integrationId, organizationId: auth.organizationId },
-        include: { provider: true },
-      }),
-    );
-    if (!config) {
-      throw new NotFoundException('Integration configuration not found.');
-    }
-    if (config.status !== 'ACTIVE') {
-      throw new BadRequestException(`Integration is ${config.status}; activate it before syncing.`);
-    }
-
-    const adapter = this.adapterRegistry.get(config.provider.code);
-    if (!adapter.supportsPolling || typeof adapter.pollDevicesWithCursor !== 'function') {
-      throw new BadRequestException(
-        `GPS provider ${config.provider.code} does not support cursor-based telemetry polling.`,
+    if (this.activeSyncConfigs.has(integrationId)) {
+      throw new ConflictException(
+        'Telemetry synchronization is already in progress for this integration.',
       );
     }
-
-    const decrypted = JSON.parse(
-      this.encryptionService.decryptSecret(
-        config.credentialsEncrypted,
-        `${auth.organizationId}:${config.provider.code}`,
-      ),
-    ) as Record<string, unknown>;
-
-    const rawCursor =
-      config.syncCursorJson && typeof config.syncCursorJson === 'object' && !Array.isArray(config.syncCursorJson)
-        ? (config.syncCursorJson as Record<string, unknown>)
-        : null;
-
-    const pollOutcome = await adapter.pollDevicesWithCursor({
-      organizationId: auth.organizationId,
-      integrationConfigId: config.id,
-      credentials: decrypted,
-      cursor: rawCursor,
-    });
-
-    let ingestOutcome;
+    this.activeSyncConfigs.add(integrationId);
     try {
-      ingestOutcome =
-        pollOutcome.readings.length > 0
-          ? await this.telemetryProcessor.processReadings(
-              auth.organizationId,
-              config.id,
-              pollOutcome.readings,
-            )
-          : { accepted: 0, duplicates: 0, rejected: 0, telemetry: [] };
-    } catch (error) {
-      if (pollOutcome.updatedCredentials) {
-        try {
-          await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-            await tx.integrationConfig.update({
-              where: { id: config.id },
-              data: {
-                credentialsEncrypted: this.encryptionService.encryptSecret(
-                  JSON.stringify(pollOutcome.updatedCredentials),
-                  `${auth.organizationId}:${config.provider.code}`,
-                ),
-              },
-            });
-          });
-        } catch {
-          // Preserve original telemetry ingestion failure.
-        }
+      const config = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) =>
+        tx.integrationConfig.findFirst({
+          where: { id: integrationId, organizationId: auth.organizationId },
+          include: { provider: true },
+        }),
+      );
+      if (!config) {
+        throw new NotFoundException('Integration configuration not found.');
       }
-      throw error;
-    }
-
-    const syncedAt = new Date();
-    const shouldAdvanceCursor =
-      pollOutcome.readings.length === 0 ||
-      ingestOutcome.accepted > 0 ||
-      ingestOutcome.duplicates > 0;
-    const safeCursor: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(pollOutcome.nextCursor)) {
-      if (/secret|token|password|session/i.test(k)) continue;
-      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null) {
-        safeCursor[k] = v;
+      if (config.status !== 'ACTIVE') {
+        throw new BadRequestException(`Integration is ${config.status}; activate it before syncing.`);
       }
-    }
 
-    const effectiveLastSyncedAt = shouldAdvanceCursor
-      ? syncedAt
-      : config.lastSyncedAt ?? null;
-    const cursorUpdated = shouldAdvanceCursor && Object.keys(safeCursor).length > 0;
+      const adapter = this.adapterRegistry.get(config.provider.code);
+      if (!adapter.supportsPolling || typeof adapter.pollDevicesWithCursor !== 'function') {
+        throw new BadRequestException(
+          `GPS provider ${config.provider.code} does not support cursor-based telemetry polling.`,
+        );
+      }
 
-    if (shouldAdvanceCursor || pollOutcome.updatedCredentials) {
-      await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-        await tx.integrationConfig.update({
-          where: { id: config.id },
-          data: {
-            ...(shouldAdvanceCursor
-              ? {
-                  lastSyncedAt: syncedAt,
-                  syncCursorJson: safeCursor as unknown as object,
-                }
-              : {}),
-            ...(pollOutcome.updatedCredentials
-              ? {
+      const decrypted = JSON.parse(
+        this.encryptionService.decryptSecret(
+          config.credentialsEncrypted,
+          `${auth.organizationId}:${config.provider.code}`,
+        ),
+      ) as Record<string, unknown>;
+
+      const rawCursor =
+        config.syncCursorJson && typeof config.syncCursorJson === 'object' && !Array.isArray(config.syncCursorJson)
+          ? (config.syncCursorJson as Record<string, unknown>)
+          : null;
+
+      const pollOutcome = await adapter.pollDevicesWithCursor({
+        organizationId: auth.organizationId,
+        integrationConfigId: config.id,
+        credentials: decrypted,
+        cursor: rawCursor,
+      });
+
+      let ingestOutcome;
+      try {
+        ingestOutcome =
+          pollOutcome.readings.length > 0
+            ? await this.telemetryProcessor.processReadings(
+                auth.organizationId,
+                config.id,
+                pollOutcome.readings,
+              )
+            : { accepted: 0, duplicates: 0, rejected: 0, telemetry: [] };
+      } catch (error) {
+        if (pollOutcome.updatedCredentials) {
+          try {
+            await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+              await tx.integrationConfig.update({
+                where: { id: config.id },
+                data: {
                   credentialsEncrypted: this.encryptionService.encryptSecret(
                     JSON.stringify(pollOutcome.updatedCredentials),
                     `${auth.organizationId}:${config.provider.code}`,
                   ),
-                }
-              : {}),
-          },
+                },
+              });
+            });
+          } catch {
+            // Preserve original telemetry ingestion failure.
+          }
+        }
+        throw error;
+      }
+
+      const syncedAt = new Date();
+      const shouldAdvanceCursor =
+        pollOutcome.readings.length === 0 ||
+        ingestOutcome.accepted > 0 ||
+        ingestOutcome.duplicates > 0;
+      const safeCursor: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(pollOutcome.nextCursor)) {
+        if (/secret|token|password|session/i.test(k)) continue;
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null) {
+          safeCursor[k] = v;
+        }
+      }
+
+      const effectiveLastSyncedAt = shouldAdvanceCursor
+        ? syncedAt
+        : config.lastSyncedAt ?? null;
+      const cursorUpdated = shouldAdvanceCursor && Object.keys(safeCursor).length > 0;
+
+      if (shouldAdvanceCursor || pollOutcome.updatedCredentials) {
+        await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+          await tx.integrationConfig.update({
+            where: { id: config.id },
+            data: {
+              ...(shouldAdvanceCursor
+                ? {
+                    lastSyncedAt: syncedAt,
+                    syncCursorJson: safeCursor as unknown as object,
+                  }
+                : {}),
+              ...(pollOutcome.updatedCredentials
+                ? {
+                    credentialsEncrypted: this.encryptionService.encryptSecret(
+                      JSON.stringify(pollOutcome.updatedCredentials),
+                      `${auth.organizationId}:${config.provider.code}`,
+                    ),
+                  }
+                : {}),
+            },
+          });
+
+          await this.auditService.record(
+            {
+              organizationId: auth.organizationId,
+              actorUserId: auth.userId,
+              action: 'GPS_INTEGRATION_SYNCED',
+              resourceType: 'IntegrationConfig',
+              resourceId: config.id,
+              metadata: {
+                providerCode: config.provider.code,
+                accepted: ingestOutcome.accepted,
+                duplicates: ingestOutcome.duplicates,
+                rejected: ingestOutcome.rejected,
+                pagesFetched: pollOutcome.pagesFetched,
+                cursorUpdated,
+                sessionRefreshed: Boolean(pollOutcome.updatedCredentials),
+              },
+            },
+            tx,
+          );
         });
+      } else {
+        await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+          await this.auditService.record(
+            {
+              organizationId: auth.organizationId,
+              actorUserId: auth.userId,
+              action: 'GPS_INTEGRATION_SYNCED',
+              resourceType: 'IntegrationConfig',
+              resourceId: config.id,
+              metadata: {
+                providerCode: config.provider.code,
+                accepted: ingestOutcome.accepted,
+                duplicates: ingestOutcome.duplicates,
+                rejected: ingestOutcome.rejected,
+                pagesFetched: pollOutcome.pagesFetched,
+                cursorUpdated: false,
+                sessionRefreshed: false,
+              },
+            },
+            tx,
+          );
+        });
+      }
 
-        await this.auditService.record(
-          {
-            organizationId: auth.organizationId,
-            actorUserId: auth.userId,
-            action: 'GPS_INTEGRATION_SYNCED',
-            resourceType: 'IntegrationConfig',
-            resourceId: config.id,
-            metadata: {
-              providerCode: config.provider.code,
-              accepted: ingestOutcome.accepted,
-              duplicates: ingestOutcome.duplicates,
-              rejected: ingestOutcome.rejected,
-              pagesFetched: pollOutcome.pagesFetched,
-              cursorUpdated,
-              sessionRefreshed: Boolean(pollOutcome.updatedCredentials),
-            },
-          },
-          tx,
-        );
-      });
-    } else {
-      await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-        await this.auditService.record(
-          {
-            organizationId: auth.organizationId,
-            actorUserId: auth.userId,
-            action: 'GPS_INTEGRATION_SYNCED',
-            resourceType: 'IntegrationConfig',
-            resourceId: config.id,
-            metadata: {
-              providerCode: config.provider.code,
-              accepted: ingestOutcome.accepted,
-              duplicates: ingestOutcome.duplicates,
-              rejected: ingestOutcome.rejected,
-              pagesFetched: pollOutcome.pagesFetched,
-              cursorUpdated: false,
-              sessionRefreshed: false,
-            },
-          },
-          tx,
-        );
-      });
+      return {
+        integrationId: config.id,
+        providerCode: config.provider.code,
+        accepted: ingestOutcome.accepted,
+        duplicates: ingestOutcome.duplicates,
+        rejected: ingestOutcome.rejected,
+        pagesFetched: pollOutcome.pagesFetched,
+        lastSyncedAt: effectiveLastSyncedAt ? effectiveLastSyncedAt.toISOString() : null,
+        cursorUpdated,
+      };
+    } finally {
+      this.activeSyncConfigs.delete(integrationId);
     }
-
-    return {
-      integrationId: config.id,
-      providerCode: config.provider.code,
-      accepted: ingestOutcome.accepted,
-      duplicates: ingestOutcome.duplicates,
-      rejected: ingestOutcome.rejected,
-      pagesFetched: pollOutcome.pagesFetched,
-      lastSyncedAt: effectiveLastSyncedAt ? effectiveLastSyncedAt.toISOString() : null,
-      cursorUpdated,
-    };
   }
 }

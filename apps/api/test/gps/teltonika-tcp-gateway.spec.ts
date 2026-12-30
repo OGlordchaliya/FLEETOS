@@ -2054,4 +2054,205 @@ describe('D-06 Teltonika Codec 8 / 8E Decoder & Hardened Loopback TCP Gateway (l
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('handles concatenated multi-packet TCP chunks, packet-rate flood disconnects, premature client half-close without ERR_STREAM_WRITE_AFTER_END, double startListener guard, and live unpaired->paired upgrade', async () => {
+    const deviceForConc: RegisteredProtocolDevice = {
+      id: 'dev-conc',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-conc',
+      deviceIdentifier: validImei,
+      vehicleId: 'veh-conc-1',
+      status: 'ACTIVE',
+      allowedProtocols: ['TCP'],
+    };
+
+    // 1. Multiple concatenated Codec 8E frames inside a single TCP write chunk + premature half-close during async write
+    let releaseSlowPersist!: () => void;
+    let holdPersist = false;
+    const persistGate = new Promise<void>((res) => {
+      releaseSlowPersist = res;
+    });
+    const receivedLatitudes: number[] = [];
+    const gwMulti = new TcpTelemetryGateway({
+      host: '127.0.0.1',
+      port: 0,
+      maxPacketsPerMinute: 3,
+      resolveDeviceByImei: async (imei) => (imei === validImei ? deviceForConc : null),
+      onVerifiedReadings: async (_dev, readings) => {
+        if (holdPersist) await persistGate;
+        receivedLatitudes.push(...readings.map((r) => r.latitude));
+        return readings.length;
+      },
+    });
+    const { port: multiPort } = await gwMulti.listen();
+    try {
+      const sock = createConnection({ host: '127.0.0.1', port: multiPort });
+      const readBytes = (n: number): Promise<Buffer> =>
+        new Promise((resolve, reject) => {
+          let buf = Buffer.alloc(0);
+          const onData = (c: Buffer) => {
+            buf = Buffer.concat([buf, c]);
+            if (buf.byteLength >= n) {
+              sock.off('data', onData);
+              resolve(buf.subarray(0, n));
+            }
+          };
+          sock.on('data', onData);
+          sock.once('error', reject);
+        });
+
+      const hsP = readBytes(1);
+      sock.write(buildImeiHandshake(validImei));
+      expect((await hsP)[0]).toBe(0x01);
+
+      const baseTs = Date.now() - 20_000;
+      const pkt1 = buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: baseTs,
+        latitude: 19.11,
+        longitude: 72.81,
+        speedKmh: 40,
+        angle: 10,
+      });
+      const pkt2 = buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: baseTs + 2_000,
+        latitude: 19.22,
+        longitude: 72.82,
+        speedKmh: 50,
+        angle: 20,
+      });
+      const acksP = readBytes(8);
+      sock.write(Buffer.concat([pkt1, pkt2]));
+      const ackBuf = await acksP;
+      expect(ackBuf.readUInt32BE(0)).toBe(1);
+      expect(ackBuf.readUInt32BE(4)).toBe(1);
+      expect(receivedLatitudes).toEqual([19.11, 19.22]);
+
+      // Exceed maxPacketsPerMinute (pkt #3 OK, pkt #4 exceeds limit of 3 -> gateway closes socket)
+      const ack3P = readBytes(4);
+      sock.write(
+        buildTeltonikaPacket({
+          codecId: TELTONIKA_CODEC_8E,
+          timestampMs: baseTs + 4_000,
+          latitude: 19.33,
+          longitude: 72.83,
+          speedKmh: 55,
+          angle: 30,
+        }),
+      );
+      expect((await ack3P).readUInt32BE(0)).toBe(1);
+
+      const closedOnFlood = new Promise<void>((resolve) => sock.once('close', () => resolve()));
+      sock.write(
+        buildTeltonikaPacket({
+          codecId: TELTONIKA_CODEC_8E,
+          timestampMs: baseTs + 6_000,
+          latitude: 19.44,
+          longitude: 72.84,
+          speedKmh: 60,
+          angle: 40,
+        }),
+      );
+      await closedOnFlood;
+
+      // Client destroys/closes during slow persistence -> safeWrite returns cleanly with zero uncaught errors
+      holdPersist = true;
+      const asyncSock = createConnection({ host: '127.0.0.1', port: multiPort });
+      await new Promise<void>((resolve, reject) => {
+        asyncSock.once('data', () => {
+          asyncSock.write(
+            buildTeltonikaPacket({
+              codecId: TELTONIKA_CODEC_8E,
+              timestampMs: baseTs + 8_000,
+              latitude: 19.55,
+              longitude: 72.85,
+              speedKmh: 45,
+              angle: 50,
+            }),
+          );
+          setTimeout(() => {
+            asyncSock.destroy();
+            resolve();
+          }, 25);
+        });
+        asyncSock.once('error', reject);
+        asyncSock.write(buildImeiHandshake(validImei));
+      });
+      releaseSlowPersist();
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      await gwMulti.close();
+    }
+
+    // 2. TcpTelemetryService guards against double startListener() AND refreshes unpaired -> paired live socket dynamically
+    let liveVehicleId: string | null = null;
+    const processReadingsLive = vi.fn().mockResolvedValue({
+      accepted: 1,
+      duplicates: 0,
+      rejected: 0,
+      telemetry: [],
+    });
+    const svc = new TcpTelemetryService(
+      {
+        resolveTcpDeviceByImei: vi.fn(async () => ({
+          id: 'dev-live-pair',
+          organizationId: '11111111-1111-4111-8111-111111111111',
+          integrationConfigId: 'cfg-live-pair',
+          deviceIdentifier: validImei,
+          vehicleId: liveVehicleId,
+        })),
+      } as unknown as PrismaService,
+      { processReadings: processReadingsLive } as unknown as TelemetryProcessorService,
+    );
+    try {
+      const { port: livePort } = await svc.startListener({ host: '127.0.0.1', port: 0 });
+      await expect(svc.startListener({ host: '127.0.0.1', port: 0 })).rejects.toThrow(
+        /already active; use restartListener/i,
+      );
+
+      const s = createConnection({ host: '127.0.0.1', port: livePort });
+      const recv = (n: number): Promise<Buffer> =>
+        new Promise((resolve, reject) => {
+          let buf = Buffer.alloc(0);
+          const onData = (c: Buffer) => {
+            buf = Buffer.concat([buf, c]);
+            if (buf.byteLength >= n) {
+              s.off('data', onData);
+              resolve(buf.subarray(0, n));
+            }
+          };
+          s.on('data', onData);
+          s.once('error', reject);
+        });
+
+      const hsAckP = recv(1);
+      s.write(buildImeiHandshake(validImei));
+      expect((await hsAckP)[0]).toBe(0x01);
+
+      const retryTs = Date.now() - 5_000;
+      const packetBeforePair = buildTeltonikaPacket({
+        codecId: TELTONIKA_CODEC_8E,
+        timestampMs: retryTs,
+        latitude: 19.66,
+        longitude: 72.86,
+        speedKmh: 38,
+        angle: 100,
+      });
+      const nackP = recv(4);
+      s.write(packetBeforePair);
+      expect((await nackP).readUInt32BE(0)).toBe(0);
+      expect(processReadingsLive).not.toHaveBeenCalled();
+
+      // Operator pairs vehicle while TCP socket stays open -> next retry succeeds with ACK=1 immediately
+      liveVehicleId = 'veh-newly-paired';
+      const pairedAckP = recv(4);
+      s.write(packetBeforePair);
+      expect((await pairedAckP).readUInt32BE(0)).toBe(1);
+      expect(processReadingsLive).toHaveBeenCalledTimes(1);
+      s.destroy();
+    } finally {
+      await svc.onModuleDestroy();
+    }
+  });
 });

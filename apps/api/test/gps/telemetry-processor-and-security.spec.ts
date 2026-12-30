@@ -473,4 +473,74 @@ describe('TelemetryProcessor & GPS Security', () => {
       }),
     ).rejects.toThrow(ServiceUnavailableException);
   });
+
+  it('rejects telemetry in TelemetryProcessorService when integrationConfig is PAUSED or organization is SUSPENDED', async () => {
+    const processorPaused = new TelemetryProcessorService(
+      {
+        runInTenantTransaction: vi.fn((_o: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({
+            gpsDevice: {
+              findFirst: vi
+                .fn()
+                .mockResolvedValueOnce({
+                  id: 'dev-paused',
+                  vehicleId: 'veh-1',
+                  deviceIdentifier: 'HW-PAUSED',
+                  isSimulated: false,
+                  lastTelemetryAt: null,
+                  integrationConfig: { status: 'PAUSED', organization: { status: 'ACTIVE' } },
+                  vehicle: {
+                    id: 'veh-1',
+                    organizationId: orgId,
+                    archivedAt: null,
+                    status: VehicleStatus.ACTIVE,
+                  },
+                })
+                .mockResolvedValueOnce({
+                  id: 'dev-suspended',
+                  vehicleId: 'veh-2',
+                  deviceIdentifier: 'HW-SUSP',
+                  isSimulated: false,
+                  lastTelemetryAt: null,
+                  integrationConfig: { status: 'ACTIVE', organization: { status: 'SUSPENDED' } },
+                  vehicle: {
+                    id: 'veh-2',
+                    organizationId: orgId,
+                    archivedAt: null,
+                    status: VehicleStatus.ACTIVE,
+                  },
+                }),
+            },
+            telemetryEvent: { findUnique: vi.fn(), createMany: vi.fn() },
+            vehicleLocation: { upsert: vi.fn() },
+            integrationConfig: { update: vi.fn() },
+          }),
+        ),
+      } as unknown as PrismaService,
+      { evaluateTelemetryPoint: vi.fn().mockResolvedValue([]) } as unknown as GeofencesService,
+      { createOrDeduplicate: vi.fn() } as unknown as AlertsService,
+      { broadcastTelemetry: vi.fn() } as unknown as TelemetryGateway,
+    );
+
+    const out = await processorPaused.processReadings(orgId, cfgId, [
+      {
+        deviceIdentifier: 'HW-PAUSED',
+        latitude: 19.076,
+        longitude: 72.8777,
+        recordedAt: '2026-12-09T05:15:00Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      },
+      {
+        deviceIdentifier: 'HW-SUSP',
+        latitude: 19.076,
+        longitude: 72.8777,
+        recordedAt: '2026-12-09T05:16:00Z',
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      },
+    ]);
+    expect(out.accepted).toBe(0);
+    expect(out.rejected).toBe(2);
+  });
 });

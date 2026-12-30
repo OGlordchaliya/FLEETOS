@@ -113,6 +113,9 @@ export default function IntegrationsPage() {
   const [hardwareModel, setHardwareModel] = useState('');
   const [pairVehicleId, setPairVehicleId] = useState('');
   const [pairingDeviceTargets, setPairingDeviceTargets] = useState<Record<string, string>>({});
+  const [registeringDevice, setRegisteringDevice] = useState(false);
+  const [pairingDeviceId, setPairingDeviceId] = useState<string | null>(null);
+  const [simulatingDeviceId, setSimulatingDeviceId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -367,15 +370,28 @@ export default function IntegrationsPage() {
 
   const handleRegisterDevice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (registeringDevice) return;
     setError(null);
     setNotice(null);
     setInfoNotice(null);
+
+    const trimmedIdentifier = deviceIdentifier.trim();
+    if (!selectedIntegrationId) {
+      setError('Select an existing GPS integration configuration before registering a device.');
+      return;
+    }
+    if (trimmedIdentifier.length === 0 || trimmedIdentifier.length > 120) {
+      setError('Provide a valid GPS device identifier (1-120 characters).');
+      return;
+    }
+
+    setRegisteringDevice(true);
     try {
       await apiCall('/gps/devices', {
         method: 'POST',
         body: {
           integrationConfigId: selectedIntegrationId,
-          deviceIdentifier: deviceIdentifier.trim(),
+          deviceIdentifier: trimmedIdentifier,
           ...(imeiOrSerial.trim() ? { imeiOrSerial: imeiOrSerial.trim() } : {}),
           ...(hardwareModel.trim() ? { hardwareModel: hardwareModel.trim() } : {}),
           ...(pairVehicleId ? { vehicleId: pairVehicleId } : {}),
@@ -389,14 +405,17 @@ export default function IntegrationsPage() {
       await load();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to register device.');
+    } finally {
+      setRegisteringDevice(false);
     }
   };
 
   const handlePairExistingDevice = async (deviceId: string) => {
     const targetVehicleId = pairingDeviceTargets[deviceId];
-    if (!targetVehicleId) return;
+    if (!targetVehicleId || pairingDeviceId === deviceId) return;
     setError(null);
     setNotice(null);
+    setPairingDeviceId(deviceId);
     try {
       await apiCall(`/gps/devices/${deviceId}/pair`, {
         method: 'POST',
@@ -406,13 +425,17 @@ export default function IntegrationsPage() {
       await load();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to pair GPS device.');
+    } finally {
+      setPairingDeviceId(null);
     }
   };
 
   const handleSimulatorTick = async (deviceId: string) => {
+    if (simulatingDeviceId === deviceId) return;
     setError(null);
     setNotice(null);
     setInfoNotice(null);
+    setSimulatingDeviceId(deviceId);
     try {
       const lat = 19.076 + (Math.random() - 0.5) * 0.04;
       const lng = 72.8777 + (Math.random() - 0.5) * 0.04;
@@ -424,6 +447,8 @@ export default function IntegrationsPage() {
       await load();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to send simulator tick.');
+    } finally {
+      setSimulatingDeviceId(null);
     }
   };
 
@@ -438,7 +463,7 @@ export default function IntegrationsPage() {
     <div className="space-y-6">
       <PageHeader
         title="GPS Hardware & Integrations"
-        description="Provider-driven GPS onboarding for Simulator, Generic Webhook, and Third-Party Webhook integrations."
+        description="Provider-driven GPS onboarding for Simulator, Generic/Third-Party Webhooks, and OEM API adapters (Samsara & MyGeotab software integration, external sandbox pending)."
       />
       {error ? <ErrorBanner message={error} /> : null}
       {notice ? <SuccessBanner message={notice} /> : null}
@@ -706,7 +731,7 @@ export default function IntegrationsPage() {
           </Panel>
 
           <Panel title="Step 2: Register & Pair GPS Device">
-            <form onSubmit={handleRegisterDevice} className="space-y-3">
+            <form onSubmit={handleRegisterDevice} noValidate className="space-y-3">
               <div>
                 <label
                   htmlFor="device-integration-select"
@@ -774,7 +799,9 @@ export default function IntegrationsPage() {
                   </option>
                 ))}
               </select>
-              <Button type="submit">Register Device</Button>
+              <Button type="submit" disabled={registeringDevice}>
+                {registeringDevice ? 'Registering...' : 'Register Device'}
+              </Button>
             </form>
           </Panel>
         </div>
@@ -991,16 +1018,20 @@ export default function IntegrationsPage() {
                       </select>
                       <Button
                         variant="secondary"
-                        disabled={!pairingDeviceTargets[d.id]}
+                        disabled={!pairingDeviceTargets[d.id] || pairingDeviceId === d.id}
                         onClick={() => void handlePairExistingDevice(d.id)}
                       >
-                        Pair
+                        {pairingDeviceId === d.id ? 'Pairing...' : 'Pair'}
                       </Button>
                     </>
                   ) : null}
                   {canManage && d.isSimulated && d.vehicleId ? (
-                    <Button variant="secondary" onClick={() => void handleSimulatorTick(d.id)}>
-                      Send Sim Tick
+                    <Button
+                      variant="secondary"
+                      disabled={simulatingDeviceId === d.id}
+                      onClick={() => void handleSimulatorTick(d.id)}
+                    >
+                      {simulatingDeviceId === d.id ? 'Sending...' : 'Send Sim Tick'}
                     </Button>
                   ) : null}
                 </div>

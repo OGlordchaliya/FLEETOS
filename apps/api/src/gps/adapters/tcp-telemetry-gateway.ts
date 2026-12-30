@@ -254,9 +254,17 @@ export class TcpTelemetryGateway {
       }
 
       server.maxConnections = this.maxConnections;
-      server.once('error', reject);
+      const onStartupError = (err: Error) => {
+        reject(err);
+      };
+      server.once('error', onStartupError);
       server.listen(port, host, () => {
-        server.off('error', reject);
+        server.off('error', onStartupError);
+        server.on('error', (err) => {
+          const msg = sanitizeConnectionErrorMessage(err);
+          this.lastTlsError = msg;
+          this.logger.warn(`TCP telemetry server runtime error: ${msg}`);
+        });
         this.server = server;
         const addr = server.address();
         const boundPort = addr && typeof addr === 'object' ? addr.port : port;
@@ -431,6 +439,13 @@ export class TcpTelemetryGateway {
       socket.destroy();
     });
 
+    const safeWrite = (chunk: Buffer): boolean => {
+      if (socket.destroyed || !socket.writable || socket.writableEnded) {
+        return false;
+      }
+      return socket.write(chunk);
+    };
+
     const drainBuffer = async (): Promise<void> => {
       if (processing) return;
       processing = true;
@@ -441,7 +456,7 @@ export class TcpTelemetryGateway {
             try {
               handshake = parseTeltonikaImeiHandshake(buffer);
             } catch {
-              socket.write(Buffer.from([0x00]));
+              safeWrite(Buffer.from([0x00]));
               socket.end();
               return;
             }
@@ -455,12 +470,12 @@ export class TcpTelemetryGateway {
               this.logger.warn(
                 `TCP IMEI lookup failed: ${sanitizeConnectionErrorMessage(error)}`,
               );
-              socket.write(Buffer.from([0x00]));
+              safeWrite(Buffer.from([0x00]));
               socket.end();
               return;
             }
             if (!candidate) {
-              socket.write(Buffer.from([0x00]));
+              safeWrite(Buffer.from([0x00]));
               socket.end();
               return;
             }
@@ -473,12 +488,12 @@ export class TcpTelemetryGateway {
                 candidate.deviceIdentifier,
               );
             } catch {
-              socket.write(Buffer.from([0x00]));
+              safeWrite(Buffer.from([0x00]));
               socket.end();
               return;
             }
             socket.setTimeout(this.idleTimeoutMs);
-            socket.write(Buffer.from([0x01]));
+            safeWrite(Buffer.from([0x01]));
             continue;
           }
 
@@ -538,7 +553,7 @@ export class TcpTelemetryGateway {
               if (this.inFlightFingerprints.has(dedupKey)) {
                 // Concurrent duplicate retry while durability write is in flight: ACK 0 so sender retries
                 // rather than falsely acknowledging before commit/enqueue completes.
-                socket.write(buildTeltonikaRecordAck(0));
+                safeWrite(buildTeltonikaRecordAck(0));
                 continue;
               }
               this.inFlightFingerprints.add(dedupKey);
@@ -567,19 +582,19 @@ export class TcpTelemetryGateway {
                 this.inFlightFingerprints.delete(dedupKey);
               }
 
-              socket.write(buildTeltonikaRecordAck(persistedOrDuplicateCount));
+              safeWrite(buildTeltonikaRecordAck(persistedOrDuplicateCount));
               consecutiveBadFrames = 0;
               continue;
             }
 
             consecutiveBadFrames = 0;
-            socket.write(buildTeltonikaRecordAck(decoded.readings.length));
+            safeWrite(buildTeltonikaRecordAck(decoded.readings.length));
           } catch (error) {
             consecutiveBadFrames += 1;
             this.logger.warn(
               `Rejected or deferred Teltonika frame from device ${authenticatedDevice.deviceIdentifier}: ${sanitizeConnectionErrorMessage(error)}`,
             );
-            socket.write(buildTeltonikaRecordAck(0));
+            safeWrite(buildTeltonikaRecordAck(0));
             if (consecutiveBadFrames >= MAX_CONSECUTIVE_BAD_FRAMES) {
               this.logger.warn(
                 `Closing TCP connection for device ${authenticatedDevice.deviceIdentifier}: exceeded ${MAX_CONSECUTIVE_BAD_FRAMES} consecutive malformed/failed frames.`,

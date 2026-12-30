@@ -96,6 +96,7 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
   private ingestQueue: Queue<TelemetryIngestJobPayload> | null = null;
   private dlqQueue: Queue<TelemetryDeadLetterJobPayload> | null = null;
   private sweeperQueue: Queue<MaintenanceSweeperJobPayload> | null = null;
+  private destroyPromise: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -122,15 +123,23 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    const queues = [this.ingestQueue, this.dlqQueue, this.sweeperQueue].filter(
-      (q): q is Queue => q !== null,
-    );
-    this.ingestQueue = null;
-    this.dlqQueue = null;
-    this.sweeperQueue = null;
-    await Promise.allSettled(
-      queues.map((q) => closeBullMqResourceSafely(q as unknown as BullMqClosableResource)),
-    );
+    if (this.destroyPromise) {
+      return this.destroyPromise;
+    }
+    this.destroyPromise = (async () => {
+      const queues = [this.ingestQueue, this.dlqQueue, this.sweeperQueue].filter(
+        (q): q is Queue => q !== null,
+      );
+      this.ingestQueue = null;
+      this.dlqQueue = null;
+      this.sweeperQueue = null;
+      await Promise.allSettled(
+        queues.map((q) => closeBullMqResourceSafely(q as unknown as BullMqClosableResource)),
+      );
+    })().finally(() => {
+      this.destroyPromise = null;
+    });
+    return this.destroyPromise;
   }
 
   private getConnectionOptions(role: string): ConnectionOptions {

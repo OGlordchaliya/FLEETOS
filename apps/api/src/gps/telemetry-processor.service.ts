@@ -94,6 +94,16 @@ export class TelemetryProcessorService {
           deviceIdentifier: true,
           isSimulated: true,
           lastTelemetryAt: true,
+          integrationConfig: {
+            select: {
+              status: true,
+              organization: {
+                select: {
+                  status: true,
+                },
+              },
+            },
+          },
           vehicle: {
             select: {
               id: true,
@@ -105,13 +115,21 @@ export class TelemetryProcessorService {
         },
       });
 
+      const configInactive =
+        device?.integrationConfig?.status !== undefined &&
+        device.integrationConfig.status !== 'ACTIVE';
+      const orgSuspended =
+        device?.integrationConfig?.organization?.status === 'SUSPENDED';
+
       if (
         !device ||
         !device.vehicleId ||
         !device.vehicle ||
         device.vehicle.organizationId !== organizationId ||
         device.vehicle.archivedAt !== null ||
-        device.vehicle.status === VehicleStatus.ARCHIVED
+        device.vehicle.status === VehicleStatus.ARCHIVED ||
+        configInactive ||
+        orgSuspended
       ) {
         rejected++;
         continue;

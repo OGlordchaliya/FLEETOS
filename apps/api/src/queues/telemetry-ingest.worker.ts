@@ -35,6 +35,7 @@ export interface TelemetryWorkerJobLike {
 export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelemetryIngestWorker.name);
   private worker: Worker<TelemetryIngestJobPayload, IngestOutcome> | null = null;
+  private destroyPromise: Promise<void> | null = null;
   private readonly pendingTerminalFailures = new Set<Promise<void>>();
   private readonly healthTracker = new WorkerHealthTracker();
 
@@ -123,14 +124,22 @@ export class TelemetryIngestWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.healthTracker.markClosing();
-    if (this.worker) {
-      const worker = this.worker;
-      this.worker = null;
-      await closeBullMqResourceSafely(worker as unknown as BullMqClosableResource);
+    if (this.destroyPromise) {
+      return this.destroyPromise;
     }
-    this.healthTracker.markClosed();
-    await this.drainPendingTerminalFailures();
+    this.destroyPromise = (async () => {
+      this.healthTracker.markClosing();
+      if (this.worker) {
+        const worker = this.worker;
+        this.worker = null;
+        await closeBullMqResourceSafely(worker as unknown as BullMqClosableResource);
+      }
+      this.healthTracker.markClosed();
+      await this.drainPendingTerminalFailures();
+    })().finally(() => {
+      this.destroyPromise = null;
+    });
+    return this.destroyPromise;
   }
 
   async handleJob(job: TelemetryWorkerJobLike): Promise<IngestOutcome> {

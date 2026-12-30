@@ -212,6 +212,13 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
       },
       onVerifiedReadings: async (device, readings): Promise<number> => {
         if (readings.length === 0) return 0;
+        // Refresh pairing once if device connected before being paired in the UI.
+        if (!device.vehicleId) {
+          const refreshed = await this.prisma.resolveTcpDeviceByImei(device.deviceIdentifier);
+          if (refreshed?.vehicleId && refreshed.organizationId === device.organizationId) {
+            device.vehicleId = refreshed.vehicleId;
+          }
+        }
         // Never acknowledge or enqueue telemetry for unpaired devices without an active vehicle link.
         if (!device.vehicleId) {
           this.logger.warn(
@@ -244,6 +251,9 @@ export class TcpTelemetryService implements OnModuleInit, OnModuleDestroy {
   async startListener(config: TcpListenerStartConfig): Promise<{ host: string; port: number }> {
     if (this.shuttingDown) {
       throw new Error('Cannot start TCP telemetry listener while service is shutting down.');
+    }
+    if (this.gateway && this.state === 'active') {
+      throw new Error('TCP telemetry listener is already active; use restartListener().');
     }
     if (config.tls) {
       validateTlsMaterial(config.tls);

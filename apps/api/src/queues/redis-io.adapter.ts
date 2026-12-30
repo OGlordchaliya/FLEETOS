@@ -44,6 +44,7 @@ export class RedisIoAdapter extends IoAdapter {
   private closed = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private connectInFlight: Promise<boolean> | null = null;
+  private closeInFlight: Promise<void> | null = null;
   private readonly createdServers = new Set<SocketServerWithNamespaces>();
 
   constructor(
@@ -227,6 +228,9 @@ export class RedisIoAdapter extends IoAdapter {
   }
 
   async closeRedisClients(): Promise<void> {
+    if (this.closeInFlight) {
+      return this.closeInFlight;
+    }
     this.closed = true;
     this.clearReconnectTimer();
     const clients = [this.pubClient, this.subClient].filter((c): c is Redis => c !== null);
@@ -234,7 +238,7 @@ export class RedisIoAdapter extends IoAdapter {
     this.subClient = null;
     this.adapterConstructor = null;
     this.mode = 'memory-fallback';
-    await Promise.allSettled(
+    this.closeInFlight = Promise.allSettled(
       clients.map(async (client) => {
         try {
           if (client.status === 'end') return;
@@ -252,6 +256,11 @@ export class RedisIoAdapter extends IoAdapter {
           client.disconnect(false);
         }
       }),
-    );
+    )
+      .then(() => undefined)
+      .finally(() => {
+        this.closeInFlight = null;
+      });
+    return this.closeInFlight;
   }
 }

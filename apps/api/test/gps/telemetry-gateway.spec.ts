@@ -177,4 +177,38 @@ describe('TelemetryGateway WebSocket Auth, RBAC & Tenant Room Isolation', () => 
     });
     expect(emit).not.toHaveBeenCalled();
   });
+
+  it('rejects empty-string or non-string organizationId in telemetry:subscribe fail-closed', async () => {
+    const gw = createGateway();
+    const disconnectEmpty = vi.fn();
+    const joinEmpty = vi.fn();
+
+    await expect(
+      gw.handleSubscribeRequest(
+        {
+          id: 'sock-empty-org',
+          data: { organizationId: orgId },
+          disconnect: disconnectEmpty,
+          join: joinEmpty,
+        } as never,
+        { organizationId: '' },
+      ),
+    ).rejects.toThrow('Cross-tenant WebSocket subscription forbidden.');
+    expect(disconnectEmpty).toHaveBeenCalledWith(true);
+    expect(joinEmpty).not.toHaveBeenCalled();
+
+    const disconnectNonStr = vi.fn();
+    await expect(
+      gw.handleSubscribeRequest(
+        {
+          id: 'sock-nonstr-org',
+          data: { organizationId: orgId },
+          disconnect: disconnectNonStr,
+          join: joinEmpty,
+        } as never,
+        { organizationId: { bad: true } } as never,
+      ),
+    ).rejects.toThrow('Cross-tenant WebSocket subscription forbidden.');
+    expect(disconnectNonStr).toHaveBeenCalledWith(true);
+  });
 });

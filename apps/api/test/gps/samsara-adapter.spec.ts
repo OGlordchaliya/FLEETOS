@@ -312,4 +312,34 @@ describe('D-04 Samsara API v2 Adapter (unit & mock-HTTP; live sandbox BLOCKED)',
       }),
     ).toThrow(UnauthorizedException);
   });
+
+  it('rejects corrupt non-base64 or short webhookSecret on normalizeCredentials and handles timeout/malformed payloads cleanly', async () => {
+    const adapter = new SamsaraGpsAdapter({
+      fetchFn: vi.fn().mockRejectedValue(Object.assign(new Error('Aborted'), { name: 'AbortError' })) as typeof fetch,
+    });
+
+    expect(() =>
+      adapter.normalizeCredentials({
+        apiToken: 'samsara_valid_api_token_123456',
+        webhookSecret: 'not!valid!base64!',
+      }),
+    ).toThrow(BadRequestException);
+
+    expect(() =>
+      adapter.normalizeCredentials({
+        apiToken: 'samsara_valid_api_token_123456',
+        webhookSecret: Buffer.from('short-key').toString('base64'),
+      }),
+    ).toThrow(BadRequestException);
+
+    expect(() => adapter.normalizePayload('not-an-object')).toThrow(BadRequestException);
+
+    await expect(
+      adapter.pollDevicesWithCursor({
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-timeout',
+        credentials: { apiToken: 'samsara_valid_api_token_123456' },
+      }),
+    ).rejects.toThrow();
+  });
 });

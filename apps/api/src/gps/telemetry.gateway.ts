@@ -22,7 +22,8 @@ import type { VerifiedJwtClaims } from '../security/types/authenticated-request.
   cors: {
     origin: (process.env.CORS_ORIGIN ?? 'http://localhost:3000')
       .split(',')
-      .map((o) => o.trim()),
+      .map((o) => o.trim())
+      .filter(Boolean),
     credentials: true,
   },
 })
@@ -137,7 +138,10 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
       throw new WsException('Unauthorized telemetry socket.');
     }
 
-    if (payload?.organizationId && payload.organizationId !== boundOrgId) {
+    if (
+      payload?.organizationId !== undefined &&
+      (typeof payload.organizationId !== 'string' || payload.organizationId !== boundOrgId)
+    ) {
       client.disconnect(true);
       throw new WsException('Cross-tenant WebSocket subscription forbidden.');
     }

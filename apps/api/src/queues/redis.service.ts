@@ -26,6 +26,7 @@ export class RedisService implements OnModuleDestroy {
   private readonly managedClients = new Set<Redis>();
   private sharedClient: Redis | null = null;
   private destroying = false;
+  private destroyPromise: Promise<void> | null = null;
 
   constructor(@Optional() @Inject(REDIS_CONFIG_OVERRIDE) configOverride?: QueueRuntimeConfig) {
     this.config = configOverride ?? resolveQueueRuntimeConfig();
@@ -152,29 +153,37 @@ export class RedisService implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    if (this.destroyPromise) {
+      return this.destroyPromise;
+    }
     this.destroying = true;
-    const clients = Array.from(this.managedClients);
-    this.managedClients.clear();
-    this.sharedClient = null;
+    this.destroyPromise = (async () => {
+      const clients = Array.from(this.managedClients);
+      this.managedClients.clear();
+      this.sharedClient = null;
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
-        try {
-          if (client.status === 'end') return;
-          if (client.status === 'wait') {
+      await Promise.allSettled(
+        clients.map(async (client) => {
+          try {
+            if (client.status === 'end') return;
+            if (client.status === 'wait') {
+              client.disconnect(false);
+              return;
+            }
+            const quitPromise = client.quit();
+            quitPromise.catch(() => undefined);
+            await Promise.race([
+              quitPromise,
+              new Promise((resolve) => setTimeout(resolve, 2_000)),
+            ]);
+          } catch {
             client.disconnect(false);
-            return;
           }
-          const quitPromise = client.quit();
-          quitPromise.catch(() => undefined);
-          await Promise.race([
-            quitPromise,
-            new Promise((resolve) => setTimeout(resolve, 2_000)),
-          ]);
-        } catch {
-          client.disconnect(false);
-        }
-      }),
-    );
+        }),
+      );
+    })().finally(() => {
+      this.destroyPromise = null;
+    });
+    return this.destroyPromise;
   }
 }

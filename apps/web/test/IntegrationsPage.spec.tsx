@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeviceConnectionStatus,
+  FuelType,
   GpsIntegrationMode,
   HardwareOwnershipMode,
   IngestProtocol,
@@ -12,6 +13,7 @@ import {
   type IntegrationConfigView,
   type IntegrationVerificationResult,
   type VehicleView,
+  VehicleStatus,
 } from '@fleetos/shared-types';
 import IntegrationsPage from '../src/app/integrations/page';
 
@@ -679,5 +681,147 @@ describe('D-08 Provider-Driven GPS Integration Onboarding UI', () => {
     expect(screen.getByLabelText(/IMEI or Serial/i)).toBeTruthy();
     expect(screen.getByLabelText(/Hardware Model/i)).toBeTruthy();
     expect(screen.getByLabelText(/Pair to Vehicle/i)).toBeTruthy();
+  });
+
+  it('validates Step 2 device inputs before API submission and enforces button disable states during device actions', async () => {
+    const vehiclesFixture: VehicleView[] = [
+      {
+        id: 'veh-ui-1',
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        registrationNumber: 'MH-12-UI-99',
+        name: 'RouteRunner 99',
+        vehicleType: 'TRUCK',
+        manufacturer: 'Tata',
+        model: 'Prima',
+        year: 2024,
+        fuelType: FuelType.DIESEL,
+        odometerKm: 12000,
+        status: VehicleStatus.ACTIVE,
+        insuranceExpiry: null,
+        registrationExpiry: null,
+        fitnessExpiry: null,
+        permitExpiry: null,
+        pollutionExpiry: null,
+        assignedDriverId: null,
+        assignedDriverName: null,
+        createdAt: '2026-12-27T08:00:00.000Z',
+        updatedAt: '2026-12-27T08:00:00.000Z',
+      },
+    ];
+    let devicesState: GpsDeviceView[] = [
+      {
+        id: 'dev-unpaired-sim',
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-sim-1',
+        deviceIdentifier: 'SIM-UNPAIRED-1',
+        imeiOrSerial: null,
+        vehicleId: null,
+        isSimulated: true,
+        connectionStatus: DeviceConnectionStatus.UNCONFIGURED,
+        lastTelemetryAt: null,
+        hardwareModel: 'SimV1',
+      },
+      {
+        id: 'dev-paired-sim',
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-sim-1',
+        deviceIdentifier: 'SIM-PAIRED-2',
+        imeiOrSerial: null,
+        vehicleId: 'veh-ui-1',
+        isSimulated: true,
+        connectionStatus: DeviceConnectionStatus.ONLINE,
+        lastTelemetryAt: '2026-12-27T10:00:00.000Z',
+        hardwareModel: 'SimV1',
+      },
+    ];
+    let releaseDeferred!: () => void;
+
+    testHarness.apiCall.mockImplementation(
+      async (path: string, options?: { method?: string; body?: unknown }) => {
+        if (path === '/gps/providers') return PROVIDERS_FIXTURE;
+        if (path === '/gps/integrations' && (!options?.method || options.method === 'GET')) {
+          return [
+            {
+              id: 'cfg-sim-1',
+              organizationId: '11111111-1111-4111-8111-111111111111',
+              providerCode: 'SIMULATOR',
+              providerName: 'FleetOS Simulator',
+              name: 'Local Simulator',
+              ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+              status: 'ACTIVE',
+              lastSyncedAt: null,
+              createdAt: '2026-12-27T09:00:00.000Z',
+            },
+          ];
+        }
+        if (path === '/gps/devices') return devicesState;
+        if (path === '/vehicles') return vehiclesFixture;
+        if (path === '/gps/devices/dev-unpaired-sim/pair' && options?.method === 'POST') {
+          await new Promise<void>((res) => {
+            releaseDeferred = res;
+          });
+          devicesState = devicesState.map((d) =>
+            d.id === 'dev-unpaired-sim' ? { ...d, vehicleId: 'veh-ui-1' } : d,
+          );
+          return { paired: true };
+        }
+        if (path === '/gps/simulator/tick' && options?.method === 'POST') {
+          await new Promise<void>((res) => {
+            releaseDeferred = res;
+          });
+          return { accepted: 1 };
+        }
+        throw new Error(`Unexpected request: ${options?.method ?? 'GET'} ${path}`);
+      },
+    );
+
+    render(<IntegrationsPage />);
+    await screen.findByText('SIM-UNPAIRED-1');
+
+    // Unselected integration config blocks Step 2 before API POST
+    fireEvent.click(screen.getByRole('button', { name: 'Register Device' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Select an existing GPS integration configuration before registering a device.',
+      );
+    });
+
+    // Blank / whitespace deviceIdentifier blocked before API POST once integration is selected
+    fireEvent.change(screen.getByLabelText(/Integration Config/i), {
+      target: { value: 'cfg-sim-1' },
+    });
+    fireEvent.change(screen.getByLabelText(/Device Identifier/i), {
+      target: { value: '   ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Register Device' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('valid GPS device identifier');
+    });
+    expect(
+      testHarness.apiCall.mock.calls.some(
+        ([p, opts]) => p === '/gps/devices' && (opts as { method?: string })?.method === 'POST',
+      ),
+    ).toBe(false);
+
+    // Pair button disables during in-flight pair call
+    fireEvent.change(screen.getByLabelText('Pair vehicle for SIM-UNPAIRED-1'), {
+      target: { value: 'veh-ui-1' },
+    });
+    const pairBtn = screen.getByRole('button', { name: 'Pair' }) as HTMLButtonElement;
+    fireEvent.click(pairBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pairing...' }).hasAttribute('disabled')).toBe(true);
+    });
+    releaseDeferred();
+    await screen.findByText('GPS device paired to vehicle cleanly.');
+
+    // Send Sim Tick disables during in-flight tick call
+    const tickButtons = screen.getAllByRole('button', { name: 'Send Sim Tick' });
+    fireEvent.click(tickButtons[0]!);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Sending...' }).hasAttribute('disabled')).toBe(true);
+    });
+    releaseDeferred();
+    await screen.findByText(/Simulated GPS tick ingested/i);
   });
 });

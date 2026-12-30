@@ -208,6 +208,17 @@ export class SamsaraGpsAdapter implements GpsProviderAdapter {
     if (normalized['baseUrl']) {
       normalized['baseUrl'] = validatedBase;
     }
+    if (normalized['webhookSecret']) {
+      try {
+        decodeSamsaraWebhookSecret(normalized['webhookSecret']);
+      } catch (err) {
+        throw new BadRequestException(
+          err instanceof Error
+            ? err.message
+            : 'Invalid SAMSARA webhookSecret (expected valid base64 key >= 16 bytes)',
+        );
+      }
+    }
     return normalized;
   }
 

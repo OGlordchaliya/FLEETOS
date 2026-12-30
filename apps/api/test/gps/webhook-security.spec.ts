@@ -512,4 +512,62 @@ describe('GPS Webhook Raw-Body Capture, Exact-Bytes HMAC & Replay Protection', (
     expect(emitPostCommitEffects).toHaveBeenCalledTimes(1);
     expect(seenReplayKeys.size).toBe(1);
   });
+
+  it('rejects inbound webhooks fail-closed when the organization is SUSPENDED', async () => {
+    const suspendedGps = new GpsService(
+      {
+        resolveActiveWebhookIntegration: vi.fn().mockResolvedValue({
+          id: cfgId,
+          organizationId: orgId,
+          status: 'ACTIVE',
+          credentialsEncrypted: encryptionService.encryptSecret(
+            JSON.stringify({ webhookSecret }),
+            `${orgId}:GENERIC_WEBHOOK`,
+          ),
+          provider: { code: 'GENERIC_WEBHOOK', integrationMode: 'GENERIC_WEBHOOK' },
+        }),
+        runInTenantTransaction: vi.fn((_o: string, fn: (tx: unknown) => Promise<unknown>) =>
+          fn({
+            organization: {
+              findUnique: vi.fn().mockResolvedValue({ status: 'SUSPENDED' }),
+            },
+            webhookReceipt: {
+              create: vi.fn(),
+            },
+          }),
+        ),
+      } as unknown as PrismaService,
+      encryptionService,
+      {} as EntitlementService,
+      { record: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService,
+      {
+        processReadingsInTransaction: vi.fn(),
+        emitPostCommitEffects: vi.fn(),
+      } as unknown as TelemetryProcessorService,
+    );
+
+    const now = new Date('2026-12-05T12:00:00Z');
+    const ts = String(Math.floor(now.getTime() / 1000));
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        deviceId: 'HW-1',
+        lat: 19.076,
+        lng: 72.8777,
+        recordedAt: '2026-12-05T11:59:30Z',
+      }),
+      'utf8',
+    );
+    await expect(
+      suspendedGps.ingestWebhook({
+        integrationConfigId: cfgId,
+        rawBody,
+        headers: {
+          fleetosTimestamp: ts,
+          fleetosSignature: signGeneric(webhookSecret, ts, rawBody),
+          fleetosNonce: 'suspended-org-check-001',
+        },
+        now,
+      }),
+    ).rejects.toThrow(/Organization is suspended/i);
+  });
 });

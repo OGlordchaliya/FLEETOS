@@ -43,6 +43,7 @@ export interface MaintenanceSweeperJobLike {
 export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MaintenanceSweeperWorker.name);
   private worker: Worker<MaintenanceSweeperJobPayload> | null = null;
+  private destroyPromise: Promise<void> | null = null;
   private readonly healthTracker = new WorkerHealthTracker();
 
   constructor(
@@ -102,13 +103,21 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.healthTracker.markClosing();
-    if (this.worker) {
-      const worker = this.worker;
-      this.worker = null;
-      await closeBullMqResourceSafely(worker as unknown as BullMqClosableResource);
+    if (this.destroyPromise) {
+      return this.destroyPromise;
     }
-    this.healthTracker.markClosed();
+    this.destroyPromise = (async () => {
+      this.healthTracker.markClosing();
+      if (this.worker) {
+        const worker = this.worker;
+        this.worker = null;
+        await closeBullMqResourceSafely(worker as unknown as BullMqClosableResource);
+      }
+      this.healthTracker.markClosed();
+    })().finally(() => {
+      this.destroyPromise = null;
+    });
+    return this.destroyPromise;
   }
 
   async handleJob(

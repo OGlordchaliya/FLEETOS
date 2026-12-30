@@ -132,4 +132,27 @@ describe('GPS Adapters & Telemetry Validation', () => {
       DeviceConnectionStatus.OFFLINE,
     );
   });
+
+  it('rejects out-of-range heading, negative odometer/accuracy, >120-char deviceIdentifier, and pre-2000 epoch timestamps', () => {
+    const now = new Date('2026-12-05T10:00:00Z');
+    const base = {
+      deviceIdentifier: 'DEV-EDGE-01',
+      latitude: 19.076,
+      longitude: 72.8777,
+      speedKmh: 45,
+      recordedAt: '2026-12-05T09:59:00Z',
+      dataSource: TelemetryDataSource.WEBHOOK,
+      isSimulated: false,
+    };
+
+    expect(validateTelemetryReading({ ...base, deviceIdentifier: 'X'.repeat(121) }, now).valid).toBe(false);
+    expect(validateTelemetryReading({ ...base, heading: -1 }, now).valid).toBe(false);
+    expect(validateTelemetryReading({ ...base, heading: 361 }, now).valid).toBe(false);
+    expect(validateTelemetryReading({ ...base, heading: 360 }, now).valid).toBe(true);
+    expect(validateTelemetryReading({ ...base, odometerKm: -0.5 }, now).valid).toBe(false);
+    expect(validateTelemetryReading({ ...base, accuracyMeters: -2 }, now).valid).toBe(false);
+    expect(
+      validateTelemetryReading({ ...base, recordedAt: '1970-01-01T00:00:00.000Z' }, now).valid,
+    ).toBe(false);
+  });
 });

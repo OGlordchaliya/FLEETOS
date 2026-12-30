@@ -407,4 +407,83 @@ describe('D-05 MyGeotab JSON-RPC Adapter (unit & mock-HTTP; live DB BLOCKED)', (
     expect(out.readings[0]?.odometerKm).toBe(88500);
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
+
+  it('strips trailing /apiv1 from MyGeotab redirect server paths and propagates network abort failures', async () => {
+    const calledUrls: string[] = [];
+    const fetchFn = vi
+      .fn()
+      .mockImplementationOnce(async (input: string) => {
+        calledUrls.push(input);
+        return new Response(
+          JSON.stringify({
+            result: {
+              path: 'https://my456.geotab.com/apiv1/',
+              credentials: {
+                database: 'acme_fleet',
+                userName: 'sync@acme.test',
+                sessionId: 'sess-redirect-clean',
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      })
+      .mockImplementationOnce(async (input: string) => {
+        calledUrls.push(input);
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: [],
+              toVersion: '0000000000000050',
+            },
+          }),
+          { status: 200 },
+        );
+      })
+      .mockImplementationOnce(async (input: string) => {
+        calledUrls.push(input);
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: [],
+              toVersion: '0000000000000051',
+            },
+          }),
+          { status: 200 },
+        );
+      });
+
+    const adapter = new GeotabGpsAdapter({ fetchFn: fetchFn as typeof fetch });
+    const out = await adapter.pollDevicesWithCursor({
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      integrationConfigId: 'cfg-redirect',
+      credentials: {
+        ...baseCreds,
+        server: 'https://my.geotab.com/apiv1',
+      },
+      cursor: {},
+    });
+    expect(out.nextCursor).toMatchObject({
+      logRecordFromVersion: '0000000000000050',
+      statusDataFromVersion: '0000000000000051',
+    });
+    expect(calledUrls).toEqual([
+      'https://my.geotab.com/apiv1',
+      'https://my456.geotab.com/apiv1',
+      'https://my456.geotab.com/apiv1',
+    ]);
+
+    const timeoutAdapter = new GeotabGpsAdapter({
+      fetchFn: vi
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('Request timed out'), { name: 'AbortError' })) as typeof fetch,
+    });
+    await expect(
+      timeoutAdapter.pollDevicesWithCursor({
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        integrationConfigId: 'cfg-timeout',
+        credentials: { ...baseCreds, sessionId: 'sess-valid' },
+      }),
+    ).rejects.toThrow();
+  });
 });
