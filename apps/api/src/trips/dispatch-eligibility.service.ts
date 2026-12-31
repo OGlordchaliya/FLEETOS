@@ -24,6 +24,39 @@ const ACTIVE_DISPATCH_STATUSES: PrismaTripStatus[] = [
   PrismaTripStatus.DELAYED,
 ];
 
+export class RetryableDispatchLockError extends Error {
+  constructor(message = 'Concurrent dispatch lock-set change detected; retrying in canonical order') {
+    super(message);
+    this.name = 'RetryableDispatchLockError';
+  }
+}
+
+export function isRetryableConcurrencyError(error: unknown): boolean {
+  if (error instanceof RetryableDispatchLockError) {
+    return true;
+  }
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  const metaCode = (error as { meta?: { code?: unknown } }).meta?.code;
+  if (
+    code === '40P01' ||
+    code === '40001' ||
+    code === 'P2034' ||
+    metaCode === '40P01' ||
+    metaCode === '40001' ||
+    metaCode === 'P2034'
+  ) {
+    return true;
+  }
+  const msg = (error as { message?: unknown }).message;
+  return (
+    typeof msg === 'string' &&
+    /(?:40P01|40001|deadlock detected|could not serialize access)/i.test(msg)
+  );
+}
+
 export interface DispatchEligibilityInput {
   organizationId: string;
   vehicleId: string | null;
@@ -43,11 +76,19 @@ export interface DispatchEligibilityReport {
   driverEmploymentStatus: string | null;
 }
 
+export interface LockedResourceSets {
+  vehicleIds: Set<string>;
+  driverIds: Set<string>;
+  tripIds: Set<string>;
+}
+
 @Injectable()
 export class DispatchEligibilityService {
   /**
-   * Acquires PostgreSQL row locks (`FOR UPDATE`) in strict canonical order
-   * (`vehicles -> drivers -> trips`) to prevent concurrent over-allocation and deadlocks.
+   * Acquires PostgreSQL row locks (`FOR UPDATE`) in strict non-reentrant canonical order:
+   *   `Vehicles (sorted UUIDs ASC)` -> `Drivers (sorted UUIDs ASC)` -> `Trips (sorted UUIDs ASC)`.
+   * Callers must compute all candidate resource IDs prior to locking so `trips` is NEVER locked
+   * before `vehicles` or `drivers`, eliminating lock-order inversion deadlocks.
    */
   async lockResources(
     tx: Prisma.TransactionClient,
@@ -56,15 +97,31 @@ export class DispatchEligibilityService {
       vehicleIds?: Array<string | null | undefined>;
       driverIds?: Array<string | null | undefined>;
       tripId?: string | null | undefined;
+      tripIds?: Array<string | null | undefined>;
     },
-  ): Promise<void> {
-    if (typeof tx.$queryRaw !== 'function' || !UUID_REGEX.test(organizationId)) {
-      return;
-    }
-
+  ): Promise<LockedResourceSets> {
     const vehIds = Array.from(
       new Set((opts.vehicleIds ?? []).filter((id): id is string => Boolean(id && UUID_REGEX.test(id)))),
     ).sort();
+    const drvIds = Array.from(
+      new Set((opts.driverIds ?? []).filter((id): id is string => Boolean(id && UUID_REGEX.test(id)))),
+    ).sort();
+    const tIds = Array.from(
+      new Set(
+        [opts.tripId, ...(opts.tripIds ?? [])].filter((id): id is string =>
+          Boolean(id && UUID_REGEX.test(id)),
+        ),
+      ),
+    ).sort();
+
+    if (typeof tx.$queryRaw !== 'function' || !UUID_REGEX.test(organizationId)) {
+      return {
+        vehicleIds: new Set(vehIds),
+        driverIds: new Set(drvIds),
+        tripIds: new Set(tIds),
+      };
+    }
+
     for (const vehId of vehIds) {
       await tx.$queryRaw`
         SELECT "id" FROM "public"."vehicles"
@@ -73,9 +130,6 @@ export class DispatchEligibilityService {
       `;
     }
 
-    const drvIds = Array.from(
-      new Set((opts.driverIds ?? []).filter((id): id is string => Boolean(id && UUID_REGEX.test(id)))),
-    ).sort();
     for (const drvId of drvIds) {
       await tx.$queryRaw`
         SELECT "id" FROM "public"."drivers"
@@ -84,13 +138,19 @@ export class DispatchEligibilityService {
       `;
     }
 
-    if (opts.tripId && UUID_REGEX.test(opts.tripId)) {
+    for (const tId of tIds) {
       await tx.$queryRaw`
         SELECT "id" FROM "public"."trips"
-        WHERE "organization_id" = ${organizationId}::uuid AND "id" = ${opts.tripId}::uuid
+        WHERE "organization_id" = ${organizationId}::uuid AND "id" = ${tId}::uuid
         FOR UPDATE
       `;
     }
+
+    return {
+      vehicleIds: new Set(vehIds),
+      driverIds: new Set(drvIds),
+      tripIds: new Set(tIds),
+    };
   }
 
   /**

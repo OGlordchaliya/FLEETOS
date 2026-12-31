@@ -3,10 +3,11 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { TripStatus as PrismaTripStatus } from '@prisma/client';
+import { Prisma, TripStatus as PrismaTripStatus } from '@prisma/client';
 import {
   AuthContext,
   DataOrigin,
@@ -19,9 +20,17 @@ import {
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
 import { isRestrictedDriverCaller, resolveLinkedDriverScope } from '../security/driver-scope';
-import { DispatchEligibilityService } from './dispatch-eligibility.service';
+import {
+  DispatchEligibilityService,
+  isRetryableConcurrencyError,
+  RetryableDispatchLockError,
+} from './dispatch-eligibility.service';
 import { AssignTripDto, CreateRouteDto, CreateTripDto, UpdateTripStatusDto } from './dto/trip.dto';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_LOCK_RETRY_ATTEMPTS = 4;
 
 const DRIVER_SELF_UPDATE_ALLOWED_TARGETS = new Set<TripStatus>([
   TripStatus.IN_PROGRESS,
@@ -40,6 +49,7 @@ export const ALLOWED_TRIP_TRANSITIONS: Record<TripStatus, readonly TripStatus[]>
 
 @Injectable()
 export class TripsService {
+  private readonly logger = new Logger(TripsService.name);
   private readonly eligibilityService: DispatchEligibilityService;
 
   constructor(
@@ -50,6 +60,43 @@ export class TripsService {
     this.eligibilityService = dispatchEligibility ?? new DispatchEligibilityService();
   }
 
+  /**
+   * Executes a tenant-scoped dispatch transaction with bounded retries on canonical lock-set
+   * drift (`RetryableDispatchLockError`) or PostgreSQL `40P01` deadlock / `40001` serialization.
+   */
+  private async runTenantTxWithRetry<T>(
+    organizationId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= MAX_LOCK_RETRY_ATTEMPTS; attempt++) {
+      try {
+        return await this.prisma.runInTenantTransaction(organizationId, fn);
+      } catch (err) {
+        if (!isRetryableConcurrencyError(err) || attempt === MAX_LOCK_RETRY_ATTEMPTS) {
+          if (err instanceof RetryableDispatchLockError) {
+            throw new ConflictException(
+              'Concurrent trip resource mutation detected during lock acquisition; refresh and retry.',
+            );
+          }
+          throw err;
+        }
+        lastError = err;
+        this.logger.warn(
+          `Retrying dispatch transaction for org=${organizationId} (attempt ${attempt}/${MAX_LOCK_RETRY_ATTEMPTS}): ${sanitizeConnectionErrorMessage(err)}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+      }
+    }
+    throw lastError;
+  }
+
+  /**
+   * Persists failed dispatch validation events reliably outside the rolled-back business transaction:
+   * uses `AuditService.recordDurableEvent` (with idempotency key deduplication, recursive metadata
+   * redaction, retry, and durable `audit_outbox` fallback) while preserving the caller's original
+   * HTTP validation/concurrency exception.
+   */
   private async recordFailedDispatchAudit(
     auth: AuthContext,
     action: string,
@@ -65,26 +112,43 @@ export class TripsService {
     ) {
       return;
     }
+
+    const entry = {
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action,
+      resourceType: 'Trip',
+      resourceId: resourceId ?? null,
+      metadata: {
+        ...metadata,
+        reason: err.message,
+        errorType: err.name,
+      },
+    };
+
     try {
+      if (typeof this.auditService.recordDurableEvent === 'function') {
+        const result = await this.auditService.recordDurableEvent(entry, {
+          maxAttempts: 3,
+          retryDelayMs: 15,
+          throwOnTotalFailure: false,
+        });
+        if (result.persisted === 'failed') {
+          this.logger.error(
+            `Failed-dispatch audit persistence degraded for org=${auth.organizationId} action=${action} key=${result.idempotencyKey}: ${result.error ?? 'unknown'}`,
+          );
+        }
+        return;
+      }
+
+      // Compatibility path for lightweight unit-test stubs defining only `.record()`.
       await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-        await this.auditService.record(
-          {
-            organizationId: auth.organizationId,
-            actorUserId: auth.userId,
-            action,
-            resourceType: 'Trip',
-            resourceId,
-            metadata: {
-              ...metadata,
-              reason: err.message,
-              errorType: err.name,
-            },
-          },
-          tx,
-        );
+        await this.auditService.record(entry, tx);
       });
-    } catch {
-      // Best-effort audit on rolled-back dispatch attempts so original validation error is preserved.
+    } catch (auditErr) {
+      this.logger.error(
+        `Unexpected audit persistence failure for org=${auth.organizationId} action=${action}: ${sanitizeConnectionErrorMessage(auditErr)}`,
+      );
     }
   }
 
@@ -161,17 +225,17 @@ export class TripsService {
   }
 
   async createTrip(auth: AuthContext, dto: CreateTripDto): Promise<TripView> {
-    const plannedDeparture = new Date(dto.plannedDeparture);
-    const expectedArrival = new Date(dto.expectedArrival);
-    if (Number.isNaN(plannedDeparture.getTime()) || Number.isNaN(expectedArrival.getTime())) {
-      throw new BadRequestException('Invalid plannedDeparture or expectedArrival timestamp.');
-    }
-    if (expectedArrival <= plannedDeparture) {
-      throw new BadRequestException('Expected arrival must be after planned departure.');
-    }
-
     try {
-      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const plannedDeparture = new Date(dto.plannedDeparture);
+      const expectedArrival = new Date(dto.expectedArrival);
+      if (Number.isNaN(plannedDeparture.getTime()) || Number.isNaN(expectedArrival.getTime())) {
+        throw new BadRequestException('Invalid plannedDeparture or expectedArrival timestamp.');
+      }
+      if (expectedArrival <= plannedDeparture) {
+        throw new BadRequestException('Expected arrival must be after planned departure.');
+      }
+
+      return await this.runTenantTxWithRetry(auth.organizationId, async (tx) => {
         const vehicleId = dto.vehicleId ?? null;
         const driverId = dto.driverId ?? null;
         const initialStatus =
@@ -259,22 +323,48 @@ export class TripsService {
   }
 
   async assignTrip(auth: AuthContext, tripId: string, dto: AssignTripDto): Promise<TripView> {
-    if (dto.vehicleId === undefined && dto.driverId === undefined) {
-      throw new BadRequestException('Provide vehicleId and/or driverId to update trip assignment.');
-    }
-
     try {
-      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-        await this.eligibilityService.lockResources(tx, auth.organizationId, {
-          vehicleIds: [dto.vehicleId],
-          driverIds: [dto.driverId],
-          tripId,
-        });
+      if (dto.vehicleId === undefined && dto.driverId === undefined) {
+        throw new BadRequestException('Provide vehicleId and/or driverId to update trip assignment.');
+      }
 
-        const existing = await tx.trip.findFirst({
-          where: { id: tripId, organizationId: auth.organizationId },
-        });
-        if (!existing) throw new NotFoundException('Trip not found.');
+      return await this.runTenantTxWithRetry(auth.organizationId, async (tx) => {
+        const useSqlLocks =
+          typeof tx.$queryRaw === 'function' && UUID_REGEX.test(auth.organizationId);
+
+        let existing;
+        if (useSqlLocks) {
+          // Phase 1: Unlocked discovery read BEFORE acquiring ANY FOR UPDATE lock so we lock
+          // the complete resource graph strictly in `Vehicles -> Drivers -> Trips` order.
+          const preExisting = await tx.trip.findFirst({
+            where: { id: tripId, organizationId: auth.organizationId },
+            select: { id: true, vehicleId: true, driverId: true },
+          });
+          if (!preExisting) throw new NotFoundException('Trip not found.');
+
+          const locked = await this.eligibilityService.lockResources(tx, auth.organizationId, {
+            vehicleIds: [preExisting.vehicleId, dto.vehicleId],
+            driverIds: [preExisting.driverId, dto.driverId],
+            tripId,
+          });
+
+          existing = await tx.trip.findFirst({
+            where: { id: tripId, organizationId: auth.organizationId },
+          });
+          if (!existing) throw new NotFoundException('Trip not found.');
+
+          if (
+            (existing.vehicleId && !locked.vehicleIds.has(existing.vehicleId)) ||
+            (existing.driverId && !locked.driverIds.has(existing.driverId))
+          ) {
+            throw new RetryableDispatchLockError();
+          }
+        } else {
+          existing = await tx.trip.findFirst({
+            where: { id: tripId, organizationId: auth.organizationId },
+          });
+          if (!existing) throw new NotFoundException('Trip not found.');
+        }
 
         const currentRowVersion = (existing as { version?: number }).version;
         if (
@@ -305,11 +395,6 @@ export class TripsService {
             `Cannot remove vehicle or driver while trip is ${currentStatus}.`,
           );
         }
-
-        await this.eligibilityService.lockResources(tx, auth.organizationId, {
-          vehicleIds: [existing.vehicleId, nextVehicleId],
-          driverIds: [existing.driverId, nextDriverId],
-        });
 
         let nextStatus = currentStatus;
         if (currentStatus === TripStatus.PLANNED && nextVehicleId && nextDriverId) {
@@ -476,13 +561,43 @@ export class TripsService {
     dto: UpdateTripStatusDto,
   ): Promise<TripView> {
     try {
-      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-        await this.eligibilityService.lockResources(tx, auth.organizationId, { tripId });
+      return await this.runTenantTxWithRetry(auth.organizationId, async (tx) => {
+        const useSqlLocks =
+          typeof tx.$queryRaw === 'function' && UUID_REGEX.test(auth.organizationId);
 
-        const existing = await tx.trip.findFirst({
-          where: { id: tripId, organizationId: auth.organizationId },
-        });
-        if (!existing) throw new NotFoundException('Trip not found.');
+        let existing;
+        if (useSqlLocks) {
+          // Phase 1: Unlocked pre-read discovers vehicle/driver IDs BEFORE acquiring any lock,
+          // ensuring locks are ALWAYS acquired strictly in `Vehicles -> Drivers -> Trips` order.
+          const preExisting = await tx.trip.findFirst({
+            where: { id: tripId, organizationId: auth.organizationId },
+            select: { id: true, vehicleId: true, driverId: true },
+          });
+          if (!preExisting) throw new NotFoundException('Trip not found.');
+
+          const locked = await this.eligibilityService.lockResources(tx, auth.organizationId, {
+            vehicleIds: [preExisting.vehicleId],
+            driverIds: [preExisting.driverId],
+            tripId,
+          });
+
+          existing = await tx.trip.findFirst({
+            where: { id: tripId, organizationId: auth.organizationId },
+          });
+          if (!existing) throw new NotFoundException('Trip not found.');
+
+          if (
+            (existing.vehicleId && !locked.vehicleIds.has(existing.vehicleId)) ||
+            (existing.driverId && !locked.driverIds.has(existing.driverId))
+          ) {
+            throw new RetryableDispatchLockError();
+          }
+        } else {
+          existing = await tx.trip.findFirst({
+            where: { id: tripId, organizationId: auth.organizationId },
+          });
+          if (!existing) throw new NotFoundException('Trip not found.');
+        }
 
         const currentRowVersion = (existing as { version?: number }).version;
         if (
@@ -521,11 +636,6 @@ export class TripsService {
           dto.status === TripStatus.IN_PROGRESS ||
           dto.status === TripStatus.DELAYED
         ) {
-          await this.eligibilityService.lockResources(tx, auth.organizationId, {
-            vehicleIds: [existing.vehicleId],
-            driverIds: [existing.driverId],
-          });
-
           await this.eligibilityService.validate(tx, {
             organizationId: auth.organizationId,
             vehicleId: existing.vehicleId ?? null,

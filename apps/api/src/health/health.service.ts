@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { AuditService, type AuditReliabilityReport } from '../audit/audit.service';
 import { ObjectStorageService } from '../documents/object-storage.service';
 import { VirusScannerService, type AntivirusHealthReport } from '../documents/virus-scanner.interface';
 import { TcpTelemetryService } from '../gps/tcp-telemetry.service';
@@ -51,6 +52,7 @@ export interface ReadinessStatus {
   antivirus: AntivirusHealthReport;
   workers: WorkersReadiness;
   tcpIngest: TcpIngestHealthReport;
+  auditReliability?: AuditReliabilityReport;
   timestamp: string;
 }
 
@@ -91,6 +93,7 @@ export class HealthService {
     @Optional() @Inject(ObjectStorageService) private readonly objectStorage?: ObjectStorageService,
     @Optional() @Inject(VirusScannerService) private readonly virusScanner?: VirusScannerService,
     @Optional() @Inject(TcpTelemetryService) private readonly tcpTelemetryService?: TcpTelemetryService,
+    @Optional() @Inject(AuditService) private readonly auditService?: AuditService,
   ) {}
 
   getStatus(): HealthStatus {
@@ -271,6 +274,8 @@ export class HealthService {
       };
     }
 
+    const auditReliability = this.auditService?.getReliabilityStatus();
+
     return {
       status: dbReady && queueReady && workersReady && storageReady && antivirusReady && tcpReady ? 'ready' : 'degraded',
       database: dbReady ? 'connected' : 'disconnected',
@@ -286,6 +291,7 @@ export class HealthService {
         maintenanceSweeper,
       },
       tcpIngest,
+      ...(auditReliability ? { auditReliability } : {}),
       timestamp: new Date().toISOString(),
     };
   }

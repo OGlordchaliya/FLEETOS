@@ -1,0 +1,270 @@
+{
+  "schemaVersion": "1.0.0",
+  "policyNote": "Restricted or reciprocal copyleft dependencies (GPL, AGPL, SSPL, LGPL) BLOCK RELEASE unless explicitly risk-accepted by the Project Owner with approvedByOwner=true, non-placeholder ownerApprovalRef, future ISO expiresAt, and complete risk/control metadata. Weak file-level copyleft build tools (MPL-2.0) and attribution data (CC-BY-4.0) require THIRD_PARTY_NOTICES.md coverage and unmodified dependency verification. Automated agents MUST NEVER set approvedByOwner=true.",
+  "allowedPermissiveLicenses": [
+    "MIT",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "Apache 2.0",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "PSF-2.0",
+    "BlueOak-1.0.0",
+    "WTFPL",
+    "Zlib",
+    "CC-BY-3.0",
+    "Artistic-2.0",
+    "BSD"
+  ],
+  "attributionNoticeLicenses": [
+    "CC-BY-4.0"
+  ],
+  "weakCopyleftBuildToolsAllowed": [
+    "MPL-2.0"
+  ],
+  "exceptions": [
+    {
+      "findingId": "LIC-SHARP-001",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-darwin-arm64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed or loaded on Linux x64 production server containers (macOS ARM64 optional prebuild present only in cross-platform package-lock.json).",
+      "reasonForException": "Optional image-optimization prebuild pulled transitively by Next.js lockfile; FleetOS web frontend uses standard <img> assets without next/image optimization.",
+      "riskAssessment": "LGPL-3.0 dynamic shared library unmodified; zero static binary linkage or redistributed macOS binary.",
+      "compensatingControls": [
+        "Documented full LGPL-3.0 attribution and source availability notice in THIRD_PARTY_NOTICES.md",
+        "Zero modification to upstream sharp/libvips binaries"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-002",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-darwin-x64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed or loaded on Linux x64 production server containers.",
+      "reasonForException": "Optional macOS x64 libvips prebuild listed in cross-platform lockfile.",
+      "riskAssessment": "Zero runtime execution or static linking in Linux production image.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-003",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linux-arm",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed on x86_64 Docker containers.",
+      "reasonForException": "Optional Linux ARMv7 prebuild listed in cross-platform lockfile.",
+      "riskAssessment": "Unmodified LGPL-3.0 optional prebuild.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-004",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linux-arm64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed on x86_64 Docker containers.",
+      "reasonForException": "Optional Linux ARM64 prebuild listed in cross-platform lockfile.",
+      "riskAssessment": "Unmodified LGPL-3.0 optional prebuild.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-005",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linux-ppc64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed on x86_64 Docker containers.",
+      "reasonForException": "Optional PPC64 prebuild listed in cross-platform lockfile.",
+      "riskAssessment": "Unmodified LGPL-3.0 optional prebuild.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-006",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linux-riscv64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed on x86_64 Docker containers.",
+      "reasonForException": "Optional RISC-V64 prebuild listed in cross-platform lockfile.",
+      "riskAssessment": "Unmodified LGPL-3.0 optional prebuild.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-007",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linux-s390x",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed on x86_64 Docker containers.",
+      "reasonForException": "Optional s390x prebuild listed in cross-platform lockfile.",
+      "riskAssessment": "Unmodified LGPL-3.0 optional prebuild.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-008",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linux-x64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Optional dependency present in Next.js server node_modules on Linux x64, though FleetOS Web has 0 next/image call sites.",
+      "reasonForException": "SaaS server-only unmodified LGPL-3.0 shared library optional prebuild from Next.js; requires Project Owner decision on LGPL-3.0 SaaS acceptance or --omit=optional image build.",
+      "riskAssessment": "Medium policy compliance item; SaaS execution of unmodified LGPL-3.0 library dynamically loaded via N-API avoids proprietary static linkage under LGPL Section 4, provided attribution and unmodified upstream availability are maintained.",
+      "compensatingControls": [
+        "Zero next/image imports across apps/web",
+        "Unmodified upstream binaries + LGPL-3.0 attribution in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-009",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linuxmusl-arm64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed on x86_64 Docker containers.",
+      "reasonForException": "Optional Alpine musl ARM64 prebuild in cross-platform lockfile.",
+      "riskAssessment": "Unmodified LGPL-3.0 optional prebuild.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-010",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-libvips-linuxmusl-x64",
+      "version": "1.3.5",
+      "license": "LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Optional prebuild present inside node:22-alpine Web image node_modules without next/image call sites.",
+      "reasonForException": "Optional Alpine musl x64 libvips prebuild from Next.js.",
+      "riskAssessment": "Medium policy compliance item requiring Owner sign-off on LGPL-3.0 SaaS usage or Docker --omit=optional.",
+      "compensatingControls": [
+        "Zero next/image call sites; LGPL-3.0 notice documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-011",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-wasm32",
+      "version": "0.35.6",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Not installed in native Linux container runtime.",
+      "reasonForException": "Optional WebAssembly sharp addon in cross-platform lockfile.",
+      "riskAssessment": "Composite SPDX expression includes LGPL-3.0-or-later requiring formal Owner policy exception.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-012",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-win32-arm64",
+      "version": "0.35.6",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Windows ARM64 developer lockfile entry only; absent in Linux runtime containers.",
+      "reasonForException": "Cross-platform optional sharp binding.",
+      "riskAssessment": "Not distributed in Linux container runtime; LGPL-3.0 component documented.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-013",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-win32-ia32",
+      "version": "0.35.6",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Windows 32-bit lockfile entry only; absent in Linux runtime containers.",
+      "reasonForException": "Cross-platform optional sharp binding.",
+      "riskAssessment": "Not distributed in Linux container runtime.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    },
+    {
+      "findingId": "LIC-SHARP-014",
+      "issueRegisterId": "AUDIT-NEW-55",
+      "package": "@img/sharp-win32-x64",
+      "version": "0.35.6",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "dependencyPath": "@fleetos/web -> next@15.5.31 -> optionalDependencies -> sharp@0.35.6",
+      "applicableToRuntime": "Windows x64 developer lockfile entry only; absent in Linux runtime containers.",
+      "reasonForException": "Cross-platform optional sharp binding.",
+      "riskAssessment": "Not distributed in Linux container runtime.",
+      "compensatingControls": [
+        "Documented in THIRD_PARTY_NOTICES.md"
+      ],
+      "expiresAt": null,
+      "approvedByOwner": false,
+      "ownerApprovalRef": null
+    }
+  ]
+}

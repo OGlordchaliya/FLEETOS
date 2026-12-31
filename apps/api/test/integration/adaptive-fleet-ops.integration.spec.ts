@@ -44,6 +44,7 @@ const describeDb = RUN_DB_INTEGRATION ? describe : describe.skip;
 describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite', () => {
   let adminPrisma: PrismaClient;
   let appPrisma: PrismaService;
+  let auditService: AuditService;
   let vehiclesService: VehiclesService;
   let driversService: DriversService;
   let tripsService: TripsService;
@@ -84,6 +85,7 @@ describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite
     await appPrisma.$connect();
 
     const audit = new AuditService(appPrisma);
+    auditService = audit;
     const entitlements = new EntitlementService(appPrisma);
     const encryption = new EncryptionService();
     alertsService = new AlertsService(appPrisma, audit);
@@ -495,5 +497,211 @@ describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite
     });
     expect(searchedInbox.pagination?.filteredItems).toBeGreaterThanOrEqual(1);
     expect(searchedInbox.pagination?.totalItems).toBe(inboxPage1.totals.all);
+  });
+
+  it('Enforces PostgreSQL canonical Vehicles -> Drivers -> Trips lock ordering under concurrent assignment, reassignment & status updates without deadlocks or cross-tenant leaks', async () => {
+    const ctxA = makeAuth(orgAId, userAId, 'adaptive-a@fleetos.test');
+    const ctxB = makeAuth(orgBId, userBId, 'adaptive-b@fleetos.test');
+
+    await adminPrisma.subscription.updateMany({
+      where: { organizationId: orgAId },
+      data: { maxVehicles: 25, maxUsers: 25, maxGpsDevices: 25 },
+    });
+
+    const [veh1, veh2, drv1, drv2] = await Promise.all([
+      vehiclesService.create(ctxA, { registrationNumber: 'MH20-CONC-1', name: 'Conc Vehicle 1' }),
+      vehiclesService.create(ctxA, { registrationNumber: 'MH20-CONC-2', name: 'Conc Vehicle 2' }),
+      driversService.create(ctxA, {
+        employeeId: 'CONC-DRV-1',
+        fullName: 'Concurrent Driver 1',
+        licenceNumber: 'MH20-11223344',
+        licenceExpiry: '2030-12-31T00:00:00Z',
+      }),
+      driversService.create(ctxA, {
+        employeeId: 'CONC-DRV-2',
+        fullName: 'Concurrent Driver 2',
+        licenceNumber: 'MH20-55667788',
+        licenceExpiry: '2030-12-31T00:00:00Z',
+      }),
+    ]);
+
+    // 1. Two unassigned trips compete concurrently for the SAME vehicle (one succeeds, one cleanly gets ConflictException, zero 40P01/500)
+    const [raceTrip1, raceTrip2] = await Promise.all([
+      tripsService.createTrip(ctxA, {
+        origin: 'Mumbai Port',
+        destination: 'Pune Hub',
+        plannedDeparture: '2027-02-01T08:00:00Z',
+        expectedArrival: '2027-02-01T14:00:00Z',
+      }),
+      tripsService.createTrip(ctxA, {
+        origin: 'Mumbai Port',
+        destination: 'Nashik Hub',
+        plannedDeparture: '2027-02-01T09:00:00Z',
+        expectedArrival: '2027-02-01T15:00:00Z',
+      }),
+    ]);
+
+    const sameVehicleResults = await Promise.allSettled([
+      tripsService.assignTrip(ctxA, raceTrip1.id, { vehicleId: veh1.id, driverId: drv1.id }),
+      tripsService.assignTrip(ctxA, raceTrip2.id, { vehicleId: veh1.id, driverId: drv2.id }),
+    ]);
+    const sameVehSuccess = sameVehicleResults.filter(
+      (r): r is PromiseFulfilledResult<Awaited<ReturnType<TripsService['assignTrip']>>> => r.status === 'fulfilled',
+    );
+    const sameVehRejected = sameVehicleResults.filter(
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    );
+    expect(sameVehSuccess).toHaveLength(1);
+    expect(sameVehRejected).toHaveLength(1);
+    expect(sameVehRejected[0]?.reason).toBeInstanceOf(ConflictException);
+
+    // 2. Competing assignment vs status update on assigned trip settles deterministically without SQL deadlock
+    const assignedTripId = sameVehSuccess[0]!.value.id;
+    const swapAndStatusResults = await Promise.allSettled([
+      tripsService.assignTrip(ctxA, assignedTripId, { vehicleId: veh2.id, driverId: drv2.id }),
+      tripsService.updateStatus(ctxA, assignedTripId, { status: TripStatus.IN_PROGRESS }),
+    ]);
+    expect(swapAndStatusResults.some((r) => r.status === 'fulfilled')).toBe(true);
+    for (const r of swapAndStatusResults) {
+      if (r.status === 'rejected') {
+        expect(r.reason instanceof ConflictException || r.reason instanceof BadRequestException).toBe(true);
+      }
+    }
+
+    // 3. Cross-tenant isolation: Org B cannot assign or mutate Org A trips/vehicles
+    await expect(
+      tripsService.assignTrip(ctxB, assignedTripId, { vehicleId: veh1.id, driverId: drv1.id }),
+    ).rejects.toThrow();
+  });
+
+  it('Executes genuine DB-side Operations Inbox SQL CTE pagination across 120+ records with filters, sorting, empty sets & concurrent mutations', async () => {
+    const ctxA = makeAuth(orgAId, userAId, 'adaptive-a@fleetos.test');
+    const baseTime = Date.parse('2027-03-01T08:00:00Z');
+
+    // Seed 120 unassigned PLANNED trips in PostgreSQL via adminPrisma for Org A (zero vehicle quota conflict)
+    const batchData = [];
+    for (let i = 0; i < 120; i += 1) {
+      batchData.push({
+        organizationId: orgAId,
+        origin: `ScaleTrip-${String(i).padStart(3, '0')} Mumbai`,
+        destination: `Hub-${i % 10}`,
+        plannedDeparture: new Date(baseTime + i * 60_000),
+        expectedArrival: new Date(baseTime + (i + 120) * 60_000),
+        status: TripStatus.PLANNED as any,
+        dataOrigin: PrismaDataOrigin.PRODUCTION,
+      });
+    }
+    await adminPrisma.trip.createMany({ data: batchData });
+
+    const page1 = await inboxService.getInbox(ctxA, {
+      category: 'TRIP_UNASSIGNED',
+      page: 1,
+      limit: 10,
+      sortBy: 'title',
+      sortOrder: 'asc',
+    });
+    const page2 = await inboxService.getInbox(ctxA, {
+      category: 'TRIP_UNASSIGNED',
+      page: 2,
+      limit: 10,
+      sortBy: 'title',
+      sortOrder: 'asc',
+    });
+
+    expect(page1.items).toHaveLength(10);
+    expect(page2.items).toHaveLength(10);
+    expect(page1.pagination?.filteredItems).toBeGreaterThanOrEqual(120);
+    expect(page1.items[0]?.id).not.toBe(page2.items[0]?.id);
+
+    // Search filter with special LIKE characters executes safely on DB and clamping works
+    const noMatch = await inboxService.getInbox(ctxA, { search: 'NONEXISTENT_100%_QUERY', page: 5, limit: 10 });
+    expect(noMatch.items).toHaveLength(0);
+    expect(noMatch.pagination?.page).toBe(1);
+
+    // Concurrent inbox read during live trip cancellation mutation remains consistent
+    await Promise.all([
+      inboxService.getInbox(ctxA, { page: 1, limit: 15 }),
+      adminPrisma.trip.updateMany({
+        where: { organizationId: orgAId, origin: { startsWith: 'ScaleTrip-0' } },
+        data: { status: TripStatus.CANCELLED as any },
+      }),
+      inboxService.getInbox(ctxA, { page: 2, limit: 15 }),
+    ]);
+
+    await adminPrisma.trip.deleteMany({
+      where: { organizationId: orgAId, origin: { startsWith: 'ScaleTrip-' } },
+    });
+  });
+
+  it('Persists durable failed-dispatch audits via PostgreSQL, verifies audit_outbox FORCE RLS 31st table & tenant-scoped sweeper drain', async () => {
+    const ctxA = makeAuth(orgAId, userAId, 'adaptive-a@fleetos.test');
+    const ctxB = makeAuth(orgBId, userBId, 'adaptive-b@fleetos.test');
+
+    // Verify 31+ FORCE RLS tables exist in PostgreSQL including audit_outbox
+    const rlsRows = await adminPrisma.$queryRaw<Array<{ tablename: string; rowsecurity: boolean; relforcerowsecurity: boolean }>>`
+      SELECT t.tablename, t.rowsecurity, c.relforcerowsecurity
+      FROM pg_tables t
+      JOIN pg_namespace n ON n.nspname = t.schemaname
+      JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename
+      WHERE t.schemaname = 'public' AND t.tablename = 'audit_outbox'
+    `;
+    expect(rlsRows).toHaveLength(1);
+    expect(rlsRows[0]?.rowsecurity).toBe(true);
+    expect(rlsRows[0]?.relforcerowsecurity).toBe(true);
+
+    // Failed dispatch attempt preserves HTTP BadRequestException and persists durable audit in PostgreSQL
+    const maintVeh = await vehiclesService.create(ctxA, {
+      registrationNumber: 'MH21-AUDIT-MAINT',
+      name: 'Maint Audit Truck',
+    });
+    await vehiclesService.update(ctxA, maintVeh.id, { status: VehicleStatus.MAINTENANCE });
+
+    await expect(
+      tripsService.createTrip(ctxA, {
+        origin: 'Pune',
+        destination: 'Mumbai',
+        plannedDeparture: '2027-02-10T08:00:00Z',
+        expectedArrival: '2027-02-10T12:00:00Z',
+        vehicleId: maintVeh.id,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    const failAudits = await appPrisma.runInTenantTransaction(orgAId, (tx) =>
+      tx.auditLog.findMany({
+        where: { organizationId: orgAId, action: 'TRIP_DISPATCH_VALIDATION_FAILED' },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      }),
+    );
+    expect(failAudits.length).toBeGreaterThanOrEqual(1);
+
+    // Seed an audit_outbox entry in Org A and confirm Org B RLS cannot read it, then drain Org A into audit_logs
+    const idemKey = `live-drain-${Date.now()}`;
+    await appPrisma.runInTenantTransaction(orgAId, (tx) =>
+      tx.auditOutbox.create({
+        data: {
+          organizationId: orgAId,
+          actorUserId: userAId,
+          idempotencyKey: idemKey,
+          action: 'trip.dispatch_rejected',
+          resourceType: 'trip',
+          resourceId: 'live-outbox-entity',
+          metadataJson: { reason: 'live fallback drain test' },
+        },
+      }),
+    );
+
+    const orgBOutboxVisible = await appPrisma.runInTenantTransaction(orgBId, (tx) =>
+      tx.auditOutbox.findMany({ where: { idempotencyKey: idemKey } }),
+    );
+    expect(orgBOutboxVisible).toHaveLength(0);
+
+    const drainRes = await auditService.drainOutboxForOrganization(orgAId, 20);
+    expect(drainRes.delivered).toBeGreaterThanOrEqual(1);
+
+    const drainedAudit = await appPrisma.runInTenantTransaction(orgAId, (tx) =>
+      tx.auditLog.findFirst({ where: { idempotencyKey: idemKey } }),
+    );
+    expect(drainedAudit?.resourceId).toBe('live-outbox-entity');
   });
 });

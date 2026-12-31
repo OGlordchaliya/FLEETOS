@@ -285,6 +285,7 @@ model Organization {
   reportExportJobs     ReportExportJob[]
   notificationPrefs    NotificationPreference[]
   dataImportJobs       DataImportJob[]
+  auditOutboxEntries   AuditOutbox[]
 
   @@index([status])
   @@map("organizations")
@@ -442,6 +443,7 @@ model AuditLog {
   action         String   @db.VarChar(120)
   resourceType   String   @map("resource_type") @db.VarChar(80)
   resourceId     String?  @map("resource_id") @db.VarChar(120)
+  idempotencyKey String?  @map("idempotency_key") @db.VarChar(180)
   metadataJson   Json?    @map("metadata_json")
   ipAddress      String?  @map("ip_address") @db.VarChar(64)
   userAgent      String?  @map("user_agent") @db.VarChar(512)
@@ -454,6 +456,39 @@ model AuditLog {
   @@index([actorUserId, createdAt(sort: Desc)])
   @@index([resourceType, resourceId])
   @@map("audit_logs")
+}
+
+enum AuditOutboxStatus {
+  PENDING
+  DELIVERED
+  FAILED
+}
+
+model AuditOutbox {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  actorUserId    String?           @map("actor_user_id") @db.Uuid
+  action         String            @db.VarChar(120)
+  resourceType   String            @map("resource_type") @db.VarChar(80)
+  resourceId     String?           @map("resource_id") @db.VarChar(120)
+  idempotencyKey String            @map("idempotency_key") @db.VarChar(180)
+  metadataJson   Json?             @map("metadata_json")
+  ipAddress      String?           @map("ip_address") @db.VarChar(64)
+  userAgent      String?           @map("user_agent") @db.VarChar(512)
+  status         AuditOutboxStatus @default(PENDING)
+  attempts       Int               @default(0)
+  lastError      String?           @map("last_error") @db.Text
+  nextRetryAt    DateTime          @default(now()) @map("next_retry_at") @db.Timestamptz(6)
+  deliveredAt    DateTime?         @map("delivered_at") @db.Timestamptz(6)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status, nextRetryAt])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@map("audit_outbox")
 }
 
 model Vehicle {
@@ -494,7 +529,7 @@ model Vehicle {
   geofenceEvents       GeofenceEvent[]
 
   @@unique([organizationId, registrationNumber])
-  @@index([organizationId, status])
+  @@index([organizationId, status, createdAt(sort: Desc)])
   @@index([organizationId, dataOrigin])
   @@map("vehicles")
 }
@@ -527,6 +562,7 @@ model Driver {
 
   @@unique([organizationId, employeeId])
   @@index([organizationId, employmentStatus])
+  @@index([organizationId, archivedAt, createdAt(sort: Desc)])
   @@index([organizationId, dataOrigin])
   @@index([userId])
   @@map("drivers")

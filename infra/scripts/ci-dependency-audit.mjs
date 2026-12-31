@@ -754,6 +754,8 @@ function main() {
 
   const output = {
     generatedAt: new Date().toISOString(),
+    commitSha: process.env.GITHUB_SHA || null,
+    runId: process.env.GITHUB_RUN_ID || null,
     ...evaluation,
   };
   fs.writeFileSync(path.join(outDir, 'dependency-audit-summary.json'), JSON.stringify(output, null, 2));

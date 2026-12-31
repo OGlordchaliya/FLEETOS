@@ -36,6 +36,7 @@ import { OrganizationsService } from '../../src/organizations/organizations.serv
 import type { PrismaService } from '../../src/prisma/prisma.service';
 import { MaintenanceSweeperWorker } from '../../src/queues/maintenance-sweeper.worker';
 import {
+  JOB_DRAIN_AUDIT_OUTBOX,
   JOB_PURGE_EXPIRED_EXPORTS,
   JOB_PURGE_EXPIRED_RECEIPTS,
   JOB_SCAN_EXPIRING_DOCUMENTS,
@@ -761,6 +762,7 @@ describe('Backend Remediation Regression Suite (AUDIT-NEW-01..17)', () => {
       JOB_PURGE_EXPIRED_RECEIPTS,
       JOB_SCAN_EXPIRING_DOCUMENTS,
       JOB_PURGE_EXPIRED_EXPORTS,
+      JOB_DRAIN_AUDIT_OUTBOX,
     ]);
   });
 });

@@ -16,6 +16,7 @@ import {
   type BullMqClosableResource,
 } from './queue.config';
 import {
+  JOB_DRAIN_AUDIT_OUTBOX,
   JOB_PURGE_EXPIRED_EXPORTS,
   JOB_PURGE_EXPIRED_RECEIPTS,
   JOB_SCAN_EXPIRING_DOCUMENTS,
@@ -24,6 +25,7 @@ import {
   MAX_REAPER_BATCHES_PER_ORG,
   ORG_SCAN_BATCH_LIMIT,
   REAPER_BATCH_LIMIT,
+  type DrainAuditOutboxOutcome,
   type MaintenanceSweeperJobPayload,
   type PurgeExpiredExportsOutcome,
   type PurgeReceiptsOutcome,
@@ -127,6 +129,7 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     | PurgeReceiptsOutcome
     | SweepExpiringDocumentsOutcome
     | PurgeExpiredExportsOutcome
+    | DrainAuditOutboxOutcome
   > {
     if (job.name === JOB_SWEEP_OFFLINE_DEVICES) {
       return this.sweepOfflineDevices();
@@ -139,6 +142,9 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     }
     if (job.name === JOB_PURGE_EXPIRED_EXPORTS) {
       return this.purgeExpiredReportExports();
+    }
+    if (job.name === JOB_DRAIN_AUDIT_OUTBOX) {
+      return this.drainAuditOutbox();
     }
     throw new Error(`Unsupported maintenance sweeper job: ${job.name}`);
   }
@@ -484,5 +490,26 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
     );
 
     return { organizationsScanned, purgedArtifacts };
+  }
+
+  /**
+   * Replays pending failed-dispatch and critical audit_outbox entries cleanly per tenant under FORCE RLS.
+   */
+  async drainAuditOutbox(
+    targetOrganizationIds?: readonly string[],
+  ): Promise<DrainAuditOutboxOutcome> {
+    let delivered = 0;
+    let failed = 0;
+    let deduplicated = 0;
+    const organizationsScanned = await this.forEachActiveOrganization(
+      targetOrganizationIds,
+      async (organizationId) => {
+        const res = await this.auditService.drainOutboxForOrganization(organizationId);
+        delivered += res.delivered;
+        failed += res.failed;
+        deduplicated += res.deduplicated;
+      },
+    );
+    return { organizationsScanned, delivered, failed, deduplicated };
   }
 }

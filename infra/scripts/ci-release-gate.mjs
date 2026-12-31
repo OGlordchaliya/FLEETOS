@@ -1,7 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const GATE_STATES = ['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN', 'MISSING_REPORT', 'INVALID_REPORT'];
+export const GATE_STATES = [
+  'PASS',
+  'FAIL',
+  'BLOCKED',
+  'NOT_RUN',
+  'MISSING_REPORT',
+  'INVALID_REPORT',
+  'STALE_REPORT',
+];
+
+const DEFAULT_MAX_REPORT_AGE_MS = 24 * 60 * 60 * 1000;
 
 export function classifyUpstreamJobState(rawOutcome) {
   switch (String(rawOutcome || '').toLowerCase()) {
@@ -68,6 +78,43 @@ export function readStructuredReportFile(filePath, label) {
       reason: `Corrupted JSON in ${label} report (${err instanceof Error ? err.message : String(err)}).`,
     };
   }
+}
+
+export function validateReportFreshnessAndCommit(report, label, expectedCommitSha, nowMs = Date.now(), maxAgeMs = DEFAULT_MAX_REPORT_AGE_MS) {
+  if (!report || typeof report !== 'object' || report.__parseState) {
+    return { ok: true, state: 'PASS', reason: null };
+  }
+
+  if (expectedCommitSha) {
+    if (!report.commitSha || report.commitSha !== expectedCommitSha) {
+      return {
+        ok: false,
+        state: 'INVALID_REPORT',
+        reason: `${label} commitSha mismatch (expected ${expectedCommitSha}, got ${report.commitSha ?? 'missing'}).`,
+      };
+    }
+  }
+
+  const tsRaw = report.generatedAt || report.evaluatedAt;
+  if (tsRaw !== undefined) {
+    const tsMs = Date.parse(String(tsRaw));
+    if (Number.isNaN(tsMs)) {
+      return {
+        ok: false,
+        state: 'INVALID_REPORT',
+        reason: `${label} contains invalid timestamp "${String(tsRaw)}".`,
+      };
+    }
+    if (nowMs - tsMs > maxAgeMs) {
+      return {
+        ok: false,
+        state: 'STALE_REPORT',
+        reason: `${label} report timestamp (${tsRaw}) exceeded freshness SLA (>24h old).`,
+      };
+    }
+  }
+
+  return { ok: true, state: 'PASS', reason: null };
 }
 
 export function classifyDependencyAuditSummary(summaryInput) {
@@ -172,7 +219,7 @@ export function classifyTrivySummary(scanInput, label) {
   if (scanInput.critical > 0 || scanInput.high > 0) {
     return {
       state: 'FAIL',
-      reason: `${label} reported critical=${scanInput.critical}, high=${scanInput.high} container vulnerabilities.`,
+      reason: `${label} reported critical=${scanInput.critical}, high=${scanInput.high} findings.`,
       data: scanInput,
     };
   }
@@ -180,8 +227,40 @@ export function classifyTrivySummary(scanInput, label) {
   return { state: 'PASS', reason: null, data: scanInput };
 }
 
+export function classifyGenericPolicySummary(summaryInput, label) {
+  if (summaryInput === null || summaryInput === undefined) {
+    return { state: 'MISSING_REPORT', reason: `Missing ${label} report (never treated as PASS).`, data: null };
+  }
+  if (summaryInput.__parseState) {
+    return { state: summaryInput.__parseState, reason: summaryInput.__parseReason, data: null };
+  }
+  if (typeof summaryInput !== 'object' || Array.isArray(summaryInput)) {
+    return { state: 'INVALID_REPORT', reason: `${label} report is not a JSON object.`, data: null };
+  }
+  const status = summaryInput.status;
+  if (status === 'BLOCKED' || status === 'MISSING_REPORT' || status === 'INVALID_REPORT' || status === 'NOT_RUN') {
+    return {
+      state: status,
+      reason: (summaryInput.reasons || summaryInput.failures || [`${label} reported ${status}.`]).join('; '),
+      data: summaryInput,
+    };
+  }
+  if (status === 'FAIL' || summaryInput.policyPassed === false) {
+    return {
+      state: 'FAIL',
+      reason: (summaryInput.reasons || summaryInput.failures || [`${label} failed policy validation.`]).join('; '),
+      data: summaryInput,
+    };
+  }
+  if (status === 'PASS' && summaryInput.policyPassed === true) {
+    return { state: 'PASS', reason: null, data: summaryInput };
+  }
+  return { state: 'INVALID_REPORT', reason: `${label} has unrecognized status "${String(status)}".`, data: summaryInput };
+}
+
 function resolveOverallGateStatus(allStates) {
   if (allStates.every((s) => s === 'PASS')) return 'PASS';
+  if (allStates.includes('STALE_REPORT')) return 'STALE_REPORT';
   if (allStates.includes('INVALID_REPORT')) return 'INVALID_REPORT';
   if (allStates.includes('MISSING_REPORT')) return 'MISSING_REPORT';
   if (allStates.includes('BLOCKED')) return 'BLOCKED';
@@ -192,7 +271,12 @@ function resolveOverallGateStatus(allStates) {
 
 export function resolveReleaseVerdict(gateStatus) {
   if (gateStatus === 'PASS') return 'READY';
-  if (gateStatus === 'BLOCKED' || gateStatus === 'MISSING_REPORT' || gateStatus === 'INVALID_REPORT') {
+  if (
+    gateStatus === 'BLOCKED' ||
+    gateStatus === 'MISSING_REPORT' ||
+    gateStatus === 'INVALID_REPORT' ||
+    gateStatus === 'STALE_REPORT'
+  ) {
     return 'BLOCKED';
   }
   return 'NOT READY';
@@ -204,10 +288,20 @@ export function evaluateReleaseGate({
   trivyApiSummary,
   trivyWebSummary,
   trivyFsSummary,
+  licensePolicySummary,
+  securityConfigSummary,
+  appVerifySummary,
+  expectedCommitSha = null,
+  nowMs = Date.now(),
   downloadArtifactsOutcome = 'success',
 }) {
   const includeTrivyFs =
     trivyFsSummary !== undefined || (jobResults && Object.prototype.hasOwnProperty.call(jobResults, 'trivy-fs'));
+  const includeLicensePolicy =
+    licensePolicySummary !== undefined ||
+    securityConfigSummary !== undefined ||
+    (jobResults && Object.prototype.hasOwnProperty.call(jobResults, 'security-and-license-gate'));
+  const includeAppVerifyReport = appVerifySummary !== undefined;
 
   const requiredJobs = [
     'app-verify',
@@ -217,6 +311,7 @@ export function evaluateReleaseGate({
     'trivy-api',
     'trivy-web',
     ...(includeTrivyFs ? ['trivy-fs'] : []),
+    ...(includeLicensePolicy ? ['security-and-license-gate'] : []),
   ];
 
   const failures = [];
@@ -239,31 +334,81 @@ export function evaluateReleaseGate({
     }
   }
 
+  const checkReportFreshness = (reportObj, label) => {
+    const f = validateReportFreshnessAndCommit(reportObj, label, expectedCommitSha, nowMs);
+    if (!f.ok) {
+      statePool.push(f.state);
+      failures.push(`${label} integrity [${f.state}]: ${f.reason}`);
+    }
+    return f.state;
+  };
+
   const depEval = classifyDependencyAuditSummary(dependencyAuditSummary);
   statePool.push(depEval.state);
   if (depEval.state !== 'PASS') {
     failures.push(`Dependency audit report [${depEval.state}]: ${depEval.reason}`);
+  } else {
+    checkReportFreshness(dependencyAuditSummary, 'dependency-audit');
   }
 
   const trivyApiEval = classifyTrivySummary(trivyApiSummary, 'trivy-api');
   statePool.push(trivyApiEval.state);
   if (trivyApiEval.state !== 'PASS') {
     failures.push(`Trivy API report [${trivyApiEval.state}]: ${trivyApiEval.reason}`);
+  } else {
+    checkReportFreshness(trivyApiSummary, 'trivy-api');
   }
 
   const trivyWebEval = classifyTrivySummary(trivyWebSummary, 'trivy-web');
   statePool.push(trivyWebEval.state);
   if (trivyWebEval.state !== 'PASS') {
     failures.push(`Trivy Web report [${trivyWebEval.state}]: ${trivyWebEval.reason}`);
+  } else {
+    checkReportFreshness(trivyWebSummary, 'trivy-web');
   }
 
-  const trivyFsEval = includeTrivyFs
-    ? classifyTrivySummary(trivyFsSummary, 'trivy-fs')
-    : null;
+  const trivyFsEval = includeTrivyFs ? classifyTrivySummary(trivyFsSummary, 'trivy-fs') : null;
   if (trivyFsEval) {
     statePool.push(trivyFsEval.state);
     if (trivyFsEval.state !== 'PASS') {
-      failures.push(`Trivy FS/Secrets/Misconfig report [${trivyFsEval.state}]: ${trivyFsEval.reason}`);
+      failures.push(`Trivy FS/Secrets/Misconfig/License report [${trivyFsEval.state}]: ${trivyFsEval.reason}`);
+    } else {
+      checkReportFreshness(trivyFsSummary, 'trivy-fs');
+    }
+  }
+
+  const licenseEval = includeLicensePolicy
+    ? classifyGenericPolicySummary(licensePolicySummary, 'license-policy')
+    : null;
+  if (licenseEval) {
+    statePool.push(licenseEval.state);
+    if (licenseEval.state !== 'PASS') {
+      failures.push(`License policy report [${licenseEval.state}]: ${licenseEval.reason}`);
+    } else {
+      checkReportFreshness(licensePolicySummary, 'license-policy');
+    }
+  }
+
+  const secConfigEval = includeLicensePolicy
+    ? classifyGenericPolicySummary(securityConfigSummary, 'security-config')
+    : null;
+  if (secConfigEval) {
+    statePool.push(secConfigEval.state);
+    if (secConfigEval.state !== 'PASS') {
+      failures.push(`Security config report [${secConfigEval.state}]: ${secConfigEval.reason}`);
+    } else {
+      checkReportFreshness(securityConfigSummary, 'security-config');
+    }
+  }
+
+  let appVerifyReportState = null;
+  if (includeAppVerifyReport) {
+    appVerifyReportState = classifyGenericPolicySummary(appVerifySummary, 'app-verify');
+    statePool.push(appVerifyReportState.state);
+    if (appVerifyReportState.state !== 'PASS') {
+      failures.push(`App-Verify summary [${appVerifyReportState.state}]: ${appVerifyReportState.reason}`);
+    } else {
+      checkReportFreshness(appVerifySummary, 'app-verify');
     }
   }
 
@@ -272,24 +417,37 @@ export function evaluateReleaseGate({
   const releaseApproved = gateStatus === 'PASS' && failures.length === 0;
 
   const appState = jobStatuses['app-verify'] || 'NOT_RUN';
+  const appChecks = appVerifySummary?.checks || {};
+  const checkState = (key) => {
+    if (appState !== 'PASS') return appState;
+    if (includeAppVerifyReport && appChecks[key] === false) return 'FAIL';
+    return 'PASS';
+  };
+
   const mandatoryChecklist = {
     applicationVerification: appState,
+    backendTypecheck: checkState('backendTypecheck'),
+    webTypecheck: checkState('webTypecheck'),
+    mobileTypecheck: checkState('mobileTypecheck'),
+    packagesTypecheck: checkState('packagesTypecheck'),
     typeScriptValidation: appState,
-    lint: appState,
-    unitTests: appState,
-    integrationTests: appState,
-    postgreSqlTests: appState,
-    postGisTests: appState,
-    adaptiveFleetTests: appState,
-    phaseERegressionTests: appState,
-    migrationValidation: appState,
-    tenantIsolationTests: appState,
+    lint: checkState('lint'),
+    unitTests: checkState('unitTests'),
+    integrationTests: checkState('integrationTests'),
+    postgreSqlTests: checkState('postgreSqlTests'),
+    postGisTests: checkState('postGisTests'),
+    adaptiveFleetTests: checkState('adaptiveFleetTests'),
+    phaseERegressionTests: checkState('phaseERegressionTests'),
+    migrationValidation: checkState('migrationValidation'),
+    tenantIsolationTests: checkState('tenantIsolationTests'),
     apiDockerBuild: jobStatuses['build-api-image'] || 'NOT_RUN',
     webDockerBuild: jobStatuses['build-web-image'] || 'NOT_RUN',
     dependencyAudit: depEval.state,
     apiTrivyScan: trivyApiEval.state,
     webTrivyScan: trivyWebEval.state,
     ...(trivyFsEval ? { fsTrivyScan: trivyFsEval.state } : {}),
+    ...(licenseEval ? { licensePolicyValidation: licenseEval.state } : {}),
+    ...(secConfigEval ? { securityConfigValidation: secConfigEval.state } : {}),
     securityChecks: gateStatus === 'PASS' ? 'PASS' : verdict,
   };
 
@@ -297,14 +455,18 @@ export function evaluateReleaseGate({
     releaseApproved,
     gateStatus,
     verdict,
+    expectedCommitSha,
     jobStatuses,
     mandatoryChecklist,
     reportStates: {
       artifactDownload: artifactDownloadState,
+      ...(appVerifyReportState ? { appVerify: appVerifyReportState.state } : {}),
       dependencyAudit: depEval.state,
       trivyApi: trivyApiEval.state,
       trivyWeb: trivyWebEval.state,
       ...(trivyFsEval ? { trivyFs: trivyFsEval.state } : {}),
+      ...(licenseEval ? { licensePolicy: licenseEval.state } : {}),
+      ...(secConfigEval ? { securityConfig: secConfigEval.state } : {}),
     },
     failures,
     dependencyPolicy: depEval.data
@@ -323,7 +485,11 @@ export function evaluateReleaseGate({
         ? { fs: trivyFsEval.data || { scanStatus: trivyFsEval.state, reason: trivyFsEval.reason } }
         : {}),
     },
-    evaluatedAt: new Date().toISOString(),
+    branchProtection: {
+      checked: false,
+      note: 'GitHub repository branch protection inspection requires an authenticated admin token outside public CI.',
+    },
+    evaluatedAt: new Date(nowMs).toISOString(),
   };
 }
 
@@ -356,8 +522,17 @@ function main() {
   const apiTrivyFile = findFileRecursive(reportsDir, 'trivy-api-summary.json');
   const webTrivyFile = findFileRecursive(reportsDir, 'trivy-web-summary.json');
   const fsTrivyFile = findFileRecursive(reportsDir, 'trivy-fs-summary.json');
+  const licenseFile = findFileRecursive(reportsDir, 'license-policy-summary.json');
+  const secConfigFile = findFileRecursive(reportsDir, 'security-config-summary.json');
+  const appVerifyFile = findFileRecursive(reportsDir, 'app-verify-summary.json');
+
+  const hasLicenseJob = Object.prototype.hasOwnProperty.call(
+    process.env,
+    'RESULT_SECURITY_AND_LICENSE_GATE',
+  );
 
   const decision = evaluateReleaseGate({
+    expectedCommitSha: process.env.EXPECTED_COMMIT_SHA || process.env.GITHUB_SHA || null,
     jobResults: {
       'app-verify': process.env.RESULT_APP_VERIFY || 'NOT_RUN',
       'dependency-audit': process.env.RESULT_DEPENDENCY_AUDIT || 'NOT_RUN',
@@ -366,12 +541,24 @@ function main() {
       'trivy-api': process.env.RESULT_TRIVY_API || 'NOT_RUN',
       'trivy-web': process.env.RESULT_TRIVY_WEB || 'NOT_RUN',
       'trivy-fs': process.env.RESULT_TRIVY_FS || 'NOT_RUN',
+      ...(hasLicenseJob
+        ? { 'security-and-license-gate': process.env.RESULT_SECURITY_AND_LICENSE_GATE || 'NOT_RUN' }
+        : {}),
     },
     downloadArtifactsOutcome: process.env.RESULT_DOWNLOAD_REPORTS || 'success',
     dependencyAuditSummary: depFile ? toGateInputFromFile(depFile, 'dependency-audit') : null,
     trivyApiSummary: apiTrivyFile ? toGateInputFromFile(apiTrivyFile, 'trivy-api') : null,
     trivyWebSummary: webTrivyFile ? toGateInputFromFile(webTrivyFile, 'trivy-web') : null,
     trivyFsSummary: fsTrivyFile ? toGateInputFromFile(fsTrivyFile, 'trivy-fs') : null,
+    ...(hasLicenseJob || licenseFile
+      ? { licensePolicySummary: licenseFile ? toGateInputFromFile(licenseFile, 'license-policy') : null }
+      : {}),
+    ...(hasLicenseJob || secConfigFile
+      ? { securityConfigSummary: secConfigFile ? toGateInputFromFile(secConfigFile, 'security-config') : null }
+      : {}),
+    ...(appVerifyFile
+      ? { appVerifySummary: toGateInputFromFile(appVerifyFile, 'app-verify') }
+      : {}),
   });
 
   fs.writeFileSync(outPath, JSON.stringify(decision, null, 2));
@@ -382,10 +569,13 @@ function main() {
     '|---|---|',
     ...Object.entries(decision.jobStatuses).map(([k, v]) => `| Job \`${k}\` | \`${v}\` |`),
     `| Report \`artifactDownload\` | \`${decision.reportStates.artifactDownload}\` |`,
+    ...(decision.reportStates.appVerify ? [`| Report \`appVerify\` | \`${decision.reportStates.appVerify}\` |`] : []),
     `| Report \`dependencyAudit\` | \`${decision.reportStates.dependencyAudit}\` |`,
     `| Report \`trivyApi\` | \`${decision.reportStates.trivyApi}\` |`,
     `| Report \`trivyWeb\` | \`${decision.reportStates.trivyWeb}\` |`,
     ...(decision.reportStates.trivyFs ? [`| Report \`trivyFs\` | \`${decision.reportStates.trivyFs}\` |`] : []),
+    ...(decision.reportStates.licensePolicy ? [`| Report \`licensePolicy\` | \`${decision.reportStates.licensePolicy}\` |`] : []),
+    ...(decision.reportStates.securityConfig ? [`| Report \`securityConfig\` | \`${decision.reportStates.securityConfig}\` |`] : []),
   ];
 
   if (decision.failures.length > 0) {

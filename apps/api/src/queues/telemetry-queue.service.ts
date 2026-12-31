@@ -15,6 +15,7 @@ import {
   DEFAULT_BACKOFF_DELAY_MS,
   DEFAULT_JOB_ATTEMPTS,
   JOB_DEAD_LETTER_EVENT,
+  JOB_DRAIN_AUDIT_OUTBOX,
   JOB_INGEST_BATCH,
   JOB_PURGE_EXPIRED_EXPORTS,
   JOB_PURGE_EXPIRED_RECEIPTS,
@@ -255,6 +256,11 @@ export class TelemetryQueueService implements OnModuleInit, OnModuleDestroy {
       JOB_PURGE_EXPIRED_EXPORTS,
       { pattern: config.exportPurgeCron ?? '0 3 * * *' },
       { name: JOB_PURGE_EXPIRED_EXPORTS, data: {} },
+    );
+    await sweeperQueue.upsertJobScheduler(
+      JOB_DRAIN_AUDIT_OUTBOX,
+      { pattern: '*/1 * * * *' },
+      { name: JOB_DRAIN_AUDIT_OUTBOX, data: {} },
     );
   }
 

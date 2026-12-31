@@ -159,6 +159,8 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     execFileSync(process.execPath, [releaseGateScript, reports, outFile], {
       env: {
         ...process.env,
+        GITHUB_SHA: '',
+        EXPECTED_COMMIT_SHA: '',
         RESULT_APP_VERIFY: 'success',
         RESULT_DEPENDENCY_AUDIT: 'success',
         RESULT_BUILD_API_IMAGE: 'success',
@@ -225,6 +227,8 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     const runSecretFail = spawnSync(process.execPath, [releaseGateScript, reports, outFile], {
       env: {
         ...process.env,
+        GITHUB_SHA: '',
+        EXPECTED_COMMIT_SHA: '',
         RESULT_APP_VERIFY: 'success',
         RESULT_DEPENDENCY_AUDIT: 'success',
         RESULT_BUILD_API_IMAGE: 'success',
@@ -248,6 +252,8 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     const runFsMissing = spawnSync(process.execPath, [releaseGateScript, reports, outFile], {
       env: {
         ...process.env,
+        GITHUB_SHA: '',
+        EXPECTED_COMMIT_SHA: '',
         RESULT_APP_VERIFY: 'success',
         RESULT_DEPENDENCY_AUDIT: 'success',
         RESULT_BUILD_API_IMAGE: 'success',
@@ -284,6 +290,8 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     const runDepFail = spawnSync(process.execPath, [releaseGateScript, reports, outFile], {
       env: {
         ...process.env,
+        GITHUB_SHA: '',
+        EXPECTED_COMMIT_SHA: '',
         RESULT_APP_VERIFY: 'success',
         RESULT_DEPENDENCY_AUDIT: 'failure',
         RESULT_BUILD_API_IMAGE: 'success',
@@ -312,6 +320,8 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     const runDepBlocked = spawnSync(process.execPath, [releaseGateScript, reports, outFile], {
       env: {
         ...process.env,
+        GITHUB_SHA: '',
+        EXPECTED_COMMIT_SHA: '',
         RESULT_APP_VERIFY: 'success',
         RESULT_DEPENDENCY_AUDIT: 'failure',
         RESULT_BUILD_API_IMAGE: 'success',
@@ -343,6 +353,8 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     const runAppFail = spawnSync(process.execPath, [releaseGateScript, reports, outFile], {
       env: {
         ...process.env,
+        GITHUB_SHA: '',
+        EXPECTED_COMMIT_SHA: '',
         RESULT_APP_VERIFY: 'failure',
         RESULT_DEPENDENCY_AUDIT: 'success',
         RESULT_BUILD_API_IMAGE: 'success',
@@ -359,5 +371,176 @@ describe('CI Trivy Multi-Scanner Parser & Mandatory Release Gate (FAIL-CLOSED)',
     expect(appDecision.verdict).toBe('NOT READY');
     expect(appDecision.releaseApproved).toBe(false);
     expect(trivyParseScript).toContain('ci-trivy-parse.mjs');
+  });
+
+  it('separates licenseFindings without CVE starvation, enforces license policy accurately, validates security config, and rejects commit/stale/skipped/license-failed release gates', async () => {
+    // @ts-expect-error ESM CI script module without TS declaration file
+    const trivyParser = await import('../../../../infra/scripts/ci-trivy-parse.mjs');
+    // @ts-expect-error ESM CI script module without TS declaration file
+    const licensePolicyMod = await import('../../../../infra/scripts/ci-license-policy.mjs');
+    // @ts-expect-error ESM CI script module without TS declaration file
+    const secConfigMod = await import('../../../../infra/scripts/ci-security-config-validate.mjs');
+    // @ts-expect-error ESM CI script module without TS declaration file
+    const releaseGateMod = await import('../../../../infra/scripts/ci-release-gate.mjs');
+
+    // 1. Trivy FS report with 0 CVEs and 14 HIGH license findings keeps all 14 licenseFindings intact
+    const trivyRes = trivyParser.evaluateTrivyReport(
+      'fs',
+      {
+        Results: [
+          {
+            Target: 'package-lock.json',
+            Licenses: [
+              {
+                PkgName: '@img/sharp-libvips-linux-x64',
+                Name: 'LGPL-3.0-or-later',
+                Severity: 'HIGH',
+                Category: 'restricted',
+                FilePath: 'package-lock.json',
+              },
+            ],
+          },
+        ],
+      },
+      'trivy-fs.json',
+    );
+    expect(trivyRes.critical).toBe(0);
+    expect(trivyRes.vulnHigh).toBe(0);
+    expect(trivyRes.high).toBe(1);
+    expect(trivyRes.licenseHigh).toBe(1);
+    expect(trivyRes.licenseFindings).toHaveLength(1);
+    expect(trivyRes.licenseFindings[0].pkg).toBe('@img/sharp-libvips-linux-x64');
+
+    // 2. License policy blocks unapproved sharp LGPL-3.0 and approves only lockfile-resolved permissive disk metadata
+    const validPolicyManifest = JSON.parse(fs.readFileSync(path.resolve(repoRoot, 'security/license-policy.json'), 'utf8'));
+    const validNotices = fs.readFileSync(path.resolve(repoRoot, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+    const lockWithSharpAndFalsePositive = {
+      packages: {
+        '': { name: 'fleetos' },
+        'node_modules/@img/sharp-libvips-linux-x64': {
+          version: '1.3.5',
+          license: 'LGPL-3.0-or-later',
+        },
+        'node_modules/busboy': {
+          version: '1.6.0',
+          license: 'MIT',
+        },
+      },
+    };
+    const blockedLic = licensePolicyMod.evaluateLicensePolicy({
+      repoRoot,
+      lockfileJson: lockWithSharpAndFalsePositive,
+      policyManifest: validPolicyManifest,
+      noticesDocText: validNotices,
+    });
+    expect(blockedLic.status).toBe('BLOCKED');
+    expect(blockedLic.policyPassed).toBe(false);
+    expect(
+      blockedLic.unapprovedRestrictedPackages.some(
+        (f: any) => f.package === '@img/sharp-libvips-linux-x64',
+      ),
+    ).toBe(true);
+
+    // 3. Repo security config validator passes on real repo and fails on missing controls
+    const realConfigResult = secConfigMod.evaluateSecurityConfiguration(repoRoot);
+    expect(realConfigResult.status).toBe('PASS');
+    expect(realConfigResult.policyPassed).toBe(true);
+
+    const badRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'fleetos-bad-seccfg-'));
+    tempDirs.push(badRepo);
+    const badConfigResult = secConfigMod.evaluateSecurityConfiguration(badRepo);
+    expect(badConfigResult.status).toBe('FAIL');
+    expect(badConfigResult.policyPassed).toBe(false);
+
+    // 4. Release gate commitSha mismatch, stale (>24h) report, skipped job, and blocked security-and-license-gate
+    const now = Date.parse('2026-12-31T12:00:00Z');
+    const freshTs = new Date(now - 60_000).toISOString();
+    const staleTs = new Date(now - 26 * 3600 * 1000).toISOString();
+    const sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    const makeCleanInputs = () => ({
+      jobResults: {
+        'app-verify': 'success',
+        'dependency-audit': 'success',
+        'build-api-image': 'success',
+        'build-web-image': 'success',
+        'trivy-api': 'success',
+        'trivy-web': 'success',
+        'trivy-fs': 'success',
+        'security-and-license-gate': 'success',
+      },
+      dependencyAuditSummary: {
+        status: 'PASS',
+        policyPassed: true,
+        commitSha: sha,
+        generatedAt: freshTs,
+        rootProd: { critical: 0, high: 0, moderate: 0, low: 0, info: 0, total: 0 },
+        rootFull: { critical: 0, high: 0, moderate: 0, low: 0, info: 0, total: 0 },
+        workspaces: { '@fleetos/api': { critical: 0, high: 0 }, '@fleetos/web': { critical: 0, high: 0 } },
+        unapprovedProdHighPackages: [],
+        blockingPolicyReasons: [],
+      },
+      trivyApiSummary: { scanStatus: 'PASS', policyPassed: true, critical: 0, high: 0, medium: 0, low: 0, commitSha: sha, generatedAt: freshTs },
+      trivyWebSummary: { scanStatus: 'PASS', policyPassed: true, critical: 0, high: 0, medium: 0, low: 0, commitSha: sha, generatedAt: freshTs },
+      trivyFsSummary: { scanStatus: 'PASS', policyPassed: true, critical: 0, high: 0, medium: 0, low: 0, licenseCritical: 0, licenseHigh: 0, commitSha: sha, generatedAt: freshTs },
+      licensePolicySummary: { status: 'PASS', policyPassed: true, commitSha: sha, generatedAt: freshTs, blockingReasons: [] },
+      securityConfigSummary: { status: 'PASS', policyPassed: true, commitSha: sha, generatedAt: freshTs, blockingReasons: [] },
+      appVerifySummary: {
+        status: 'PASS',
+        policyPassed: true,
+        commitSha: sha,
+        generatedAt: freshTs,
+        checks: {
+          backendTypecheck: true,
+          webTypecheck: true,
+          mobileTypecheck: true,
+          packagesTypecheck: true,
+          lint: true,
+          unitTests: true,
+          backendIntegrationTests: true,
+          postgreSqlTests: true,
+          postGisTests: true,
+          adaptiveFleetTests: true,
+          phaseERegressionTests: true,
+          migrationValidation: true,
+          tenantIsolationTests: true,
+        },
+        integrationStats: { passed: 34, failed: 0, skipped: 0 },
+        m01RestoreRlsTables: 31,
+      },
+      expectedCommitSha: sha,
+      nowMs: now,
+      downloadArtifactsOutcome: 'success',
+    });
+
+    const readyDecision = releaseGateMod.evaluateReleaseGate(makeCleanInputs());
+    expect(readyDecision.verdict).toBe('READY');
+    expect(readyDecision.releaseApproved).toBe(true);
+
+    const mismatchInputs = makeCleanInputs();
+    mismatchInputs.trivyApiSummary.commitSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const mismatchDecision = releaseGateMod.evaluateReleaseGate(mismatchInputs);
+    expect(mismatchDecision.gateStatus).toBe('INVALID_REPORT');
+    expect(mismatchDecision.verdict).toBe('BLOCKED');
+    expect(mismatchDecision.releaseApproved).toBe(false);
+
+    const staleInputs = makeCleanInputs();
+    staleInputs.trivyWebSummary.generatedAt = staleTs;
+    const staleDecision = releaseGateMod.evaluateReleaseGate(staleInputs);
+    expect(staleDecision.gateStatus).toBe('STALE_REPORT');
+    expect(staleDecision.verdict).toBe('BLOCKED');
+
+    const skippedInputs = makeCleanInputs();
+    skippedInputs.jobResults['trivy-fs'] = 'skipped';
+    const skippedDecision = releaseGateMod.evaluateReleaseGate(skippedInputs);
+    expect(skippedDecision.verdict).not.toBe('READY');
+    expect(skippedDecision.releaseApproved).toBe(false);
+
+    const licGateFailInputs = makeCleanInputs();
+    licGateFailInputs.jobResults['security-and-license-gate'] = 'failure';
+    licGateFailInputs.licensePolicySummary.status = 'BLOCKED';
+    licGateFailInputs.licensePolicySummary.policyPassed = false;
+    const licFailDecision = releaseGateMod.evaluateReleaseGate(licGateFailInputs);
+    expect(licFailDecision.verdict).toBe('BLOCKED');
   });
 });

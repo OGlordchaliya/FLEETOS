@@ -89,18 +89,23 @@ jobs:
           npm run prisma:seed --workspace @fleetos/api
 
       - name: Run TypeScript checks
+        id: typecheck_step
         run: npm run typecheck
 
       - name: Run ESLint checks
+        id: lint_step
         run: npm run lint
 
       - name: Run production builds
+        id: build_step
         run: npm run build
 
       - name: Run unit and security test suites
+        id: unit_step
         run: npm test
 
       - name: Run real-browser MapLibre WebGL smoke test
+        id: smoke_step
         run: |
           FLEETOS_SMOKE_LOCAL_TILES=true npm run smoke:maplibre > /tmp/smoke.log 2>&1 || {
             cat /tmp/smoke.log
@@ -266,10 +271,13 @@ jobs:
                 ].join("\n") + "\n",
               );
             }
-            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 31) {
+            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 34) {
               console.error(`Integration gate failed: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
               process.exit(1);
             }
+            const summaryDir = "/tmp/app-verify-reports";
+            fs.mkdirSync(summaryDir, { recursive: true });
+            fs.writeFileSync(`${summaryDir}/app-verify-counts.json`, JSON.stringify({ total, passed, failed, skipped: pending, todo }));
           ' || OVERALL_EXIT=$?
           exit "$OVERALL_EXIT"
 
@@ -292,10 +300,12 @@ jobs:
             echo "M-01 verified: ${VERIFY_OUT}"
             echo "::notice title=M-01 Restore Drill::${VERIFY_OUT}"
             RLS_COUNT="$(printf '%s' "${VERIFY_OUT}" | sed -E 's/.*rls_tables=([0-9]+).*/\1/')"
-            if [ "${RLS_COUNT:-0}" -lt 30 ]; then
-              echo "ERROR: Expected >=30 RLS tables after restore, got ${RLS_COUNT:-0}" >&2
+            if [ "${RLS_COUNT:-0}" -lt 31 ]; then
+              echo "ERROR: Expected >=31 RLS tables after restore, got ${RLS_COUNT:-0}" >&2
               exit 1
             fi
+            mkdir -p /tmp/app-verify-reports
+            echo "${RLS_COUNT}" > /tmp/app-verify-reports/m01-rls-count.txt
             psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'
           ) > /tmp/m01.log 2>&1 || {
             cat /tmp/m01.log
@@ -304,6 +314,75 @@ jobs:
             exit 1
           }
           cat /tmp/m01.log
+
+      - name: Emit structured app-verify summary artifact
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p /tmp/app-verify-reports
+          node -e '
+            const fs = require("node:fs");
+            const countsPath = "/tmp/app-verify-reports/app-verify-counts.json";
+            const rlsPath = "/tmp/app-verify-reports/m01-rls-count.txt";
+            const counts = fs.existsSync(countsPath) ? JSON.parse(fs.readFileSync(countsPath, "utf8")) : { total: 0, passed: 0, failed: 0, skipped: 0, todo: 0 };
+            const rlsTables = fs.existsSync(rlsPath) ? Number(fs.readFileSync(rlsPath, "utf8").trim()) : 0;
+            const liveOutcome = process.env.OUTCOME_LIVE_INTEGRATION || "unknown";
+            const m01Outcome = process.env.OUTCOME_M01 || "unknown";
+            const policyPassed =
+              process.env.OUTCOME_TYPECHECK === "success" &&
+              process.env.OUTCOME_LINT === "success" &&
+              process.env.OUTCOME_BUILD === "success" &&
+              process.env.OUTCOME_UNIT === "success" &&
+              process.env.OUTCOME_SMOKE === "success" &&
+              liveOutcome === "success" &&
+              m01Outcome === "success" &&
+              counts.failed === 0 &&
+              counts.skipped === 0 &&
+              counts.passed >= 34 &&
+              rlsTables >= 31;
+            const payload = {
+              status: policyPassed ? "PASS" : "FAIL",
+              policyPassed,
+              commitSha: process.env.GITHUB_SHA || null,
+              runId: process.env.GITHUB_RUN_ID || null,
+              checks: {
+                backendTypecheck: process.env.OUTCOME_TYPECHECK === "success",
+                webTypecheck: process.env.OUTCOME_TYPECHECK === "success",
+                mobileTypecheck: process.env.OUTCOME_TYPECHECK === "success",
+                packagesTypecheck: process.env.OUTCOME_TYPECHECK === "success",
+                lint: process.env.OUTCOME_LINT === "success",
+                unitTests: process.env.OUTCOME_UNIT === "success",
+                backendIntegrationTests: liveOutcome === "success" && counts.passed >= 34,
+                postgreSqlTests: liveOutcome === "success",
+                postGisTests: liveOutcome === "success",
+                adaptiveFleetTests: liveOutcome === "success",
+                phaseERegressionTests: liveOutcome === "success",
+                migrationValidation: process.env.OUTCOME_MIGRATE === "success",
+                tenantIsolationTests: liveOutcome === "success" && rlsTables >= 31,
+              },
+              integrationStats: counts,
+              m01RestoreRlsTables: rlsTables,
+              generatedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync("/tmp/app-verify-reports/app-verify-summary.json", JSON.stringify(payload, null, 2));
+          '
+        env:
+          OUTCOME_MIGRATE: ${{ steps.migrate.outcome }}
+          OUTCOME_TYPECHECK: ${{ steps.typecheck_step.outcome }}
+          OUTCOME_LINT: ${{ steps.lint_step.outcome }}
+          OUTCOME_BUILD: ${{ steps.build_step.outcome }}
+          OUTCOME_UNIT: ${{ steps.unit_step.outcome }}
+          OUTCOME_SMOKE: ${{ steps.smoke_step.outcome }}
+          OUTCOME_LIVE_INTEGRATION: ${{ steps.live_integration.outcome }}
+          OUTCOME_M01: ${{ steps.restore_drill.outcome }}
+
+      - name: Upload app-verify summary report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-verify-reports
+          path: /tmp/app-verify-reports/
+          if-no-files-found: warn
+          retention-days: 30
 
   dependency-audit:
     name: Independent Dependency Security Audit
@@ -642,6 +721,62 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  security-and-license-gate:
+    name: Independent License Policy & Security Config Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install lockfile dependencies for disk license metadata resolution
+        id: install_sec_deps
+        run: npm ci
+
+      - name: Validate repository security configuration & manifests
+        id: sec_config_step
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p /tmp/sec-config-reports
+          node infra/scripts/ci-security-config-validate.mjs --summary-out /tmp/sec-config-reports/security-config-summary.json
+
+      - name: Validate software license compliance policy
+        id: lic_policy_step
+        if: ${{ !cancelled() && steps.install_sec_deps.outcome == 'success' }}
+        run: |
+          mkdir -p /tmp/license-policy-reports
+          node infra/scripts/ci-license-policy.mjs --out-dir /tmp/license-policy-reports
+
+      - name: Record BLOCKED license policy summary when dependencies failed to install
+        if: ${{ !cancelled() && steps.install_sec_deps.outcome != 'success' }}
+        run: |
+          mkdir -p /tmp/license-policy-reports
+          node infra/scripts/ci-license-policy.mjs --out-dir /tmp/license-policy-reports --mode blocked --reason "Dependency install step was ${{ steps.install_sec_deps.outcome }}"
+
+      - name: Upload security configuration validation reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-config-reports
+          path: /tmp/sec-config-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload license compliance policy reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-policy-reports
+          path: /tmp/license-policy-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
   release-gate:
     name: Mandatory Security & Quality Release Gate
     runs-on: ubuntu-latest
@@ -653,6 +788,7 @@ jobs:
       - trivy-api
       - trivy-web
       - trivy-fs
+      - security-and-license-gate
     if: ${{ !cancelled() }}
 
     steps:
@@ -680,6 +816,7 @@ jobs:
       - name: Evaluate final mandatory release gate
         if: ${{ !cancelled() }}
         env:
+          EXPECTED_COMMIT_SHA: ${{ github.sha }}
           RESULT_APP_VERIFY: ${{ needs.app-verify.result }}
           RESULT_DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
           RESULT_BUILD_API_IMAGE: ${{ needs.build-api-image.result }}
@@ -687,6 +824,7 @@ jobs:
           RESULT_TRIVY_API: ${{ needs.trivy-api.result }}
           RESULT_TRIVY_WEB: ${{ needs.trivy-web.result }}
           RESULT_TRIVY_FS: ${{ needs.trivy-fs.result }}
+          RESULT_SECURITY_AND_LICENSE_GATE: ${{ needs.security-and-license-gate.result }}
           RESULT_DOWNLOAD_REPORTS: ${{ steps.download_reports.outcome }}
         run: node infra/scripts/ci-release-gate.mjs /tmp/gate-reports /tmp/release-gate/release-gate-decision.json
 

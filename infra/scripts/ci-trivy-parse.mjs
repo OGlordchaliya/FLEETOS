@@ -5,6 +5,8 @@ export function buildBlockedTrivySummary(imageName, reason, scanStatus = 'BLOCKE
   return {
     image: imageName,
     scanStatus,
+    commitSha: process.env.GITHUB_SHA || null,
+    runId: process.env.GITHUB_RUN_ID || null,
     critical: null,
     high: null,
     fixableCritical: null,
@@ -18,6 +20,7 @@ export function buildBlockedTrivySummary(imageName, reason, scanStatus = 'BLOCKE
     licenseCritical: null,
     licenseHigh: null,
     findings: [],
+    licenseFindings: [],
     reason,
     generatedAt: new Date().toISOString(),
   };
@@ -42,7 +45,10 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
   let secretHigh = 0;
   let licenseCritical = 0;
   let licenseHigh = 0;
-  const findings = [];
+  const vulnFindings = [];
+  const misconfigFindings = [];
+  const secretFindings = [];
+  const licenseFindings = [];
 
   for (const result of trivyJson.Results) {
     if (!result || typeof result !== 'object') {
@@ -65,8 +71,8 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
       } else {
         continue;
       }
-      if (findings.length < 30) {
-        findings.push({
+      if (vulnFindings.length < 50) {
+        vulnFindings.push({
           kind: 'vulnerability',
           id: vuln.VulnerabilityID,
           severity,
@@ -86,8 +92,8 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
       else if (severity === 'HIGH') misconfigHigh += 1;
       else continue;
 
-      if (findings.length < 30) {
-        findings.push({
+      if (misconfigFindings.length < 50) {
+        misconfigFindings.push({
           kind: 'misconfig',
           id: misconfig.ID || misconfig.AVDID || 'MISCONFIG',
           severity,
@@ -105,8 +111,8 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
       else if (severity === 'HIGH') secretHigh += 1;
       else continue;
 
-      if (findings.length < 30) {
-        findings.push({
+      if (secretFindings.length < 50) {
+        secretFindings.push({
           kind: 'secret',
           id: secret.RuleID || 'SECRET',
           severity,
@@ -124,31 +130,61 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
       else if (severity === 'HIGH') licenseHigh += 1;
       else continue;
 
-      if (findings.length < 30) {
-        findings.push({
-          kind: 'license',
-          id: lic.Name || 'LICENSE',
-          severity,
-          target: targetKind,
-          pkg: lic.PkgName || lic.Category || 'License',
-          installed: lic.Category || 'restricted',
-          fixed: null,
-        });
-      }
+      // Capture all license findings individually without starvation behind CVEs
+      licenseFindings.push({
+        kind: 'license',
+        id: lic.Name || 'LICENSE',
+        severity,
+        target: targetKind,
+        pkg: lic.PkgName || lic.Category || 'License',
+        installed: lic.PkgVersion || lic.Category || 'restricted',
+        fixed: null,
+      });
     }
   }
 
   const critical = vulnCritical + misconfigCritical + secretCritical + licenseCritical;
   const high = vulnHigh + misconfigHigh + secretHigh + licenseHigh;
   const passed = critical === 0 && high === 0;
-  const findingSummary = findings
-    .slice(0, 8)
-    .map((f) => `${f.id}(${f.pkg}@${f.installed}${f.fixed ? `->${f.fixed}` : ''})`)
-    .join(', ');
+  const findings = [
+    ...vulnFindings.slice(0, 20),
+    ...misconfigFindings.slice(0, 20),
+    ...secretFindings.slice(0, 20),
+    ...licenseFindings.slice(0, 30),
+  ];
+
+  const categoryParts = [];
+  if (vulnFindings.length > 0) {
+    categoryParts.push(
+      `vulns=[${vulnFindings
+        .slice(0, 6)
+        .map((f) => `${f.id}(${f.pkg}@${f.installed}${f.fixed ? `->${f.fixed}` : ''})`)
+        .join(', ')}]`,
+    );
+  }
+  if (misconfigFindings.length > 0) {
+    categoryParts.push(
+      `misconfigs=[${misconfigFindings.slice(0, 6).map((f) => `${f.id}(${f.pkg})`).join(', ')}]`,
+    );
+  }
+  if (secretFindings.length > 0) {
+    categoryParts.push(
+      `secrets=[${secretFindings.slice(0, 6).map((f) => `${f.id}(${f.target}@${f.installed})`).join(', ')}]`,
+    );
+  }
+  if (licenseFindings.length > 0) {
+    categoryParts.push(
+      `licenses(${licenseFindings.length})=[${licenseFindings
+        .map((f) => `${f.id}:${f.pkg}`)
+        .join(', ')}]`,
+    );
+  }
 
   return {
     image: imageName,
     scanStatus: passed ? 'PASS' : 'FAIL',
+    commitSha: process.env.GITHUB_SHA || null,
+    runId: process.env.GITHUB_RUN_ID || null,
     reportFilename,
     critical,
     high,
@@ -163,9 +199,10 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
     licenseCritical,
     licenseHigh,
     findings,
+    licenseFindings,
     reason: passed
       ? 'Zero HIGH or CRITICAL vulnerabilities, misconfigurations, secrets, or restricted licenses detected.'
-      : `Detected critical=${critical}, high=${high} (vuln=${vulnCritical}/${vulnHigh} fixable=${fixableCritical}/${fixableHigh}, misconfig=${misconfigCritical}/${misconfigHigh}, secret=${secretCritical}/${secretHigh}, license=${licenseCritical}/${licenseHigh})${findingSummary ? ` :: ${findingSummary}` : ''}.`,
+      : `Detected critical=${critical}, high=${high} (vuln=${vulnCritical}/${vulnHigh} fixable=${fixableCritical}/${fixableHigh}, misconfig=${misconfigCritical}/${misconfigHigh}, secret=${secretCritical}/${secretHigh}, license=${licenseCritical}/${licenseHigh})${categoryParts.length ? ` :: ${categoryParts.join(' | ')}` : ''}.`,
     generatedAt: new Date().toISOString(),
   };
 }

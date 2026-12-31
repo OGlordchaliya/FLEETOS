@@ -674,4 +674,177 @@ describe('Adaptive Fleet Hardening — P1 Dispatch/Concurrency & P2 Inbox/GPS/Da
       maintenanceCostLast30Days: 45000,
     });
   });
+
+  it('P2-03-SQL: OperationsInboxService executes SQL CTE filtering, LIKE escaping, sorting, totals, and page clamping without full-table findMany()', async () => {
+    const queryCalls: Array<{ sql: string; values: unknown[] }> = [];
+    const vehicleFindMany = vi.fn();
+    const alertFindMany = vi.fn();
+    const maintenanceFindMany = vi.fn();
+
+    const makeInboxPrisma = (mode: 'populated' | 'empty' | 'clamp') => ({
+      runInTenantTransaction: vi.fn(async (_orgId: string, fn: (tx: any) => Promise<any>) =>
+        fn({
+          vehicle: { findMany: vehicleFindMany },
+          driver: { findMany: vi.fn() },
+          gpsDevice: { findMany: vi.fn() },
+          trip: { findMany: vi.fn() },
+          alert: { findMany: alertFindMany },
+          maintenanceRecord: { findMany: maintenanceFindMany },
+          $queryRaw: vi.fn(async (firstArg: unknown, ...restArgs: unknown[]) => {
+            const sql =
+              Array.isArray(firstArg)
+                ? firstArg.join('?')
+                : typeof firstArg === 'object' && firstArg !== null && 'strings' in firstArg
+                  ? (firstArg as { strings: string[] }).strings.join('?')
+                  : String(firstArg ?? '');
+            const values =
+              !Array.isArray(firstArg) && typeof firstArg === 'object' && firstArg !== null && 'values' in firstArg
+                ? ((firstArg as { values?: unknown[] }).values ?? [])
+                : restArgs;
+            queryCalls.push({ sql, values });
+
+            if (sql.includes('total_all') && sql.includes('unmapped_gps_devices')) {
+              if (mode === 'empty') {
+                return [
+                  {
+                    total_all: 0,
+                    unmapped_gps_devices: 0,
+                    vehicles_without_driver: 0,
+                    vehicles_without_gps: 0,
+                    unassigned_drivers: 0,
+                    unassigned_trips: 0,
+                    incomplete_profiles: 0,
+                    regulatory_risks: 0,
+                  },
+                ];
+              }
+              if (mode === 'clamp') {
+                return [
+                  {
+                    total_all: 60,
+                    unmapped_gps_devices: 10,
+                    vehicles_without_driver: 10,
+                    vehicles_without_gps: 10,
+                    unassigned_drivers: 15,
+                    unassigned_trips: 10,
+                    incomplete_profiles: 5,
+                    regulatory_risks: 20,
+                  },
+                ];
+              }
+              return [
+                {
+                  total_all: 12,
+                  unmapped_gps_devices: 3,
+                  vehicles_without_driver: 2,
+                  vehicles_without_gps: 2,
+                  unassigned_drivers: 2,
+                  unassigned_trips: 2,
+                  incomplete_profiles: 1,
+                  regulatory_risks: 5,
+                },
+              ];
+            }
+
+            if (mode === 'empty') {
+              return [
+                {
+                  filtered_total: 0,
+                  total_pages: 1,
+                  safe_page: 1,
+                  paged_items: [],
+                },
+              ];
+            }
+            if (mode === 'clamp') {
+              return [
+                {
+                  filtered_total: 5,
+                  total_pages: 3,
+                  safe_page: 3,
+                  paged_items: [
+                    {
+                      id: 'trip-clamp-5',
+                      entity_type: 'TRIP',
+                      entity_id: '55555555-5555-4555-8555-555555555555',
+                      category: 'TRIP_UNASSIGNED',
+                      title: 'Mumbai -> Pune',
+                      subtitle: 'Unassigned trip',
+                      status: 'PARTIAL',
+                      severity: 'OPERATIONAL_WARNING',
+                      message: 'Trip needs driver and vehicle',
+                      action_label: 'Assign trip',
+                      action_href: '/trips',
+                      data_origin: 'PRODUCTION',
+                      metadata_json: {},
+                    },
+                  ],
+                },
+              ];
+            }
+            return [
+              {
+                filtered_total: 2,
+                total_pages: 1,
+                safe_page: 1,
+                paged_items: [
+                  {
+                    id: 'veh-no-gps-1',
+                    entity_type: 'VEHICLE',
+                    entity_id: vehicleId,
+                    category: 'VEHICLE_WITHOUT_GPS',
+                    title: '100%__Check Vehicle',
+                    subtitle: 'MH12-TRK-01',
+                    status: 'PARTIAL',
+                    severity: 'OPERATIONAL_WARNING',
+                    message: 'Awaiting GPS pairing',
+                    action_label: 'Pair GPS',
+                    action_href: '/integrations',
+                    data_origin: 'PRODUCTION',
+                    metadata_json: {},
+                  },
+                ],
+              },
+            ];
+          }),
+        }),
+      ),
+    });
+
+    const inboxService = new OperationsInboxService(makeInboxPrisma('populated') as unknown as PrismaService);
+    const res = await inboxService.getInbox(auth, {
+      category: 'VEHICLE_WITHOUT_GPS',
+      severity: 'OPERATIONAL_WARNING' as any,
+      dataOrigin: DataOrigin.PRODUCTION,
+      search: '100%_',
+      sortBy: 'title',
+      sortOrder: 'asc',
+      page: 1,
+      limit: 10,
+    });
+
+    expect(vehicleFindMany).not.toHaveBeenCalled();
+    expect(alertFindMany).not.toHaveBeenCalled();
+    expect(maintenanceFindMany).not.toHaveBeenCalled();
+    expect(queryCalls.length).toBeGreaterThanOrEqual(2);
+    expect(queryCalls.some((q) => (q.values ?? []).some((v) => String(v).includes('100\\%\\_')))).toBe(true);
+    expect(res.items).toHaveLength(1);
+    expect(res.totals.all).toBe(12);
+    expect(res.pagination?.filteredItems).toBe(2);
+
+    // Empty result set
+    const emptyInbox = new OperationsInboxService(makeInboxPrisma('empty') as unknown as PrismaService);
+    const emptyRes = await emptyInbox.getInbox(auth, { page: 5, limit: 20 });
+    expect(emptyRes.items).toHaveLength(0);
+    expect(emptyRes.totals.all).toBe(0);
+    expect(emptyRes.pagination?.page).toBe(1);
+    expect(emptyRes.pagination?.totalPages).toBe(1);
+
+    // Page clamping when requested page exceeds totalPages
+    const clampInbox = new OperationsInboxService(makeInboxPrisma('clamp') as unknown as PrismaService);
+    const clampRes = await clampInbox.getInbox(auth, { page: 99, limit: 2 });
+    expect(clampRes.pagination?.filteredItems).toBe(5);
+    expect(clampRes.pagination?.totalPages).toBe(3);
+    expect(clampRes.pagination?.page).toBe(3);
+  });
 });
