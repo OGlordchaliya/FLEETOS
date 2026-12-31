@@ -266,7 +266,7 @@ jobs:
                 ].join("\n") + "\n",
               );
             }
-            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 29) {
+            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 31) {
               console.error(`Integration gate failed: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
               process.exit(1);
             }
@@ -519,7 +519,7 @@ jobs:
           chmod 777 /tmp/trivy-api-reports /tmp/trivy-cache
           gunzip -c /tmp/api-image/fleetos-api-image.tar.gz | docker load
           TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-api-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-api.json "fleetos-api:ci-${{ github.run_id }}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-api-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln,secret --severity HIGH,CRITICAL --format json --output /reports/trivy-api.json "fleetos-api:ci-${{ github.run_id }}"
 
       - name: Enforce API Trivy HIGH/CRITICAL policy gate
         id: trivy_api_parse
@@ -575,7 +575,7 @@ jobs:
           chmod 777 /tmp/trivy-web-reports /tmp/trivy-cache
           gunzip -c /tmp/web-image/fleetos-web-image.tar.gz | docker load
           TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-web-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --format json --output /reports/trivy-web.json "fleetos-web:ci-${{ github.run_id }}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v /tmp/trivy-web-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" image --scanners vuln,secret --severity HIGH,CRITICAL --format json --output /reports/trivy-web.json "fleetos-web:ci-${{ github.run_id }}"
 
       - name: Enforce Web Trivy HIGH/CRITICAL policy gate
         id: trivy_web_parse
@@ -598,6 +598,50 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  trivy-fs:
+    name: Independent Trivy Scan — Filesystem, Secrets, Misconfig & Licenses
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Prepare FS Trivy report directory
+        run: mkdir -p /tmp/trivy-fs-reports /tmp/trivy-cache
+
+      - name: Scan repository manifests, IaC, Dockerfiles, secrets & licenses with pinned Trivy
+        id: trivy_fs_scan
+        run: |
+          chmod 777 /tmp/trivy-fs-reports /tmp/trivy-cache
+          TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v /tmp/trivy-fs-reports:/reports -v /tmp/trivy-cache:/root/.cache/ "$TRIVY_IMAGE" fs --scanners vuln,misconfig,secret,license --severity HIGH,CRITICAL --format json --output /reports/trivy-fs.json /workspace
+
+      - name: Enforce FS Trivy HIGH/CRITICAL policy gate
+        id: trivy_fs_parse
+        if: ${{ steps.trivy_fs_scan.outcome == 'success' }}
+        run: node infra/scripts/ci-trivy-parse.mjs --image "fleetos-repo-fs:ci-${{ github.run_id }}" --report /tmp/trivy-fs-reports/trivy-fs.json --summary-out /tmp/trivy-fs-reports/trivy-fs-summary.json
+
+      - name: Record BLOCKED FS scan when scanner failed
+        if: ${{ !cancelled() && steps.trivy_fs_scan.outcome != 'success' }}
+        run: |
+          if [ ! -f /tmp/trivy-fs-reports/trivy-fs-summary.json ]; then
+            node infra/scripts/ci-trivy-parse.mjs --image "fleetos-repo-fs:ci-${{ github.run_id }}" --mode blocked --reason "scan=${{ steps.trivy_fs_scan.outcome }}" --summary-out /tmp/trivy-fs-reports/trivy-fs-summary.json
+          fi
+
+      - name: Upload Trivy FS reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-fs-reports
+          path: /tmp/trivy-fs-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
   release-gate:
     name: Mandatory Security & Quality Release Gate
     runs-on: ubuntu-latest
@@ -608,6 +652,7 @@ jobs:
       - build-web-image
       - trivy-api
       - trivy-web
+      - trivy-fs
     if: ${{ !cancelled() }}
 
     steps:
@@ -641,6 +686,7 @@ jobs:
           RESULT_BUILD_WEB_IMAGE: ${{ needs.build-web-image.result }}
           RESULT_TRIVY_API: ${{ needs.trivy-api.result }}
           RESULT_TRIVY_WEB: ${{ needs.trivy-web.result }}
+          RESULT_TRIVY_FS: ${{ needs.trivy-fs.result }}
           RESULT_DOWNLOAD_REPORTS: ${{ steps.download_reports.outcome }}
         run: node infra/scripts/ci-release-gate.mjs /tmp/gate-reports /tmp/release-gate/release-gate-decision.json
 

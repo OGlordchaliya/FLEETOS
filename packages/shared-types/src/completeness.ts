@@ -428,6 +428,20 @@ export interface InboxItemView {
   metadata?: Record<string, string | number | boolean | null>;
 }
 
+export type InboxSortField = 'severity' | 'title' | 'category' | 'entityType' | 'dataOrigin';
+
+export interface InboxPaginationMeta {
+  page: number;
+  limit: number;
+  totalItems: number;
+  filteredItems: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+  sortBy: InboxSortField;
+  sortOrder: 'asc' | 'desc';
+}
+
 export interface UnassignedInboxView {
   generatedAt: string;
   totals: {
@@ -440,6 +454,7 @@ export interface UnassignedInboxView {
     incompleteProfiles: number;
     regulatoryRisks: number;
   };
+  pagination?: InboxPaginationMeta;
   items: InboxItemView[];
 }
 

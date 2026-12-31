@@ -406,4 +406,160 @@ describe('Adaptive Fleet Operations Web UI — Vehicles, Drivers, Trips, Inbox, 
     expect(popup.textContent).toContain('LAST KNOWN (NOT LIVE)');
     expect(popup.textContent).not.toContain('ONLINE');
   });
+
+  it('OperationsInboxPage delegates pagination, search, sorting and OverviewPage displays MIXED data-mode analytics isolation banner', async () => {
+    harness.apiCall.mockImplementation(async (path: string) => {
+      if (path.startsWith('/dashboard/inbox')) {
+        return {
+          generatedAt: '2026-12-31T08:00:00Z',
+          totals: {
+            all: 120,
+            unmappedGpsDevices: 10,
+            vehiclesWithoutDriver: 50,
+            vehiclesWithoutGps: 40,
+            unassignedDrivers: 10,
+            unassignedTrips: 10,
+            incompleteProfiles: 5,
+            regulatoryRisks: 1,
+          },
+          pagination: {
+            page: path.includes('page=2') ? 2 : 1,
+            limit: 50,
+            totalItems: 120,
+            filteredItems: 120,
+            totalPages: 3,
+            hasNextPage: !path.includes('page=3'),
+            hasPrevPage: path.includes('page=2'),
+            sortBy: 'severity',
+            sortOrder: 'desc',
+          },
+          items: [
+            {
+              id: 'inbox-1',
+              entityType: 'VEHICLE',
+              entityId: 'v-1',
+              category: 'VEHICLE_WITHOUT_DRIVER',
+              title: 'MH12-HARD-001',
+              subtitle: 'Truck',
+              status: CompletenessStatus.PARTIAL,
+              severity: CompletenessIssueSeverity.OPERATIONAL_WARNING,
+              message: 'Vehicle registered — Driver assignment pending.',
+              actionLabel: 'Assign Driver',
+              actionHref: '/vehicles',
+              dataOrigin: DataOrigin.PRODUCTION,
+            },
+          ],
+        };
+      }
+      if (path === '/dashboard/summary') {
+        return {
+          vehicles: {
+            total: 6,
+            active: 6,
+            inactive: 0,
+            moving: 1,
+            stopped: 0,
+            maintenance: 0,
+            withoutDriver: 1,
+            withoutGps: 0,
+            staleGps: 0,
+            unavailableLocation: 0,
+          },
+          drivers: { total: 4, available: 2, assigned: 2, unassigned: 2, incompleteProfiles: 0 },
+          trips: {
+            plannedOrAssigned: 1,
+            planned: 1,
+            assigned: 0,
+            unassigned: 1,
+            inProgress: 0,
+            delayed: 0,
+            completed: 0,
+          },
+          gps: {
+            connectedDevices: 1,
+            disconnectedDevices: 0,
+            unassignedDevices: 0,
+            lastKnownVehicles: 0,
+            staleTelemetry: 0,
+            vehiclesWithoutLocation: 0,
+            unconfiguredVehicles: 0,
+          },
+          completeness: {
+            completeCount: 5,
+            partialCount: 1,
+            incompleteCount: 0,
+            pendingVerificationCount: 0,
+            regulatoryAlertsCount: 0,
+          },
+          dataClassification: {
+            activeDataMode: 'MIXED_ISOLATED',
+            dataMode: 'MIXED',
+            productionVehicles: 1,
+            productionRecordsTotal: 3,
+            demonstrationVehicles: 5,
+            demonstrationRecordsTotal: 15,
+            simulatedTelemetryEventsCount: 10,
+            demonstrationAnalytics: {
+              alertsOpen: 2,
+              alertsCritical: 1,
+              fuelCostLast30Days: 14500,
+              maintenanceCostLast30Days: 20000,
+            },
+          },
+          alerts: { open: 1, critical: 0 },
+          fuelLast30Days: { totalLiters: 40, totalCost: 4000, containsEstimatedData: false },
+          maintenanceLast30Days: { totalCost: 0, upcomingSchedulesCount: 0 },
+        };
+      }
+      if (path === '/demo-data/status') {
+        return {
+          organizationId: harness.session.activeOrganization.id,
+          hasDemoData: true,
+          hasProductionData: true,
+          counts: {
+            vehicles: 5,
+            drivers: 3,
+            routes: 2,
+            trips: 4,
+            gpsDevices: 5,
+            telemetryEvents: 10,
+            fuelRecords: 1,
+            maintenanceRecords: 1,
+            alerts: 2,
+            total: 15,
+          },
+          notice: 'Demo records are isolated from production KPIs.',
+        };
+      }
+      if (path === '/dashboard/map-fleet') {
+        return { generatedAt: '2026-12-31T08:00:00Z', totalVehicles: 0, vehicles: [] };
+      }
+      throw new Error(`Unexpected web request: ${path}`);
+    });
+
+    const inboxRender = render(<OperationsInboxPage />);
+    await screen.findByText('MH12-HARD-001');
+    const searchInput = screen.getByRole('searchbox', { name: /Search inbox items/i });
+    fireEvent.change(searchInput, { target: { value: 'HARD-001' } });
+    await waitFor(() => {
+      expect(
+        harness.apiCall.mock.calls.some(
+          ([p]) => typeof p === 'string' && p.startsWith('/dashboard/inbox?') && p.includes('search=HARD-001'),
+        ),
+      ).toBe(true);
+    });
+    const nextButton = screen.getByRole('button', { name: /Next/i });
+    fireEvent.click(nextButton);
+    await waitFor(() => {
+      expect(
+        harness.apiCall.mock.calls.some(
+          ([p]) => typeof p === 'string' && p.startsWith('/dashboard/inbox?') && p.includes('page=2'),
+        ),
+      ).toBe(true);
+    });
+    inboxRender.unmount();
+
+    render(<OverviewPage />);
+    await screen.findByText(/MIXED \(Demo Isolated from Prod KPIs\)/i);
+  });
 });

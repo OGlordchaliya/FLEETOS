@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthContext,
@@ -9,6 +9,7 @@ import {
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
 import { DashboardService } from './dashboard.service';
+import { InboxQueryDto } from './dto/dashboard.dto';
 import { OperationsInboxService } from './operations-inbox.service';
 
 @ApiTags('Dashboard')
@@ -29,8 +30,14 @@ export class DashboardController {
 
   @Get('inbox')
   @RequirePermissions(PermissionCode.ORG_READ)
-  @ApiOperation({ summary: 'List unassigned vehicles, drivers, trips, GPS devices & incomplete records requiring action' })
-  async getUnassignedInbox(@CurrentAuth() auth: AuthContext): Promise<UnassignedInboxView> {
-    return this.inboxService.getInbox(auth);
+  @ApiOperation({
+    summary:
+      'List unassigned vehicles, drivers, trips, GPS devices & incomplete records with server-side pagination, filtering & sorting',
+  })
+  async getUnassignedInbox(
+    @CurrentAuth() auth: AuthContext,
+    @Query() query: InboxQueryDto,
+  ): Promise<UnassignedInboxView> {
+    return this.inboxService.getInbox(auth, query);
   }
 }

@@ -9,6 +9,7 @@ import {
   type DemoDataStatusView,
   type DriverView,
   type InboxItemCategory,
+  type InboxSortField,
   type UnassignedInboxView,
   type VehicleView,
 } from '@fleetos/shared-types';
@@ -36,6 +37,11 @@ export default function OperationsInboxPage() {
   const [drivers, setDrivers] = useState<DriverView[]>([]);
   const [demoStatus, setDemoStatus] = useState<DemoDataStatusView | null>(null);
   const [filter, setFilter] = useState<InboxFilter>('ALL');
+  const [page, setPage] = useState<number>(1);
+  const [limit, setLimit] = useState<number>(50);
+  const [search, setSearch] = useState<string>('');
+  const [sortBy, setSortBy] = useState<InboxSortField>('severity');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const [selectedGpsVehicle, setSelectedGpsVehicle] = useState<Record<string, string>>({});
   const [reconcileFlags, setReconcileFlags] = useState<Record<string, boolean>>({});
@@ -52,8 +58,17 @@ export default function OperationsInboxPage() {
     setLoading(true);
     setError(null);
     try {
+      const qs = new URLSearchParams();
+      if (page > 1) qs.set('page', String(page));
+      if (limit !== 50) qs.set('limit', String(limit));
+      if (filter !== 'ALL') qs.set('category', filter);
+      if (search.trim()) qs.set('search', search.trim());
+      if (sortBy !== 'severity') qs.set('sortBy', sortBy);
+      if (sortOrder !== 'desc') qs.set('sortOrder', sortOrder);
+      const inboxUrl = qs.toString() ? `/dashboard/inbox?${qs.toString()}` : '/dashboard/inbox';
+
       const [inboxData, vehData, drvData, demoData] = await Promise.all([
-        apiCall<UnassignedInboxView>('/dashboard/inbox'),
+        apiCall<UnassignedInboxView>(inboxUrl),
         apiCall<VehicleView[]>('/vehicles').catch(() => []),
         apiCall<DriverView[]>('/drivers').catch(() => []),
         apiCall<DemoDataStatusView>('/demo-data/status').catch(() => null),
@@ -67,7 +82,7 @@ export default function OperationsInboxPage() {
     } finally {
       setLoading(false);
     }
-  }, [apiCall]);
+  }, [apiCall, filter, limit, page, search, sortBy, sortOrder]);
 
   useEffect(() => {
     void load();
@@ -80,6 +95,7 @@ export default function OperationsInboxPage() {
 
   const filteredItems = useMemo(() => {
     if (!inbox) return [];
+    if (inbox.pagination) return inbox.items;
     if (filter === 'ALL') return inbox.items;
     return inbox.items.filter((item) => item.category === filter);
   }, [filter, inbox]);
@@ -269,14 +285,79 @@ export default function OperationsInboxPage() {
           <Button
             key={key}
             variant={filter === key ? 'primary' : 'secondary'}
-            onClick={() => setFilter(key)}
+            onClick={() => {
+              setFilter(key);
+              setPage(1);
+            }}
           >
             {label}
           </Button>
         ))}
       </div>
 
-      <Panel title={`Action Queue (${filteredItems.length})`}>
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-white p-3">
+        <input
+          type="search"
+          aria-label="Search inbox items"
+          placeholder="Search vehicles, drivers, devices, or trips..."
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+          className="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs"
+        />
+        <select
+          aria-label="Sort inbox by"
+          value={sortBy}
+          onChange={(e) => {
+            setSortBy(e.target.value as InboxSortField);
+            setPage(1);
+          }}
+          className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs"
+        >
+          <option value="severity">Sort: Severity</option>
+          <option value="title">Sort: Title</option>
+          <option value="category">Sort: Category</option>
+          <option value="entityType">Sort: Entity Type</option>
+          <option value="dataOrigin">Sort: Data Origin</option>
+        </select>
+        <select
+          aria-label="Sort order"
+          value={sortOrder}
+          onChange={(e) => {
+            setSortOrder(e.target.value as 'asc' | 'desc');
+            setPage(1);
+          }}
+          className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs"
+        >
+          <option value="desc">Descending</option>
+          <option value="asc">Ascending</option>
+        </select>
+        <select
+          aria-label="Items per page"
+          value={limit}
+          onChange={(e) => {
+            setLimit(Number(e.target.value));
+            setPage(1);
+          }}
+          className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs"
+        >
+          <option value={10}>10 / page</option>
+          <option value={25}>25 / page</option>
+          <option value={50}>50 / page</option>
+          <option value={100}>100 / page</option>
+        </select>
+      </div>
+
+      <Panel
+        title={`Action Queue (${inbox?.pagination?.filteredItems ?? filteredItems.length})`}
+        subtitle={
+          inbox?.pagination
+            ? `Page ${inbox.pagination.page} of ${inbox.pagination.totalPages} · ${inbox.pagination.filteredItems} matching records (${inbox.pagination.totalItems} total across fleet)`
+            : undefined
+        }
+      >
         {filteredItems.length === 0 ? (
           <EmptyState
             title="No unassigned assets or pending actions"
@@ -455,6 +536,30 @@ export default function OperationsInboxPage() {
             ))}
           </ul>
         )}
+        {inbox?.pagination && inbox.pagination.totalPages > 1 ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3 text-xs text-stone-600">
+            <span>
+              Showing page <strong>{inbox.pagination.page}</strong> of{' '}
+              <strong>{inbox.pagination.totalPages}</strong> ({inbox.pagination.filteredItems} items)
+            </span>
+            <div className="flex gap-2">
+              <Button
+                variant="secondary"
+                disabled={!inbox.pagination.hasPrevPage}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={!inbox.pagination.hasNextPage}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </Panel>
     </div>
   );

@@ -43,6 +43,7 @@ export default function TripsPage() {
   const [assigningTripId, setAssigningTripId] = useState<string | null>(null);
   const [assignVehicleId, setAssignVehicleId] = useState('');
   const [assignDriverId, setAssignDriverId] = useState('');
+  const [assignExpectedVersion, setAssignExpectedVersion] = useState<number | undefined>(undefined);
 
   const [eventsTripId, setEventsTripId] = useState<string | null>(null);
   const [tripEvents, setTripEvents] = useState<TripEventView[]>([]);
@@ -111,9 +112,11 @@ export default function TripsPage() {
         body: {
           vehicleId: assignVehicleId || null,
           driverId: assignDriverId || null,
+          ...(assignExpectedVersion !== undefined ? { expectedVersion: assignExpectedVersion } : {}),
         },
       });
       setAssigningTripId(null);
+      setAssignExpectedVersion(undefined);
       setNotice('Trip resources updated cleanly.');
       await load();
     } catch (err) {
@@ -121,12 +124,15 @@ export default function TripsPage() {
     }
   };
 
-  const handleStatusChange = async (tripId: string, status: TripStatus) => {
+  const handleStatusChange = async (trip: TripView, status: TripStatus) => {
     setError(null);
     try {
-      await apiCall(`/trips/${tripId}/status`, {
+      await apiCall(`/trips/${trip.id}/status`, {
         method: 'PATCH',
-        body: { status },
+        body: {
+          status,
+          ...(trip.version !== undefined ? { expectedVersion: trip.version } : {}),
+        },
       });
       setNotice(`Trip status updated to ${status}.`);
       await load();
@@ -309,6 +315,7 @@ export default function TripsPage() {
                                     setAssigningTripId(t.id);
                                     setAssignVehicleId(t.vehicleId ?? '');
                                     setAssignDriverId(t.driverId ?? '');
+                                    setAssignExpectedVersion(t.version);
                                   }}
                                 >
                                   Assign
@@ -321,7 +328,7 @@ export default function TripsPage() {
                                   variant="secondary"
                                   disabled={missingPrereqs}
                                   onClick={() =>
-                                    void handleStatusChange(t.id, TripStatus.IN_PROGRESS)
+                                    void handleStatusChange(t, TripStatus.IN_PROGRESS)
                                   }
                                 >
                                   Start
@@ -333,7 +340,7 @@ export default function TripsPage() {
                                 <>
                                   <Button
                                     onClick={() =>
-                                      void handleStatusChange(t.id, TripStatus.COMPLETED)
+                                      void handleStatusChange(t, TripStatus.COMPLETED)
                                     }
                                   >
                                     Complete
@@ -342,7 +349,7 @@ export default function TripsPage() {
                                     <Button
                                       variant="secondary"
                                       onClick={() =>
-                                        void handleStatusChange(t.id, TripStatus.DELAYED)
+                                        void handleStatusChange(t, TripStatus.DELAYED)
                                       }
                                     >
                                       Delay
@@ -357,7 +364,7 @@ export default function TripsPage() {
                                 <Button
                                   variant="danger"
                                   onClick={() =>
-                                    void handleStatusChange(t.id, TripStatus.CANCELLED)
+                                    void handleStatusChange(t, TripStatus.CANCELLED)
                                   }
                                 >
                                   Cancel

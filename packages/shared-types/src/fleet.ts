@@ -167,6 +167,7 @@ export interface TripView {
   driverId: string | null;
   driverName?: string | null;
   status: TripStatus;
+  version?: number;
   origin: string;
   destination: string;
   plannedDeparture: string;
@@ -330,10 +331,27 @@ export interface DashboardSummaryView {
   };
   dataClassification?: {
     activeDataMode: 'EMPTY' | 'PRODUCTION_ONLY' | 'DEMO_ONLY' | 'MIXED_ISOLATED';
+    dataMode?: 'EMPTY' | 'PRODUCTION' | 'DEMO' | 'MIXED';
     productionVehicles: number;
+    productionRecordsTotal?: number;
+    productionRecordsByCategory?: {
+      vehicles: number;
+      drivers: number;
+      trips: number;
+      gpsDevices: number;
+      fuelRecords: number;
+      maintenanceRecords: number;
+      alerts: number;
+    };
     demonstrationVehicles: number;
     demonstrationRecordsTotal: number;
     simulatedTelemetryEventsCount: number;
+    demonstrationAnalytics?: {
+      alertsOpen: number;
+      alertsCritical: number;
+      fuelCostLast30Days: number;
+      maintenanceCostLast30Days: number;
+    };
   };
   alerts: {
     open: number;

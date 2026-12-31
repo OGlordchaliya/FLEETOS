@@ -9,6 +9,14 @@ export function buildBlockedTrivySummary(imageName, reason, scanStatus = 'BLOCKE
     high: null,
     fixableCritical: null,
     fixableHigh: null,
+    vulnCritical: null,
+    vulnHigh: null,
+    misconfigCritical: null,
+    misconfigHigh: null,
+    secretCritical: null,
+    secretHigh: null,
+    licenseCritical: null,
+    licenseHigh: null,
     findings: [],
     reason,
     generatedAt: new Date().toISOString(),
@@ -24,10 +32,16 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
     );
   }
 
-  let critical = 0;
-  let high = 0;
+  let vulnCritical = 0;
+  let vulnHigh = 0;
   let fixableCritical = 0;
   let fixableHigh = 0;
+  let misconfigCritical = 0;
+  let misconfigHigh = 0;
+  let secretCritical = 0;
+  let secretHigh = 0;
+  let licenseCritical = 0;
+  let licenseHigh = 0;
   const findings = [];
 
   for (const result of trivyJson.Results) {
@@ -39,19 +53,21 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
       );
     }
     const targetKind = `${result.Type || result.Class || 'unknown'}:${result.Target || ''}`;
+
     for (const vuln of result.Vulnerabilities || []) {
       const severity = String(vuln.Severity || '').toUpperCase();
       if (severity === 'CRITICAL') {
-        critical += 1;
+        vulnCritical += 1;
         if (vuln.FixedVersion) fixableCritical += 1;
       } else if (severity === 'HIGH') {
-        high += 1;
+        vulnHigh += 1;
         if (vuln.FixedVersion) fixableHigh += 1;
       } else {
         continue;
       }
       if (findings.length < 30) {
         findings.push({
+          kind: 'vulnerability',
           id: vuln.VulnerabilityID,
           severity,
           target: targetKind,
@@ -61,9 +77,75 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
         });
       }
     }
+
+    for (const misconfig of result.Misconfigurations || []) {
+      const status = String(misconfig.Status || 'FAIL').toUpperCase();
+      if (status !== 'FAIL') continue;
+      const severity = String(misconfig.Severity || '').toUpperCase();
+      if (severity === 'CRITICAL') misconfigCritical += 1;
+      else if (severity === 'HIGH') misconfigHigh += 1;
+      else continue;
+
+      if (findings.length < 30) {
+        findings.push({
+          kind: 'misconfig',
+          id: misconfig.ID || misconfig.AVDID || 'MISCONFIG',
+          severity,
+          target: targetKind,
+          pkg: misconfig.Title || targetKind,
+          installed: 'active',
+          fixed: misconfig.Resolution || null,
+        });
+      }
+    }
+
+    for (const secret of result.Secrets || []) {
+      const severity = String(secret.Severity || '').toUpperCase();
+      if (severity === 'CRITICAL') secretCritical += 1;
+      else if (severity === 'HIGH') secretHigh += 1;
+      else continue;
+
+      if (findings.length < 30) {
+        findings.push({
+          kind: 'secret',
+          id: secret.RuleID || 'SECRET',
+          severity,
+          target: targetKind,
+          pkg: secret.Category || 'Secret',
+          installed: `line:${secret.StartLine ?? '?'}`,
+          fixed: 'Remove exposed credential / rotate immediately',
+        });
+      }
+    }
+
+    for (const lic of result.Licenses || []) {
+      const severity = String(lic.Severity || '').toUpperCase();
+      if (severity === 'CRITICAL') licenseCritical += 1;
+      else if (severity === 'HIGH') licenseHigh += 1;
+      else continue;
+
+      if (findings.length < 30) {
+        findings.push({
+          kind: 'license',
+          id: lic.Name || 'LICENSE',
+          severity,
+          target: targetKind,
+          pkg: lic.PkgName || lic.Category || 'License',
+          installed: lic.Category || 'restricted',
+          fixed: null,
+        });
+      }
+    }
   }
 
+  const critical = vulnCritical + misconfigCritical + secretCritical + licenseCritical;
+  const high = vulnHigh + misconfigHigh + secretHigh + licenseHigh;
   const passed = critical === 0 && high === 0;
+  const findingSummary = findings
+    .slice(0, 8)
+    .map((f) => `${f.id}(${f.pkg}@${f.installed}${f.fixed ? `->${f.fixed}` : ''})`)
+    .join(', ');
+
   return {
     image: imageName,
     scanStatus: passed ? 'PASS' : 'FAIL',
@@ -72,10 +154,18 @@ export function evaluateTrivyReport(imageName, trivyJson, reportFilename) {
     high,
     fixableCritical,
     fixableHigh,
+    vulnCritical,
+    vulnHigh,
+    misconfigCritical,
+    misconfigHigh,
+    secretCritical,
+    secretHigh,
+    licenseCritical,
+    licenseHigh,
     findings,
     reason: passed
-      ? 'Zero HIGH or CRITICAL container vulnerabilities detected.'
-      : `Detected critical=${critical} (fixable=${fixableCritical}), high=${high} (fixable=${fixableHigh}).`,
+      ? 'Zero HIGH or CRITICAL vulnerabilities, misconfigurations, secrets, or restricted licenses detected.'
+      : `Detected critical=${critical}, high=${high} (vuln=${vulnCritical}/${vulnHigh} fixable=${fixableCritical}/${fixableHigh}, misconfig=${misconfigCritical}/${misconfigHigh}, secret=${secretCritical}/${secretHigh}, license=${licenseCritical}/${licenseHigh})${findingSummary ? ` :: ${findingSummary}` : ''}.`,
     generatedAt: new Date().toISOString(),
   };
 }
@@ -128,10 +218,10 @@ function main() {
 
   fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
 
-  const header = `#### Trivy Container Scan (\`${imageName}\`)`;
+  const header = `#### Trivy Security Scan (\`${imageName}\`)`;
   const detailLine =
     summary.scanStatus === 'PASS'
-      ? `- **Status:** \`PASS\` | critical=${summary.critical} (fixable=${summary.fixableCritical}), high=${summary.high} (fixable=${summary.fixableHigh})`
+      ? `- **Status:** \`PASS\` | critical=${summary.critical}, high=${summary.high}`
       : `- **Status:** \`${summary.scanStatus}\` — ${summary.reason} (NEVER treated as CLEAN)`;
 
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -139,10 +229,10 @@ function main() {
   }
 
   if (summary.scanStatus !== 'PASS') {
-    console.log(`::error title=Trivy Scan (${imageName})::${summary.scanStatus}: ${summary.reason}`);
+    console.log(`::error title=Trivy Scan (${imageName})::${summary.scanStatus}: ${summary.reason.slice(0, 1400)}`);
     process.exit(1);
   }
-  console.log(`::notice title=Trivy Scan (${imageName})::PASS: critical=0(fixable=0), high=0(fixable=0)`);
+  console.log(`::notice title=Trivy Scan (${imageName})::PASS: critical=0, high=0 (vuln/misconfig/secret/license)`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('ci-trivy-parse.mjs')) {

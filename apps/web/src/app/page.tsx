@@ -122,11 +122,22 @@ export default function OverviewPage() {
   if (loading) return <LoadingState label="Loading authorized fleet overview..." />;
 
   const showOnboardingCard = Boolean(onboarding && !onboarding.dismissedAt);
-  const isEmptyFleet = summary !== null && summary.vehicles.total === 0;
+  const dataMode = summary?.dataClassification?.dataMode;
+  const isEmptyFleet =
+    summary !== null &&
+    (dataMode === 'EMPTY' || (dataMode === undefined && summary.vehicles.total === 0));
   const canManageOrg = hasPermission(PermissionCode.ORG_MANAGE);
   const hasDemoData = Boolean(
     demoStatus?.hasDemoData || (summary?.dataClassification?.demonstrationRecordsTotal ?? 0) > 0,
   );
+  const dataModeLabel =
+    dataMode === 'MIXED' || summary?.dataClassification?.activeDataMode === 'MIXED_ISOLATED'
+      ? 'MIXED (Demo Isolated from Prod KPIs)'
+      : dataMode === 'DEMO' || hasDemoData
+        ? 'Synthetic Demonstration Workspace'
+        : isEmptyFleet
+          ? 'Ready for First Fleet Data'
+          : 'Live Production Telemetry Workspace';
 
   return (
     <div className="space-y-6">
@@ -256,13 +267,7 @@ export default function OverviewPage() {
               >
                 <div className="flex items-center gap-2 rounded-full border border-white/20 bg-black/50 px-3 py-1 text-[11px] font-semibold tracking-wider text-white uppercase backdrop-blur-sm">
                   <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
-                  <span>
-                    {hasDemoData
-                      ? 'Synthetic Demonstration Workspace'
-                      : isEmptyFleet
-                        ? 'Ready for First Fleet Data'
-                        : 'Live Adaptive Telemetry Workspace'}
-                  </span>
+                  <span>{dataModeLabel}</span>
                 </div>
                 <div className="mt-4">
                   <h2 className="font-cal-sans text-2xl text-white sm:text-3xl">

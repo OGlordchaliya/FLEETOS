@@ -104,6 +104,12 @@ export class UpdateTripStatusDto {
   @IsString()
   @MaxLength(400)
   notes?: string;
+
+  @ApiPropertyOptional({ description: 'Optional optimistic locking version from TripView' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expectedVersion?: number;
 }
 
 export class AssignTripDto {
@@ -122,4 +128,10 @@ export class AssignTripDto {
   @IsString()
   @MaxLength(400)
   notes?: string;
+
+  @ApiPropertyOptional({ description: 'Optional optimistic locking version from TripView' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expectedVersion?: number;
 }

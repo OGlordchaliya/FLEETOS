@@ -10,31 +10,55 @@ import {
   evaluateTripCompleteness,
   evaluateVehicleCompleteness,
   InboxItemView,
+  InboxSortField,
   PermissionCode,
   UnassignedInboxView,
 } from '@fleetos/shared-types';
+import {
+  resolveVehicleLatestTimestamp,
+  sortGpsDevicesByFreshness,
+} from '../gps/gps-selection.helper';
 import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
 import { PrismaService } from '../prisma/prisma.service';
+import type { InboxQueryDto } from './dto/dashboard.dto';
+
+const SEVERITY_RANK: Record<CompletenessIssueSeverity, number> = {
+  [CompletenessIssueSeverity.REGULATORY_RISK]: 3,
+  [CompletenessIssueSeverity.OPERATIONAL_WARNING]: 2,
+  [CompletenessIssueSeverity.INFO]: 1,
+};
 
 @Injectable()
 export class OperationsInboxService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getInbox(auth: AuthContext): Promise<UnassignedInboxView> {
+  async getInbox(auth: AuthContext, query?: InboxQueryDto): Promise<UnassignedInboxView> {
     const now = new Date();
     const canViewDriverPii = auth.permissions.includes(PermissionCode.DRIVERS_PII_READ);
+    const page = Math.max(1, Number(query?.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(query?.limit ?? 50)));
+    const sortBy: InboxSortField = query?.sortBy ?? 'severity';
+    const sortOrder: 'asc' | 'desc' = query?.sortOrder ?? 'desc';
+    const searchNeedle = query?.search?.trim().toLowerCase() ?? '';
 
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      // Load active pending entities without silent 250-record truncation; sort devices deterministically by telemetry freshness.
       const [vehicles, drivers, devices, trips] = await Promise.all([
         tx.vehicle.findMany({
           where: { organizationId: auth.organizationId, status: { not: VehicleStatus.ARCHIVED } },
           include: {
             assignments: { where: { isActive: true }, select: { driverId: true }, take: 1 },
-            gpsDevices: { select: { id: true, lastTelemetryAt: true }, take: 5 },
+            gpsDevices: {
+              select: { id: true, lastTelemetryAt: true, updatedAt: true },
+              orderBy: [
+                { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+                { updatedAt: 'desc' },
+                { id: 'desc' },
+              ],
+            },
             location: { select: { recordedAt: true } },
           },
           orderBy: { createdAt: 'desc' },
-          take: 250,
         }),
         tx.driver.findMany({
           where: { organizationId: auth.organizationId, archivedAt: null },
@@ -42,13 +66,15 @@ export class OperationsInboxService {
             assignments: { where: { isActive: true }, select: { vehicleId: true }, take: 1 },
           },
           orderBy: { createdAt: 'desc' },
-          take: 250,
         }),
         tx.gpsDevice.findMany({
           where: { organizationId: auth.organizationId },
           include: { vehicle: { select: { registrationNumber: true } } },
-          orderBy: { createdAt: 'desc' },
-          take: 250,
+          orderBy: [
+            { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+            { updatedAt: 'desc' },
+            { id: 'desc' },
+          ],
         }),
         tx.trip.findMany({
           where: {
@@ -60,7 +86,6 @@ export class OperationsInboxService {
             driver: { select: { fullName: true } },
           },
           orderBy: { plannedDeparture: 'asc' },
-          take: 250,
         }),
       ]);
 
@@ -73,7 +98,7 @@ export class OperationsInboxService {
       let incompleteProfiles = 0;
       let regulatoryRisks = 0;
 
-      for (const dev of devices) {
+      for (const dev of sortGpsDevicesByFreshness(devices)) {
         const status = computeDeviceConnectionStatus(dev.lastTelemetryAt, now);
         const comp = evaluateGpsDeviceCompleteness({
           vehicleId: dev.vehicleId,
@@ -127,7 +152,7 @@ export class OperationsInboxService {
       for (const veh of vehicles) {
         const assignedDriverId = veh.assignments[0]?.driverId ?? null;
         const deviceCount = veh.gpsDevices.length;
-        const latestAt = veh.location?.recordedAt ?? veh.gpsDevices[0]?.lastTelemetryAt ?? null;
+        const latestAt = resolveVehicleLatestTimestamp(veh.location?.recordedAt, veh.gpsDevices);
         const comp = evaluateVehicleCompleteness(
           {
             vehicleType: veh.vehicleType,
@@ -291,6 +316,41 @@ export class OperationsInboxService {
         });
       }
 
+      const filtered = items.filter((item) => {
+        if (query?.category && item.category !== query.category) return false;
+        if (query?.entityType && item.entityType !== query.entityType) return false;
+        if (query?.severity && item.severity !== query.severity) return false;
+        if (query?.dataOrigin && item.dataOrigin !== query.dataOrigin) return false;
+        if (searchNeedle) {
+          const hay = `${item.title} ${item.subtitle} ${item.message}`.toLowerCase();
+          if (!hay.includes(searchNeedle)) return false;
+        }
+        return true;
+      });
+
+      const dir = sortOrder === 'asc' ? 1 : -1;
+      const sorted = [...filtered].sort((a, b) => {
+        let cmp = 0;
+        if (sortBy === 'severity') {
+          cmp = (SEVERITY_RANK[a.severity] ?? 0) - (SEVERITY_RANK[b.severity] ?? 0);
+        } else if (sortBy === 'title') {
+          cmp = a.title.localeCompare(b.title);
+        } else if (sortBy === 'category') {
+          cmp = a.category.localeCompare(b.category);
+        } else if (sortBy === 'entityType') {
+          cmp = a.entityType.localeCompare(b.entityType);
+        } else if (sortBy === 'dataOrigin') {
+          cmp = a.dataOrigin.localeCompare(b.dataOrigin);
+        }
+        if (cmp !== 0) return cmp * dir;
+        return a.id.localeCompare(b.id);
+      });
+
+      const totalPages = Math.max(1, Math.ceil(sorted.length / limit));
+      const safePage = Math.min(page, totalPages);
+      const offset = (safePage - 1) * limit;
+      const pagedItems = sorted.slice(offset, offset + limit);
+
       return {
         generatedAt: now.toISOString(),
         totals: {
@@ -303,7 +363,18 @@ export class OperationsInboxService {
           incompleteProfiles,
           regulatoryRisks,
         },
-        items,
+        pagination: {
+          page: safePage,
+          limit,
+          totalItems: items.length,
+          filteredItems: sorted.length,
+          totalPages,
+          hasNextPage: safePage < totalPages,
+          hasPrevPage: safePage > 1,
+          sortBy,
+          sortOrder,
+        },
+        items: pagedItems,
       };
     });
   }

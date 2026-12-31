@@ -577,6 +577,7 @@ model Trip {
   vehicleId           String?    @map("vehicle_id") @db.Uuid
   driverId            String?    @map("driver_id") @db.Uuid
   status              TripStatus @default(PLANNED)
+  version             Int        @default(1)
   origin              String     @db.VarChar(200)
   destination         String     @db.VarChar(200)
   plannedDeparture    DateTime   @map("planned_departure") @db.Timestamptz(6)
@@ -600,6 +601,8 @@ model Trip {
   @@index([organizationId, vehicleId])
   @@index([organizationId, driverId])
   @@index([organizationId, dataOrigin])
+  @@index([organizationId, vehicleId, status, plannedDeparture, expectedArrival])
+  @@index([organizationId, driverId, status, plannedDeparture, expectedArrival])
   @@map("trips")
 }
 
@@ -863,6 +866,7 @@ model GpsDevice {
 
   @@unique([organizationId, deviceIdentifier])
   @@index([organizationId, vehicleId])
+  @@index([organizationId, vehicleId, lastTelemetryAt(sort: Desc), updatedAt(sort: Desc)])
   @@index([organizationId, dataOrigin])
   @@map("gps_devices")
 }

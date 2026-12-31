@@ -2,15 +2,21 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { DataOrigin as PrismaDataOrigin, PlanTier, PrismaClient, RoleCode } from '@prisma/client';
 import {
+  AlertPriority,
+  AlertType,
   AuthContext,
   DataOrigin,
   DeviceConnectionStatus,
+  FuelDataSource,
   HardwareOwnershipMode,
   LocationClassification,
+  MaintenanceStatus,
+  MaintenanceType,
   PermissionCode,
   Role,
   TelemetryDataSource,
   TripStatus,
+  VehicleStatus,
 } from '@fleetos/shared-types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuditService } from '../../src/audit/audit.service';
@@ -21,11 +27,14 @@ import { DemoDataService } from '../../src/demo-data/demo-data.service';
 import { DriversService } from '../../src/drivers/drivers.service';
 import { EntitlementService } from '../../src/entitlements/entitlement.service';
 import { AlertsService } from '../../src/alerts/alerts.service';
+import { FuelService } from '../../src/fuel/fuel.service';
 import { GeofencesService } from '../../src/geofences/geofences.service';
 import { GpsService } from '../../src/gps/gps.service';
 import { TelemetryProcessorService } from '../../src/gps/telemetry-processor.service';
 import { TelemetryGateway } from '../../src/gps/telemetry.gateway';
+import { MaintenanceService } from '../../src/maintenance/maintenance.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { DispatchEligibilityService } from '../../src/trips/dispatch-eligibility.service';
 import { TripsService } from '../../src/trips/trips.service';
 import { VehiclesService } from '../../src/vehicles/vehicles.service';
 
@@ -43,6 +52,9 @@ describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite
   let dashboardService: DashboardService;
   let inboxService: OperationsInboxService;
   let demoDataService: DemoDataService;
+  let fuelService: FuelService;
+  let maintenanceService: MaintenanceService;
+  let alertsService: AlertsService;
 
   const orgAId = 'd1111111-1111-4111-8111-111111111111';
   const orgBId = 'd2222222-2222-4222-8222-222222222222';
@@ -74,14 +86,16 @@ describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite
     const audit = new AuditService(appPrisma);
     const entitlements = new EntitlementService(appPrisma);
     const encryption = new EncryptionService();
-    const alerts = new AlertsService(appPrisma, audit);
-    const geofences = new GeofencesService(appPrisma, alerts, audit);
+    alertsService = new AlertsService(appPrisma, audit);
+    const geofences = new GeofencesService(appPrisma, alertsService, audit);
     const gateway = new TelemetryGateway(new JwtService(), appPrisma);
-    processorService = new TelemetryProcessorService(appPrisma, geofences, alerts, gateway);
+    processorService = new TelemetryProcessorService(appPrisma, geofences, alertsService, gateway);
     gpsService = new GpsService(appPrisma, encryption, entitlements, audit, processorService);
     vehiclesService = new VehiclesService(appPrisma, entitlements, audit);
     driversService = new DriversService(appPrisma, audit);
-    tripsService = new TripsService(appPrisma, audit);
+    tripsService = new TripsService(appPrisma, audit, new DispatchEligibilityService());
+    fuelService = new FuelService(appPrisma, audit);
+    maintenanceService = new MaintenanceService(appPrisma, audit);
     dashboardService = new DashboardService(appPrisma);
     inboxService = new OperationsInboxService(appPrisma);
     demoDataService = new DemoDataService(appPrisma, encryption, audit);
@@ -247,5 +261,239 @@ describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite
         where: { organizationId: orgAId, dataOrigin: PrismaDataOrigin.PRODUCTION },
       }),
     ).toBe(2);
+  });
+
+  it('P1-01 & P1-02: Enforces dispatch eligibility rules, persists failed-dispatch audits, and serializes concurrent trip assignments via FOR UPDATE + Trip.version CAS in PostgreSQL', async () => {
+    const ctxA = makeAuth(orgAId, userAId, 'adaptive-a@fleetos.test');
+
+    const eligVehicle = await vehiclesService.create(ctxA, {
+      registrationNumber: 'MH15-CONC-1',
+      name: 'Concurrency Rig',
+      status: VehicleStatus.MAINTENANCE,
+    });
+    const expiredDriver = await driversService.create(ctxA, {
+      employeeId: 'CONC-DRV-1',
+      fullName: 'Expired Licence Driver',
+      licenceNumber: 'MH15-2019001234',
+      licenceExpiry: '2020-01-01T00:00:00Z',
+    });
+
+    const trip1 = await tripsService.createTrip(ctxA, {
+      origin: 'Pune Chakan',
+      destination: 'Mumbai Port',
+      plannedDeparture: '2027-01-05T08:00:00Z',
+      expectedArrival: '2027-01-05T14:00:00Z',
+    });
+    expect(trip1.version).toBe(1);
+
+    // Rejects MAINTENANCE vehicle and persists failed dispatch audit in PostgreSQL
+    await expect(
+      tripsService.assignTrip(ctxA, trip1.id, {
+        vehicleId: eligVehicle.id,
+        driverId: expiredDriver.id,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Repair vehicle to ACTIVE, but expired licence must still block + log failure audit
+    await vehiclesService.update(ctxA, eligVehicle.id, { status: VehicleStatus.ACTIVE });
+    await expect(
+      tripsService.assignTrip(ctxA, trip1.id, {
+        vehicleId: eligVehicle.id,
+        driverId: expiredDriver.id,
+      }),
+    ).rejects.toThrow(/expired/i);
+
+    const failAudits = await adminPrisma.auditLog.findMany({
+      where: {
+        organizationId: orgAId,
+        action: { contains: 'FAILED' },
+      },
+    });
+    expect(failAudits.length).toBeGreaterThanOrEqual(2);
+
+    // Renew driver licence -> execute simultaneous parallel assignTrip race with expectedVersion=1
+    await driversService.update(ctxA, expiredDriver.id, {
+      licenceExpiry: '2030-12-31T00:00:00Z',
+    });
+
+    const [r1, r2] = await Promise.allSettled([
+      tripsService.assignTrip(ctxA, trip1.id, {
+        vehicleId: eligVehicle.id,
+        driverId: expiredDriver.id,
+        expectedVersion: 1,
+      }),
+      tripsService.assignTrip(ctxA, trip1.id, {
+        vehicleId: eligVehicle.id,
+        driverId: expiredDriver.id,
+        expectedVersion: 1,
+      }),
+    ]);
+
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    if (rejected[0]?.status === 'rejected') {
+      expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+    }
+    if (fulfilled[0]?.status === 'fulfilled') {
+      expect(fulfilled[0].value.version).toBe(2);
+      expect(fulfilled[0].value.status).toBe(TripStatus.ASSIGNED);
+    }
+
+    // Stale expectedVersion=1 fails with ConflictException, and overlapping second trip is blocked
+    const trip2 = await tripsService.createTrip(ctxA, {
+      origin: 'Pune Chakan',
+      destination: 'Surat',
+      plannedDeparture: '2027-01-05T10:00:00Z',
+      expectedArrival: '2027-01-05T16:00:00Z',
+    });
+    await expect(
+      tripsService.assignTrip(ctxA, trip2.id, {
+        vehicleId: eligVehicle.id,
+        driverId: expiredDriver.id,
+        expectedVersion: 1,
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('P2-01, P2-02, P2-03 & P2-04: Deterministic newest GPS selection, unpair cleanup, server-side Inbox pagination, SQL CTE Dashboard & MIXED KPI isolation', async () => {
+    const ctxA = makeAuth(orgAId, userAId, 'adaptive-a@fleetos.test');
+
+    const dualVeh = await vehiclesService.create(ctxA, {
+      registrationNumber: 'MH15-DUAL-99',
+      name: 'Dual GPS Tractor',
+    });
+    const drv = await driversService.create(ctxA, {
+      employeeId: 'MIXED-DRV-99',
+      fullName: 'Mixed Mode Driver',
+      licenceNumber: 'MH15-88776655',
+      licenceExpiry: '2030-06-01T00:00:00Z',
+    });
+    const cfg = await gpsService.createIntegration(ctxA, {
+      providerCode: 'GENERIC_WEBHOOK',
+      name: 'Dual Device Webhook',
+      ownershipMode: HardwareOwnershipMode.CUSTOMER_OWNED,
+      credentials: { webhookSecret: 'dual-gps-hardening-secret-key-2026' },
+    });
+
+    const olderDev = await gpsService.registerDevice(ctxA, {
+      integrationConfigId: cfg.id,
+      deviceIdentifier: 'DUAL-OLD-01',
+      vehicleId: dualVeh.id,
+      hardwareModel: 'FMB120',
+    });
+    const newerDev = await gpsService.registerDevice(ctxA, {
+      integrationConfigId: cfg.id,
+      deviceIdentifier: 'DUAL-NEW-02',
+      vehicleId: dualVeh.id,
+      hardwareModel: 'FMB920',
+    });
+
+    const olderPing = new Date(Date.now() - 15 * 60_000).toISOString();
+    const newerPing = new Date(Date.now() - 30_000).toISOString();
+    await processorService.processReadings(orgAId, cfg.id, [
+      {
+        deviceIdentifier: 'DUAL-OLD-01',
+        latitude: 19.1,
+        longitude: 72.8,
+        speedKmh: 20,
+        recordedAt: olderPing,
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      },
+      {
+        deviceIdentifier: 'DUAL-NEW-02',
+        latitude: 19.99,
+        longitude: 73.78,
+        speedKmh: 62,
+        recordedAt: newerPing,
+        dataSource: TelemetryDataSource.WEBHOOK,
+        isSimulated: false,
+      },
+    ]);
+
+    // Update metadata/updatedAt on olderDev to confirm updatedAt bump does NOT eclipse newest lastTelemetryAt
+    await adminPrisma.gpsDevice.update({
+      where: { id: olderDev.id },
+      data: { hardwareModel: 'FMB120-REV2' },
+    });
+
+    const vehList = await vehiclesService.list(ctxA);
+    const dualRow = vehList.find((v) => v.id === dualVeh.id);
+    expect(dualRow?.primaryDeviceId).toBe(newerDev.id);
+    expect(dualRow?.primaryDeviceIdentifier).toBe('DUAL-NEW-02');
+    expect(dualRow?.locationClassification).toBe(LocationClassification.LIVE);
+
+    // Unpairing newest device falls back cleanly; unpairing second clears VehicleLocation completely
+    await gpsService.unpairDevice(ctxA, newerDev.id);
+    const locAfterFirstUnpair = await adminPrisma.vehicleLocation.findUnique({
+      where: { vehicleId: dualVeh.id },
+    });
+    expect(locAfterFirstUnpair?.deviceId).toBe(olderDev.id);
+
+    await gpsService.unpairDevice(ctxA, olderDev.id);
+    const locAfterSecondUnpair = await adminPrisma.vehicleLocation.findUnique({
+      where: { vehicleId: dualVeh.id },
+    });
+    expect(locAfterSecondUnpair).toBeNull();
+
+    // Production fuel + maintenance + alert alongside freshly provisioned Demo Data -> MIXED isolation
+    await fuelService.create(ctxA, {
+      vehicleId: dualVeh.id,
+      driverId: drv.id,
+      liters: 40,
+      costAmount: 3800,
+      odometerKm: 1050,
+      dataSource: FuelDataSource.MANUAL_ENTRY,
+    });
+    await maintenanceService.createRecord(ctxA, {
+      vehicleId: dualVeh.id,
+      type: MaintenanceType.PREVENTIVE,
+      status: MaintenanceStatus.COMPLETED,
+      description: 'Annual brake check',
+      partsCost: 900,
+      laborCost: 600,
+    });
+    await alertsService.createOrDeduplicate({
+      organizationId: orgAId,
+      vehicleId: dualVeh.id,
+      type: AlertType.DOCUMENT_EXPIRY,
+      priority: AlertPriority.MEDIUM,
+      description: 'Production permit reminder',
+    });
+
+    await demoDataService.provisionDemoData(ctxA);
+
+    const mixedSummary = await dashboardService.getSummary(ctxA);
+    expect(mixedSummary.dataClassification?.activeDataMode).toBe('MIXED_ISOLATED');
+    expect(mixedSummary.dataClassification?.dataMode).toBe('MIXED');
+    expect(mixedSummary.fuelLast30Days.totalCost).toBe(3800);
+    expect(mixedSummary.maintenanceLast30Days.totalCost).toBe(1500);
+    expect(mixedSummary.alerts.open).toBe(1);
+    expect(mixedSummary.alerts.critical).toBe(0);
+    expect(mixedSummary.dataClassification?.demonstrationAnalytics?.fuelCostLast30Days).toBeGreaterThan(0);
+    expect(mixedSummary.dataClassification?.demonstrationAnalytics?.maintenanceCostLast30Days).toBeGreaterThan(0);
+    expect(mixedSummary.dataClassification?.demonstrationAnalytics?.alertsOpen).toBeGreaterThan(0);
+
+    // Server-side Inbox pagination, search & sort in real PostgreSQL
+    const inboxPage1 = await inboxService.getInbox(ctxA, {
+      page: 1,
+      limit: 3,
+      sortBy: 'title',
+      sortOrder: 'asc',
+    });
+    expect(inboxPage1.items.length).toBeLessThanOrEqual(3);
+    expect(inboxPage1.pagination?.limit).toBe(3);
+    expect(inboxPage1.pagination?.totalItems).toBe(inboxPage1.totals.all);
+    expect(inboxPage1.totals.all).toBeGreaterThan(3);
+
+    const searchedInbox = await inboxService.getInbox(ctxA, {
+      page: 1,
+      limit: 10,
+      search: 'DUAL-99',
+    });
+    expect(searchedInbox.pagination?.filteredItems).toBeGreaterThanOrEqual(1);
+    expect(searchedInbox.pagination?.totalItems).toBe(inboxPage1.totals.all);
   });
 });

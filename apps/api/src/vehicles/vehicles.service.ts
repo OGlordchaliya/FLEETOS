@@ -24,6 +24,11 @@ import {
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
+import {
+  resolveVehicleLatestTimestamp,
+  selectPrimaryVehicleGpsDevice,
+  sortGpsDevicesByFreshness,
+} from '../gps/gps-selection.helper';
 import { computeDeviceConnectionStatus } from '../gps/telemetry-validator';
 import { PrismaService } from '../prisma/prisma.service';
 import { isRestrictedDriverCaller, resolveLinkedDriverScope } from '../security/driver-scope';
@@ -104,9 +109,12 @@ export class VehiclesService {
             include: { driver: { select: { id: true, fullName: true } } },
           },
           gpsDevices: {
-            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true },
-            orderBy: { updatedAt: 'desc' },
-            take: 5,
+            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true, updatedAt: true },
+            orderBy: [
+              { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+              { updatedAt: 'desc' },
+              { id: 'desc' },
+            ],
           },
           location: {
             select: { recordedAt: true },
@@ -139,9 +147,12 @@ export class VehiclesService {
             include: { driver: { select: { id: true, fullName: true } } },
           },
           gpsDevices: {
-            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true },
-            orderBy: { updatedAt: 'desc' },
-            take: 5,
+            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true, updatedAt: true },
+            orderBy: [
+              { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+              { updatedAt: 'desc' },
+              { id: 'desc' },
+            ],
           },
           location: {
             select: { recordedAt: true },
@@ -247,9 +258,12 @@ export class VehiclesService {
             include: { driver: { select: { id: true, fullName: true } } },
           },
           gpsDevices: {
-            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true },
-            orderBy: { updatedAt: 'desc' },
-            take: 5,
+            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true, updatedAt: true },
+            orderBy: [
+              { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+              { updatedAt: 'desc' },
+              { id: 'desc' },
+            ],
           },
           location: { select: { recordedAt: true } },
         },
@@ -338,9 +352,12 @@ export class VehiclesService {
             include: { driver: { select: { id: true, fullName: true } } },
           },
           gpsDevices: {
-            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true },
-            orderBy: { updatedAt: 'desc' },
-            take: 5,
+            select: { id: true, deviceIdentifier: true, lastTelemetryAt: true, updatedAt: true },
+            orderBy: [
+              { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+              { updatedAt: 'desc' },
+              { id: 'desc' },
+            ],
           },
           location: { select: { recordedAt: true } },
         },
@@ -556,14 +573,21 @@ export class VehiclesService {
     createdAt: Date;
     updatedAt: Date;
     assignments?: Array<{ driver: { id: string; fullName: string } }>;
-    gpsDevices?: Array<{ id: string; deviceIdentifier: string; lastTelemetryAt: Date | null }>;
+    gpsDevices?: Array<{
+      id: string;
+      deviceIdentifier: string;
+      lastTelemetryAt: Date | null;
+      updatedAt?: Date | null;
+    }>;
     location?: { recordedAt: Date } | null;
   }): VehicleView {
     const assignments = Array.isArray(row.assignments) ? row.assignments : [];
-    const gpsDevices = Array.isArray(row.gpsDevices) ? row.gpsDevices : [];
+    const gpsDevices = Array.isArray(row.gpsDevices)
+      ? sortGpsDevicesByFreshness(row.gpsDevices)
+      : [];
     const activeAssignment = assignments[0];
-    const primaryDevice = gpsDevices[0] ?? null;
-    const latestTimestamp = row.location?.recordedAt ?? primaryDevice?.lastTelemetryAt ?? null;
+    const primaryDevice = selectPrimaryVehicleGpsDevice(gpsDevices);
+    const latestTimestamp = resolveVehicleLatestTimestamp(row.location?.recordedAt, gpsDevices);
     const hasConfiguredGps = gpsDevices.length > 0;
     const gpsStatus = primaryDevice
       ? computeDeviceConnectionStatus(latestTimestamp)

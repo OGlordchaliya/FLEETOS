@@ -190,13 +190,25 @@ function resolveOverallGateStatus(allStates) {
   return 'FAIL';
 }
 
+export function resolveReleaseVerdict(gateStatus) {
+  if (gateStatus === 'PASS') return 'READY';
+  if (gateStatus === 'BLOCKED' || gateStatus === 'MISSING_REPORT' || gateStatus === 'INVALID_REPORT') {
+    return 'BLOCKED';
+  }
+  return 'NOT READY';
+}
+
 export function evaluateReleaseGate({
   jobResults,
   dependencyAuditSummary,
   trivyApiSummary,
   trivyWebSummary,
+  trivyFsSummary,
   downloadArtifactsOutcome = 'success',
 }) {
+  const includeTrivyFs =
+    trivyFsSummary !== undefined || (jobResults && Object.prototype.hasOwnProperty.call(jobResults, 'trivy-fs'));
+
   const requiredJobs = [
     'app-verify',
     'dependency-audit',
@@ -204,6 +216,7 @@ export function evaluateReleaseGate({
     'build-web-image',
     'trivy-api',
     'trivy-web',
+    ...(includeTrivyFs ? ['trivy-fs'] : []),
   ];
 
   const failures = [];
@@ -244,18 +257,54 @@ export function evaluateReleaseGate({
     failures.push(`Trivy Web report [${trivyWebEval.state}]: ${trivyWebEval.reason}`);
   }
 
+  const trivyFsEval = includeTrivyFs
+    ? classifyTrivySummary(trivyFsSummary, 'trivy-fs')
+    : null;
+  if (trivyFsEval) {
+    statePool.push(trivyFsEval.state);
+    if (trivyFsEval.state !== 'PASS') {
+      failures.push(`Trivy FS/Secrets/Misconfig report [${trivyFsEval.state}]: ${trivyFsEval.reason}`);
+    }
+  }
+
   const gateStatus = resolveOverallGateStatus(statePool);
+  const verdict = resolveReleaseVerdict(gateStatus);
   const releaseApproved = gateStatus === 'PASS' && failures.length === 0;
+
+  const appState = jobStatuses['app-verify'] || 'NOT_RUN';
+  const mandatoryChecklist = {
+    applicationVerification: appState,
+    typeScriptValidation: appState,
+    lint: appState,
+    unitTests: appState,
+    integrationTests: appState,
+    postgreSqlTests: appState,
+    postGisTests: appState,
+    adaptiveFleetTests: appState,
+    phaseERegressionTests: appState,
+    migrationValidation: appState,
+    tenantIsolationTests: appState,
+    apiDockerBuild: jobStatuses['build-api-image'] || 'NOT_RUN',
+    webDockerBuild: jobStatuses['build-web-image'] || 'NOT_RUN',
+    dependencyAudit: depEval.state,
+    apiTrivyScan: trivyApiEval.state,
+    webTrivyScan: trivyWebEval.state,
+    ...(trivyFsEval ? { fsTrivyScan: trivyFsEval.state } : {}),
+    securityChecks: gateStatus === 'PASS' ? 'PASS' : verdict,
+  };
 
   return {
     releaseApproved,
     gateStatus,
+    verdict,
     jobStatuses,
+    mandatoryChecklist,
     reportStates: {
       artifactDownload: artifactDownloadState,
       dependencyAudit: depEval.state,
       trivyApi: trivyApiEval.state,
       trivyWeb: trivyWebEval.state,
+      ...(trivyFsEval ? { trivyFs: trivyFsEval.state } : {}),
     },
     failures,
     dependencyPolicy: depEval.data
@@ -270,6 +319,9 @@ export function evaluateReleaseGate({
     trivy: {
       api: trivyApiEval.data || { scanStatus: trivyApiEval.state, reason: trivyApiEval.reason },
       web: trivyWebEval.data || { scanStatus: trivyWebEval.state, reason: trivyWebEval.reason },
+      ...(trivyFsEval
+        ? { fs: trivyFsEval.data || { scanStatus: trivyFsEval.state, reason: trivyFsEval.reason } }
+        : {}),
     },
     evaluatedAt: new Date().toISOString(),
   };
@@ -303,6 +355,7 @@ function main() {
   const depFile = findFileRecursive(reportsDir, 'dependency-audit-summary.json');
   const apiTrivyFile = findFileRecursive(reportsDir, 'trivy-api-summary.json');
   const webTrivyFile = findFileRecursive(reportsDir, 'trivy-web-summary.json');
+  const fsTrivyFile = findFileRecursive(reportsDir, 'trivy-fs-summary.json');
 
   const decision = evaluateReleaseGate({
     jobResults: {
@@ -312,17 +365,19 @@ function main() {
       'build-web-image': process.env.RESULT_BUILD_WEB_IMAGE || 'NOT_RUN',
       'trivy-api': process.env.RESULT_TRIVY_API || 'NOT_RUN',
       'trivy-web': process.env.RESULT_TRIVY_WEB || 'NOT_RUN',
+      'trivy-fs': process.env.RESULT_TRIVY_FS || 'NOT_RUN',
     },
     downloadArtifactsOutcome: process.env.RESULT_DOWNLOAD_REPORTS || 'success',
     dependencyAuditSummary: depFile ? toGateInputFromFile(depFile, 'dependency-audit') : null,
     trivyApiSummary: apiTrivyFile ? toGateInputFromFile(apiTrivyFile, 'trivy-api') : null,
     trivyWebSummary: webTrivyFile ? toGateInputFromFile(webTrivyFile, 'trivy-web') : null,
+    trivyFsSummary: fsTrivyFile ? toGateInputFromFile(fsTrivyFile, 'trivy-fs') : null,
   });
 
   fs.writeFileSync(outPath, JSON.stringify(decision, null, 2));
 
   const lines = [
-    `### Mandatory Security & Release Gate Decision: \`${decision.gateStatus}\``,
+    `### Mandatory Security & Release Gate Verdict: \`${decision.verdict}\` (status=\`${decision.gateStatus}\`)`,
     '| Gate / Report | State |',
     '|---|---|',
     ...Object.entries(decision.jobStatuses).map(([k, v]) => `| Job \`${k}\` | \`${v}\` |`),
@@ -330,6 +385,7 @@ function main() {
     `| Report \`dependencyAudit\` | \`${decision.reportStates.dependencyAudit}\` |`,
     `| Report \`trivyApi\` | \`${decision.reportStates.trivyApi}\` |`,
     `| Report \`trivyWeb\` | \`${decision.reportStates.trivyWeb}\` |`,
+    ...(decision.reportStates.trivyFs ? [`| Report \`trivyFs\` | \`${decision.reportStates.trivyFs}\` |`] : []),
   ];
 
   if (decision.failures.length > 0) {
@@ -345,7 +401,7 @@ function main() {
   console.log(lines.join('\n'));
 
   if (!decision.releaseApproved) {
-    console.log(`::error title=Release Gate ${decision.gateStatus}::${decision.failures.join(' | ').slice(0, 1400)}`);
+    console.log(`::error title=Release Gate ${decision.verdict} (${decision.gateStatus})::${decision.failures.join(' | ').slice(0, 1400)}`);
     process.exit(1);
   }
 }

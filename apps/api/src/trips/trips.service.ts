@@ -4,8 +4,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { TripStatus as PrismaTripStatus, VehicleStatus as PrismaVehicleStatus } from '@prisma/client';
+import { TripStatus as PrismaTripStatus } from '@prisma/client';
 import {
   AuthContext,
   DataOrigin,
@@ -19,6 +20,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { isRestrictedDriverCaller, resolveLinkedDriverScope } from '../security/driver-scope';
+import { DispatchEligibilityService } from './dispatch-eligibility.service';
 import { AssignTripDto, CreateRouteDto, CreateTripDto, UpdateTripStatusDto } from './dto/trip.dto';
 
 const DRIVER_SELF_UPDATE_ALLOWED_TARGETS = new Set<TripStatus>([
@@ -38,10 +40,53 @@ export const ALLOWED_TRIP_TRANSITIONS: Record<TripStatus, readonly TripStatus[]>
 
 @Injectable()
 export class TripsService {
+  private readonly eligibilityService: DispatchEligibilityService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
-  ) {}
+    @Optional() dispatchEligibility?: DispatchEligibilityService,
+  ) {
+    this.eligibilityService = dispatchEligibility ?? new DispatchEligibilityService();
+  }
+
+  private async recordFailedDispatchAudit(
+    auth: AuthContext,
+    action: string,
+    resourceId: string | undefined,
+    err: unknown,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
+    if (
+      !(err instanceof BadRequestException) &&
+      !(err instanceof ConflictException) &&
+      !(err instanceof NotFoundException) &&
+      !(err instanceof ForbiddenException)
+    ) {
+      return;
+    }
+    try {
+      await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action,
+            resourceType: 'Trip',
+            resourceId,
+            metadata: {
+              ...metadata,
+              reason: err.message,
+              errorType: err.name,
+            },
+          },
+          tx,
+        );
+      });
+    } catch {
+      // Best-effort audit on rolled-back dispatch attempts so original validation error is preserved.
+    }
+  }
 
   async listRoutes(auth: AuthContext): Promise<RouteView[]> {
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
@@ -125,89 +170,92 @@ export class TripsService {
       throw new BadRequestException('Expected arrival must be after planned departure.');
     }
 
-    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      if (dto.vehicleId) {
-        const vehicle = await tx.vehicle.findFirst({
-          where: { id: dto.vehicleId, organizationId: auth.organizationId, archivedAt: null },
-          select: { id: true, status: true },
-        });
-        if (!vehicle) throw new NotFoundException('Vehicle not found in organization.');
-        if (vehicle.status === PrismaVehicleStatus.ARCHIVED) {
-          throw new BadRequestException('Cannot assign an archived vehicle to a trip.');
-        }
-      }
+    try {
+      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        const vehicleId = dto.vehicleId ?? null;
+        const driverId = dto.driverId ?? null;
+        const initialStatus =
+          vehicleId && driverId ? TripStatus.ASSIGNED : TripStatus.PLANNED;
 
-      if (dto.driverId) {
-        const driver = await tx.driver.findFirst({
-          where: { id: dto.driverId, organizationId: auth.organizationId, archivedAt: null },
-          select: { id: true },
+        await this.eligibilityService.lockResources(tx, auth.organizationId, {
+          vehicleIds: [vehicleId],
+          driverIds: [driverId],
         });
-        if (!driver) throw new NotFoundException('Driver not found in organization.');
-      }
 
-      if (dto.routeId) {
-        const route = await tx.route.findFirst({
-          where: { id: dto.routeId, organizationId: auth.organizationId },
-          select: { id: true },
-        });
-        if (!route) throw new NotFoundException('Route not found in organization.');
-      }
-
-      const initialStatus =
-        dto.vehicleId && dto.driverId ? PrismaTripStatus.ASSIGNED : PrismaTripStatus.PLANNED;
-      const created = await tx.trip.create({
-        data: {
+        await this.eligibilityService.validate(tx, {
           organizationId: auth.organizationId,
+          vehicleId,
+          driverId,
           routeId: dto.routeId ?? null,
-          vehicleId: dto.vehicleId ?? null,
-          driverId: dto.driverId ?? null,
-          status: initialStatus,
-          origin: dto.origin.trim(),
-          destination: dto.destination.trim(),
+          targetStatus: initialStatus,
           plannedDeparture,
           expectedArrival,
-          notes: dto.notes?.trim() ?? null,
-        },
-        include: {
-          vehicle: { select: { registrationNumber: true, name: true } },
-          driver: { select: { fullName: true } },
-        },
-      });
+        });
 
-      const missingParts: string[] = [];
-      if (!dto.vehicleId) missingParts.push('vehicle');
-      if (!dto.driverId) missingParts.push('driver');
-
-      await tx.tripEvent.create({
-        data: {
-          organizationId: auth.organizationId,
-          tripId: created.id,
-          eventType: `TRIP_${initialStatus}`,
-          notes:
-            missingParts.length > 0
-              ? `Trip planned (${missingParts.join(' and ')} assignment pending)`
-              : 'Trip initialized with vehicle and driver',
-        },
-      });
-
-      await this.auditService.record(
-        {
-          organizationId: auth.organizationId,
-          actorUserId: auth.userId,
-          action: 'TRIP_CREATED',
-          resourceType: 'Trip',
-          resourceId: created.id,
-          metadata: {
-            initialStatus,
-            hasVehicle: Boolean(dto.vehicleId),
-            hasDriver: Boolean(dto.driverId),
+        const created = await tx.trip.create({
+          data: {
+            organizationId: auth.organizationId,
+            routeId: dto.routeId ?? null,
+            vehicleId,
+            driverId,
+            status: initialStatus as unknown as PrismaTripStatus,
+            version: 1,
+            origin: dto.origin.trim(),
+            destination: dto.destination.trim(),
+            plannedDeparture,
+            expectedArrival,
+            notes: dto.notes?.trim() ?? null,
           },
-        },
-        tx,
-      );
+          include: {
+            vehicle: { select: { registrationNumber: true, name: true } },
+            driver: { select: { fullName: true } },
+          },
+        });
 
-      return this.toTripView(created);
-    });
+        const missingParts: string[] = [];
+        if (!vehicleId) missingParts.push('vehicle');
+        if (!driverId) missingParts.push('driver');
+
+        await tx.tripEvent.create({
+          data: {
+            organizationId: auth.organizationId,
+            tripId: created.id,
+            eventType: `TRIP_${initialStatus}`,
+            notes:
+              missingParts.length > 0
+                ? `Trip planned (${missingParts.join(' and ')} assignment pending)`
+                : 'Trip initialized with vehicle and driver',
+          },
+        });
+
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: 'TRIP_CREATED',
+            resourceType: 'Trip',
+            resourceId: created.id,
+            metadata: {
+              initialStatus,
+              hasVehicle: Boolean(vehicleId),
+              hasDriver: Boolean(driverId),
+              vehicleId,
+              driverId,
+            },
+          },
+          tx,
+        );
+
+        return this.toTripView(created);
+      });
+    } catch (err) {
+      await this.recordFailedDispatchAudit(auth, 'TRIP_DISPATCH_VALIDATION_FAILED', undefined, err, {
+        operation: 'createTrip',
+        vehicleId: dto.vehicleId ?? null,
+        driverId: dto.driverId ?? null,
+      });
+      throw err;
+    }
   }
 
   async assignTrip(auth: AuthContext, tripId: string, dto: AssignTripDto): Promise<TripView> {
@@ -215,123 +263,177 @@ export class TripsService {
       throw new BadRequestException('Provide vehicleId and/or driverId to update trip assignment.');
     }
 
-    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      const existing = await tx.trip.findFirst({
-        where: { id: tripId, organizationId: auth.organizationId },
-      });
-      if (!existing) throw new NotFoundException('Trip not found.');
-
-      const currentStatus = existing.status as unknown as TripStatus;
-      if (currentStatus === TripStatus.COMPLETED || currentStatus === TripStatus.CANCELLED) {
-        throw new BadRequestException(`Cannot modify assignments for a ${currentStatus} trip.`);
-      }
-
-      const nextVehicleId =
-        dto.vehicleId !== undefined ? dto.vehicleId : existing.vehicleId;
-      const nextDriverId =
-        dto.driverId !== undefined ? dto.driverId : existing.driverId;
-
-      if (
-        (currentStatus === TripStatus.IN_PROGRESS || currentStatus === TripStatus.DELAYED) &&
-        (!nextVehicleId || !nextDriverId)
-      ) {
-        throw new BadRequestException(
-          `Cannot remove vehicle or driver while trip is ${currentStatus}.`,
-        );
-      }
-
-      if (nextVehicleId) {
-        const vehicle = await tx.vehicle.findFirst({
-          where: { id: nextVehicleId, organizationId: auth.organizationId, archivedAt: null },
-          select: { id: true, status: true },
+    try {
+      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        await this.eligibilityService.lockResources(tx, auth.organizationId, {
+          vehicleIds: [dto.vehicleId],
+          driverIds: [dto.driverId],
+          tripId,
         });
-        if (!vehicle) throw new NotFoundException('Vehicle not found in organization.');
+
+        const existing = await tx.trip.findFirst({
+          where: { id: tripId, organizationId: auth.organizationId },
+        });
+        if (!existing) throw new NotFoundException('Trip not found.');
+
+        const currentRowVersion = (existing as { version?: number }).version;
         if (
-          vehicle.status === PrismaVehicleStatus.ARCHIVED ||
-          vehicle.status === PrismaVehicleStatus.MAINTENANCE
+          dto.expectedVersion !== undefined &&
+          currentRowVersion !== undefined &&
+          currentRowVersion !== dto.expectedVersion
+        ) {
+          throw new ConflictException(
+            `Trip assignment modified concurrently (expected version ${dto.expectedVersion}, actual ${currentRowVersion}). Refresh and retry.`,
+          );
+        }
+
+        const currentStatus = existing.status as unknown as TripStatus;
+        if (currentStatus === TripStatus.COMPLETED || currentStatus === TripStatus.CANCELLED) {
+          throw new BadRequestException(`Cannot modify assignments for a ${currentStatus} trip.`);
+        }
+
+        const nextVehicleId =
+          dto.vehicleId !== undefined ? dto.vehicleId : existing.vehicleId;
+        const nextDriverId =
+          dto.driverId !== undefined ? dto.driverId : existing.driverId;
+
+        if (
+          (currentStatus === TripStatus.IN_PROGRESS || currentStatus === TripStatus.DELAYED) &&
+          (!nextVehicleId || !nextDriverId)
         ) {
           throw new BadRequestException(
-            `Vehicle cannot be assigned to trip while status is ${vehicle.status}.`,
+            `Cannot remove vehicle or driver while trip is ${currentStatus}.`,
           );
         }
-      }
 
-      if (nextDriverId) {
-        const driver = await tx.driver.findFirst({
-          where: { id: nextDriverId, organizationId: auth.organizationId, archivedAt: null },
-          select: { id: true, employmentStatus: true },
+        await this.eligibilityService.lockResources(tx, auth.organizationId, {
+          vehicleIds: [existing.vehicleId, nextVehicleId],
+          driverIds: [existing.driverId, nextDriverId],
         });
-        if (!driver) throw new NotFoundException('Driver not found in organization.');
-        if (driver.employmentStatus && driver.employmentStatus.toUpperCase() !== 'ACTIVE') {
-          throw new BadRequestException(
-            `Cannot assign driver with employment status "${driver.employmentStatus}".`,
-          );
+
+        let nextStatus = currentStatus;
+        if (currentStatus === TripStatus.PLANNED && nextVehicleId && nextDriverId) {
+          nextStatus = TripStatus.ASSIGNED;
+        } else if (currentStatus === TripStatus.ASSIGNED && (!nextVehicleId || !nextDriverId)) {
+          nextStatus = TripStatus.PLANNED;
         }
-      }
 
-      let nextStatus = existing.status;
-      if (currentStatus === TripStatus.PLANNED && nextVehicleId && nextDriverId) {
-        nextStatus = PrismaTripStatus.ASSIGNED;
-      } else if (currentStatus === TripStatus.ASSIGNED && (!nextVehicleId || !nextDriverId)) {
-        nextStatus = PrismaTripStatus.PLANNED;
-      }
-
-      const updated = await tx.trip.update({
-        where: { id: existing.id },
-        data: {
+        await this.eligibilityService.validate(tx, {
+          organizationId: auth.organizationId,
           vehicleId: nextVehicleId ?? null,
           driverId: nextDriverId ?? null,
-          status: nextStatus,
-        },
-        include: {
+          routeId: existing.routeId,
+          targetStatus: nextStatus,
+          plannedDeparture: existing.plannedDeparture,
+          expectedArrival: existing.expectedArrival,
+          excludeTripId: existing.id,
+        });
+
+        const includeRelations = {
           vehicle: { select: { registrationNumber: true, name: true } },
           driver: { select: { fullName: true } },
-        },
-      });
+        };
 
-      const changedVehicle = dto.vehicleId !== undefined && dto.vehicleId !== existing.vehicleId;
-      const changedDriver = dto.driverId !== undefined && dto.driverId !== existing.driverId;
-      const wasReassign =
-        (changedVehicle && existing.vehicleId !== null) ||
-        (changedDriver && existing.driverId !== null);
-      const eventType = wasReassign
-        ? 'TRIP_REASSIGNED'
-        : changedVehicle && changedDriver
-          ? 'TRIP_RESOURCES_ASSIGNED'
-          : changedVehicle
-            ? 'TRIP_VEHICLE_ASSIGNED'
-            : 'TRIP_DRIVER_ASSIGNED';
+        let updated;
+        if (typeof tx.trip.updateMany === 'function') {
+          const claimed = await tx.trip.updateMany({
+            where: {
+              id: existing.id,
+              organizationId: auth.organizationId,
+              ...(currentRowVersion !== undefined ? { version: currentRowVersion } : {}),
+            },
+            data: {
+              vehicleId: nextVehicleId ?? null,
+              driverId: nextDriverId ?? null,
+              status: nextStatus as unknown as PrismaTripStatus,
+              version: { increment: 1 },
+            },
+          });
+          if (claimed.count !== 1) {
+            throw new ConflictException(
+              'Trip assignment changed concurrently; refresh and retry.',
+            );
+          }
+          updated =
+            typeof tx.trip.findUniqueOrThrow === 'function'
+              ? await tx.trip.findUniqueOrThrow({
+                  where: { id: existing.id },
+                  include: includeRelations,
+                })
+              : {
+                  ...existing,
+                  vehicleId: nextVehicleId ?? null,
+                  driverId: nextDriverId ?? null,
+                  status: nextStatus as unknown as PrismaTripStatus,
+                  ...(currentRowVersion !== undefined ? { version: currentRowVersion + 1 } : {}),
+                };
+        } else {
+          updated = await tx.trip.update({
+            where: { id: existing.id },
+            data: {
+              vehicleId: nextVehicleId ?? null,
+              driverId: nextDriverId ?? null,
+              status: nextStatus as unknown as PrismaTripStatus,
+              ...(currentRowVersion !== undefined ? { version: { increment: 1 } } : {}),
+            },
+            include: includeRelations,
+          });
+        }
 
-      await tx.tripEvent.create({
-        data: {
-          organizationId: auth.organizationId,
-          tripId: existing.id,
-          eventType,
-          notes:
-            dto.notes?.trim() ||
-            `Updated assignments (vehicle=${nextVehicleId ?? 'unassigned'}, driver=${nextDriverId ?? 'unassigned'})`,
-        },
-      });
+        const changedVehicle = dto.vehicleId !== undefined && dto.vehicleId !== existing.vehicleId;
+        const changedDriver = dto.driverId !== undefined && dto.driverId !== existing.driverId;
+        const wasReassign =
+          (changedVehicle && existing.vehicleId !== null) ||
+          (changedDriver && existing.driverId !== null);
+        const eventType = wasReassign
+          ? 'TRIP_REASSIGNED'
+          : changedVehicle && changedDriver
+            ? 'TRIP_RESOURCES_ASSIGNED'
+            : changedVehicle
+              ? 'TRIP_VEHICLE_ASSIGNED'
+              : 'TRIP_DRIVER_ASSIGNED';
 
-      await this.auditService.record(
-        {
-          organizationId: auth.organizationId,
-          actorUserId: auth.userId,
-          action: eventType,
-          resourceType: 'Trip',
-          resourceId: existing.id,
-          metadata: {
-            previousVehicleId: existing.vehicleId,
-            nextVehicleId,
-            previousDriverId: existing.driverId,
-            nextDriverId,
+        await tx.tripEvent.create({
+          data: {
+            organizationId: auth.organizationId,
+            tripId: existing.id,
+            eventType,
+            notes:
+              dto.notes?.trim() ||
+              `Updated assignments (vehicle=${nextVehicleId ?? 'unassigned'}, driver=${nextDriverId ?? 'unassigned'})`,
           },
-        },
-        tx,
-      );
+        });
 
-      return this.toTripView(updated);
-    });
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: eventType,
+            resourceType: 'Trip',
+            resourceId: existing.id,
+            metadata: {
+              previousVehicleId: existing.vehicleId,
+              nextVehicleId,
+              previousDriverId: existing.driverId,
+              nextDriverId,
+              previousVersion: currentRowVersion,
+              expectedVersion: dto.expectedVersion ?? null,
+            },
+          },
+          tx,
+        );
+
+        return this.toTripView(updated);
+      });
+    } catch (err) {
+      await this.recordFailedDispatchAudit(auth, 'TRIP_ASSIGN_VALIDATION_FAILED', tripId, err, {
+        operation: 'assignTrip',
+        vehicleId: dto.vehicleId ?? null,
+        driverId: dto.driverId ?? null,
+        expectedVersion: dto.expectedVersion ?? null,
+      });
+      throw err;
+    }
   }
 
   async getTripEvents(auth: AuthContext, tripId: string): Promise<TripEventView[]> {
@@ -373,120 +475,141 @@ export class TripsService {
     tripId: string,
     dto: UpdateTripStatusDto,
   ): Promise<TripView> {
-    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      const existing = await tx.trip.findFirst({
-        where: { id: tripId, organizationId: auth.organizationId },
-      });
-      if (!existing) throw new NotFoundException('Trip not found.');
+    try {
+      return await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+        await this.eligibilityService.lockResources(tx, auth.organizationId, { tripId });
 
-      const hasDispatchWrite = auth.permissions.includes(PermissionCode.TRIPS_WRITE);
-      if (!hasDispatchWrite) {
-        const scope = await resolveLinkedDriverScope(tx, auth);
-        if (!scope.driverId || existing.driverId !== scope.driverId) {
-          throw new ForbiddenException('Drivers can only update status for their own assigned trips.');
-        }
-        if (!DRIVER_SELF_UPDATE_ALLOWED_TARGETS.has(dto.status)) {
-          throw new ForbiddenException(
-            `Drivers cannot transition trips to ${dto.status}; contact a dispatcher.`,
+        const existing = await tx.trip.findFirst({
+          where: { id: tripId, organizationId: auth.organizationId },
+        });
+        if (!existing) throw new NotFoundException('Trip not found.');
+
+        const currentRowVersion = (existing as { version?: number }).version;
+        if (
+          dto.expectedVersion !== undefined &&
+          currentRowVersion !== undefined &&
+          currentRowVersion !== dto.expectedVersion
+        ) {
+          throw new ConflictException(
+            `Trip version conflict (expected ${dto.expectedVersion}, actual ${currentRowVersion}); refresh and retry.`,
           );
         }
-      }
 
-      const currentStatus = existing.status as unknown as TripStatus;
-      const allowedNext = ALLOWED_TRIP_TRANSITIONS[currentStatus];
-      if (!allowedNext.includes(dto.status)) {
-        throw new BadRequestException(
-          `Invalid trip status transition from ${currentStatus} to ${dto.status}.`,
-        );
-      }
-
-      if (
-        dto.status === TripStatus.ASSIGNED ||
-        dto.status === TripStatus.IN_PROGRESS ||
-        dto.status === TripStatus.DELAYED
-      ) {
-        if (!existing.vehicleId) {
-          throw new BadRequestException(
-            `Trip cannot transition to ${dto.status} without an assigned vehicle.`,
-          );
-        }
-        if (!existing.driverId) {
-          throw new BadRequestException(
-            `Trip cannot transition to ${dto.status} without an assigned driver.`,
-          );
-        }
-        if (typeof tx.vehicle?.findFirst === 'function') {
-          const veh = await tx.vehicle.findFirst({
-            where: { id: existing.vehicleId, organizationId: auth.organizationId, archivedAt: null },
-            select: { status: true },
-          });
-          if (!veh || veh.status === PrismaVehicleStatus.MAINTENANCE) {
-            throw new BadRequestException(
-              `Assigned vehicle is unavailable (missing or under MAINTENANCE) for ${dto.status} state.`,
+        const hasDispatchWrite = auth.permissions.includes(PermissionCode.TRIPS_WRITE);
+        if (!hasDispatchWrite) {
+          const scope = await resolveLinkedDriverScope(tx, auth);
+          if (!scope.driverId || existing.driverId !== scope.driverId) {
+            throw new ForbiddenException('Drivers can only update status for their own assigned trips.');
+          }
+          if (!DRIVER_SELF_UPDATE_ALLOWED_TARGETS.has(dto.status)) {
+            throw new ForbiddenException(
+              `Drivers cannot transition trips to ${dto.status}; contact a dispatcher.`,
             );
           }
         }
-      }
 
-      const now = new Date();
-      const updateData = {
-        status: dto.status as unknown as PrismaTripStatus,
-        ...(dto.status === TripStatus.IN_PROGRESS && !existing.actualDeparture
-          ? { actualDeparture: now }
-          : {}),
-        ...(dto.status === TripStatus.COMPLETED ? { actualArrival: now } : {}),
-        ...(dto.distanceTravelledKm !== undefined
-          ? { distanceTravelledKm: dto.distanceTravelledKm }
-          : {}),
-      };
-
-      if (typeof tx.trip.updateMany === 'function') {
-        const claimed = await tx.trip.updateMany({
-          where: {
-            id: existing.id,
-            organizationId: auth.organizationId,
-            status: existing.status,
-          },
-          data: updateData,
-        });
-        if (claimed.count !== 1) {
-          throw new ConflictException('Trip status was updated concurrently; refresh and retry.');
+        const currentStatus = existing.status as unknown as TripStatus;
+        const allowedNext = ALLOWED_TRIP_TRANSITIONS[currentStatus];
+        if (!allowedNext.includes(dto.status)) {
+          throw new BadRequestException(
+            `Invalid trip status transition from ${currentStatus} to ${dto.status}.`,
+          );
         }
-      } else {
-        await tx.trip.update({
-          where: { id: existing.id },
-          data: updateData,
+
+        if (
+          dto.status === TripStatus.ASSIGNED ||
+          dto.status === TripStatus.IN_PROGRESS ||
+          dto.status === TripStatus.DELAYED
+        ) {
+          await this.eligibilityService.lockResources(tx, auth.organizationId, {
+            vehicleIds: [existing.vehicleId],
+            driverIds: [existing.driverId],
+          });
+
+          await this.eligibilityService.validate(tx, {
+            organizationId: auth.organizationId,
+            vehicleId: existing.vehicleId ?? null,
+            driverId: existing.driverId ?? null,
+            routeId: existing.routeId ?? null,
+            targetStatus: dto.status,
+            plannedDeparture: existing.plannedDeparture,
+            expectedArrival: existing.expectedArrival,
+            excludeTripId: existing.id,
+          });
+        }
+
+        const now = new Date();
+        const updateData = {
+          status: dto.status as unknown as PrismaTripStatus,
+          ...(dto.status === TripStatus.IN_PROGRESS && !existing.actualDeparture
+            ? { actualDeparture: now }
+            : {}),
+          ...(dto.status === TripStatus.COMPLETED ? { actualArrival: now } : {}),
+          ...(dto.distanceTravelledKm !== undefined
+            ? { distanceTravelledKm: dto.distanceTravelledKm }
+            : {}),
+          ...(currentRowVersion !== undefined ? { version: { increment: 1 } } : {}),
+        };
+
+        if (typeof tx.trip.updateMany === 'function') {
+          const claimed = await tx.trip.updateMany({
+            where: {
+              id: existing.id,
+              organizationId: auth.organizationId,
+              status: existing.status,
+              ...(currentRowVersion !== undefined ? { version: currentRowVersion } : {}),
+            },
+            data: updateData,
+          });
+          if (claimed.count !== 1) {
+            throw new ConflictException('Trip status was updated concurrently; refresh and retry.');
+          }
+        } else {
+          await tx.trip.update({
+            where: { id: existing.id },
+            data: updateData,
+          });
+        }
+
+        const updated =
+          typeof tx.trip.findUniqueOrThrow === 'function'
+            ? await tx.trip.findUniqueOrThrow({ where: { id: existing.id } })
+            : {
+                ...existing,
+                ...updateData,
+                version: currentRowVersion !== undefined ? currentRowVersion + 1 : undefined,
+              };
+
+        await tx.tripEvent.create({
+          data: {
+            organizationId: auth.organizationId,
+            tripId: existing.id,
+            eventType: `STATUS_${dto.status}`,
+            notes: dto.notes?.trim() ?? null,
+          },
         });
-      }
 
-      const updated =
-        typeof tx.trip.findUniqueOrThrow === 'function'
-          ? await tx.trip.findUniqueOrThrow({ where: { id: existing.id } })
-          : { ...existing, ...updateData };
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: 'TRIP_STATUS_UPDATED',
+            resourceType: 'Trip',
+            resourceId: existing.id,
+            metadata: { from: currentStatus, to: dto.status },
+          },
+          tx,
+        );
 
-      await tx.tripEvent.create({
-        data: {
-          organizationId: auth.organizationId,
-          tripId: existing.id,
-          eventType: `STATUS_${dto.status}`,
-          notes: dto.notes?.trim() ?? null,
-        },
+        return this.toTripView(updated);
       });
-
-      await this.auditService.record(
-        {
-          organizationId: auth.organizationId,
-          actorUserId: auth.userId,
-          action: 'TRIP_STATUS_UPDATED',
-          resourceType: 'Trip',
-          resourceId: existing.id,
-          metadata: { from: currentStatus, to: dto.status },
-        },
-        tx,
-      );
-
-      return this.toTripView(updated);
-    });
+    } catch (err) {
+      await this.recordFailedDispatchAudit(auth, 'TRIP_STATUS_VALIDATION_FAILED', tripId, err, {
+        operation: 'updateStatus',
+        targetStatus: dto.status,
+      });
+      throw err;
+    }
   }
 
   private toTripView(row: {
@@ -496,6 +619,7 @@ export class TripsService {
     vehicleId: string | null;
     driverId: string | null;
     status: PrismaTripStatus;
+    version?: number;
     origin: string;
     destination: string;
     plannedDeparture: Date;
@@ -519,6 +643,7 @@ export class TripsService {
       driverId: row.driverId,
       driverName: row.driver?.fullName ?? null,
       status: row.status as unknown as TripStatus,
+      ...(row.version !== undefined ? { version: row.version } : {}),
       origin: row.origin,
       destination: row.destination,
       plannedDeparture: row.plannedDeparture.toISOString(),

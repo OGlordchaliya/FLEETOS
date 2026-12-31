@@ -59,6 +59,7 @@ import {
   createDefaultGpsAdapterRegistry,
   createDefaultProtocolAdapterRegistry,
 } from './adapters/default-registries';
+import { selectPrimaryVehicleGpsDevice, sortGpsDevicesByFreshness } from './gps-selection.helper';
 
 export const MAX_WEBHOOK_PAYLOAD_BYTES = 262_144; // 256 KB
 const DEFAULT_LIVE_TRACKING_MAX_VEHICLES = 1_000;
@@ -748,7 +749,11 @@ export class GpsService {
       const rows = await tx.gpsDevice.findMany({
         where: { organizationId: auth.organizationId },
         include: { vehicle: { select: { registrationNumber: true } } },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [
+          { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+          { updatedAt: 'desc' },
+          { id: 'desc' },
+        ],
       });
 
       return rows.map((row) => this.toDeviceView(row, now));
@@ -988,6 +993,87 @@ export class GpsService {
       });
 
       if (previousVehicleId) {
+        if (typeof tx.gpsDevice.findMany === 'function') {
+          const remaining = await tx.gpsDevice.findMany({
+            where: {
+              organizationId: auth.organizationId,
+              vehicleId: previousVehicleId,
+            },
+            orderBy: [
+              { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+              { updatedAt: 'desc' },
+              { id: 'desc' },
+            ],
+          });
+          const fallbackDevice = sortGpsDevicesByFreshness(remaining).find(
+            (d) => d.lastTelemetryAt !== null && d.lastLatitude !== null && d.lastLongitude !== null,
+          );
+          if (fallbackDevice && fallbackDevice.lastTelemetryAt && typeof tx.vehicleLocation?.upsert === 'function') {
+            const sensors = normalizeSensorsRecord(fallbackDevice.lastSensorsJson);
+            await tx.vehicleLocation.upsert({
+              where: { vehicleId: previousVehicleId },
+              update: {
+                deviceId: fallbackDevice.id,
+                latitude: fallbackDevice.lastLatitude!,
+                longitude: fallbackDevice.lastLongitude!,
+                speedKmh: fallbackDevice.lastSpeedKmh ?? 0,
+                heading: fallbackDevice.lastHeading ?? null,
+                ignitionOn: fallbackDevice.lastIgnitionOn ?? null,
+                odometerKm: fallbackDevice.lastOdometerKm ?? null,
+                accuracyMeters: fallbackDevice.lastAccuracyMeters ?? null,
+                fuelLevelPct: fallbackDevice.lastFuelLevelPct ?? null,
+                sensorsJson: sensors ?? undefined,
+                ingestProtocol: fallbackDevice.lastIngestProtocol ?? null,
+                dataSource:
+                  fallbackDevice.lastDataSource ??
+                  (fallbackDevice.isSimulated
+                    ? PrismaTelemetryDataSource.SIMULATOR
+                    : PrismaTelemetryDataSource.WEBHOOK),
+                dataOrigin: fallbackDevice.dataOrigin ?? PrismaDataOrigin.PRODUCTION,
+                isSimulated: fallbackDevice.isSimulated,
+                connectionStatus: computeDeviceConnectionStatus(
+                  fallbackDevice.lastTelemetryAt,
+                ) as unknown as PrismaDeviceConnectionStatus,
+                recordedAt: fallbackDevice.lastTelemetryAt,
+              },
+              create: {
+                organizationId: auth.organizationId,
+                vehicleId: previousVehicleId,
+                deviceId: fallbackDevice.id,
+                latitude: fallbackDevice.lastLatitude!,
+                longitude: fallbackDevice.lastLongitude!,
+                speedKmh: fallbackDevice.lastSpeedKmh ?? 0,
+                heading: fallbackDevice.lastHeading ?? null,
+                ignitionOn: fallbackDevice.lastIgnitionOn ?? null,
+                odometerKm: fallbackDevice.lastOdometerKm ?? null,
+                accuracyMeters: fallbackDevice.lastAccuracyMeters ?? null,
+                fuelLevelPct: fallbackDevice.lastFuelLevelPct ?? null,
+                sensorsJson: sensors ?? undefined,
+                ingestProtocol: fallbackDevice.lastIngestProtocol ?? null,
+                dataSource:
+                  fallbackDevice.lastDataSource ??
+                  (fallbackDevice.isSimulated
+                    ? PrismaTelemetryDataSource.SIMULATOR
+                    : PrismaTelemetryDataSource.WEBHOOK),
+                dataOrigin: fallbackDevice.dataOrigin ?? PrismaDataOrigin.PRODUCTION,
+                isSimulated: fallbackDevice.isSimulated,
+                connectionStatus: computeDeviceConnectionStatus(
+                  fallbackDevice.lastTelemetryAt,
+                ) as unknown as PrismaDeviceConnectionStatus,
+                recordedAt: fallbackDevice.lastTelemetryAt,
+              },
+            });
+          } else if (typeof tx.vehicleLocation?.deleteMany === 'function') {
+            await tx.vehicleLocation.deleteMany({
+              where: {
+                organizationId: auth.organizationId,
+                vehicleId: previousVehicleId,
+                deviceId: existing.id,
+              },
+            });
+          }
+        }
+
         await this.auditService.record(
           {
             organizationId: auth.organizationId,
@@ -1092,7 +1178,29 @@ export class GpsService {
             include: { device: { select: { deviceIdentifier: true } } },
           },
           gpsDevices: {
-            select: { id: true, lastTelemetryAt: true },
+            select: {
+              id: true,
+              deviceIdentifier: true,
+              lastTelemetryAt: true,
+              updatedAt: true,
+              lastLatitude: true,
+              lastLongitude: true,
+              lastSpeedKmh: true,
+              lastHeading: true,
+              lastIgnitionOn: true,
+              lastOdometerKm: true,
+              lastAccuracyMeters: true,
+              lastFuelLevelPct: true,
+              lastSensorsJson: true,
+              lastIngestProtocol: true,
+              lastDataSource: true,
+              isSimulated: true,
+            },
+            orderBy: [
+              { lastTelemetryAt: { sort: 'desc', nulls: 'last' } },
+              { updatedAt: 'desc' },
+              { id: 'desc' },
+            ],
           },
           assignments: {
             where: { isActive: true, driver: { archivedAt: null } },
@@ -1122,11 +1230,77 @@ export class GpsService {
               destination: activeTripRow.destination,
             }
           : null;
-        const configuredDeviceCount = Array.isArray(v.gpsDevices) ? v.gpsDevices.length : 0;
+        const configuredDevices = Array.isArray(v.gpsDevices) ? v.gpsDevices : [];
+        const configuredDeviceCount = configuredDevices.length;
         const hasConfiguredGps = configuredDeviceCount > 0;
+        const primaryDevice = selectPrimaryVehicleGpsDevice(
+          configuredDevices.filter(
+            (d) => d.lastTelemetryAt !== null && d.lastLatitude !== null && d.lastLongitude !== null,
+          ),
+        );
         const dataOrigin =
           ((v as { dataOrigin?: string }).dataOrigin as DataOrigin | undefined) ??
           DataOrigin.PRODUCTION;
+
+        const useDeviceSnapshotFallback =
+          primaryDevice &&
+          primaryDevice.lastTelemetryAt &&
+          primaryDevice.lastLatitude !== null &&
+          primaryDevice.lastLatitude !== undefined &&
+          primaryDevice.lastLongitude !== null &&
+          primaryDevice.lastLongitude !== undefined &&
+          (!v.location || primaryDevice.lastTelemetryAt.getTime() > v.location.recordedAt.getTime());
+
+        if (useDeviceSnapshotFallback) {
+          const snapshotAt = primaryDevice.lastTelemetryAt!;
+          const connectionStatus = computeDeviceConnectionStatus(snapshotAt, now);
+          const locationClassification = classifyLocationStatus(snapshotAt, hasConfiguredGps, now);
+          const fallbackSource = (primaryDevice.lastDataSource ??
+            (primaryDevice.isSimulated
+              ? TelemetryDataSource.SIMULATOR
+              : TelemetryDataSource.WEBHOOK)) as TelemetryDataSource;
+          return {
+            vehicleId: v.id,
+            registrationNumber: v.registrationNumber,
+            vehicleName: v.name,
+            vehicleType: v.vehicleType,
+            assignedDriverName,
+            activeTrip,
+            lastUpdatedAt: snapshotAt.toISOString(),
+            connectionStatus,
+            locationClassification,
+            hasConfiguredGps,
+            configuredDeviceCount,
+            dataOrigin,
+            isSimulated: Boolean(primaryDevice.isSimulated || dataOrigin === DataOrigin.DEMONSTRATION),
+            dataSource: fallbackSource,
+            telemetry: {
+              vehicleId: v.id,
+              deviceId: primaryDevice.id,
+              deviceIdentifier: primaryDevice.deviceIdentifier ?? primaryDevice.id,
+              latitude: primaryDevice.lastLatitude!,
+              longitude: primaryDevice.lastLongitude!,
+              speedKmh: primaryDevice.lastSpeedKmh ?? 0,
+              heading: primaryDevice.lastHeading ?? null,
+              ignitionOn: primaryDevice.lastIgnitionOn ?? null,
+              odometerKm: primaryDevice.lastOdometerKm ?? null,
+              accuracyMeters: primaryDevice.lastAccuracyMeters ?? null,
+              ...(primaryDevice.lastFuelLevelPct !== null && primaryDevice.lastFuelLevelPct !== undefined
+                ? { fuelLevelPct: primaryDevice.lastFuelLevelPct }
+                : {}),
+              ...(normalizeSensorsRecord(primaryDevice.lastSensorsJson)
+                ? { sensors: normalizeSensorsRecord(primaryDevice.lastSensorsJson) }
+                : {}),
+              ...(primaryDevice.lastIngestProtocol
+                ? { ingestProtocol: primaryDevice.lastIngestProtocol as IngestProtocol }
+                : {}),
+              recordedAt: snapshotAt.toISOString(),
+              dataSource: fallbackSource,
+              isSimulated: Boolean(primaryDevice.isSimulated),
+              connectionStatus,
+            },
+          };
+        }
 
         if (!v.location) {
           return {
