@@ -19,6 +19,7 @@ import { MailerService } from '../notifications/mailer.service';
 import { meetsMinimumPriority } from '../notifications/notification-preferences.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
+import { isRestrictedDriverCaller, resolveLinkedDriverScope } from '../security/driver-scope';
 
 export interface RaiseAlertInput {
   organizationId: string;
@@ -43,9 +44,27 @@ export class AlertsService {
 
   async listAlerts(auth: AuthContext, statusFilter?: AlertStatus): Promise<AlertView[]> {
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      let driverFilter: Prisma.AlertWhereInput = {};
+      if (
+        isRestrictedDriverCaller(auth) &&
+        !auth.permissions.includes(PermissionCode.ALERTS_MANAGE)
+      ) {
+        const scope = await resolveLinkedDriverScope(tx, auth);
+        if (!scope.driverId) return [];
+        driverFilter = {
+          OR: [
+            { driverId: scope.driverId },
+            ...(scope.assignedVehicleIds.length > 0
+              ? [{ vehicleId: { in: scope.assignedVehicleIds } }]
+              : []),
+          ],
+        };
+      }
+
       const rows = await tx.alert.findMany({
         where: {
           organizationId: auth.organizationId,
+          ...driverFilter,
           ...(statusFilter ? { status: statusFilter as unknown as PrismaAlertStatus } : {}),
         },
         orderBy: { triggeredAt: 'desc' },

@@ -1,7 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsDateString, IsEmail, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 export class CreateDriverDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Optional organization member User ID to bind driver login identity.' })
+  @IsOptional()
+  @IsUUID()
+  userId?: string | null;
+
   @ApiProperty({ example: 'DRV-001' })
   @IsString()
   @MinLength(2)
@@ -26,11 +31,12 @@ export class CreateDriverDto {
   @MaxLength(320)
   email?: string;
 
-  @ApiProperty({ example: 'MH1220210045678' })
+  @ApiPropertyOptional({ example: 'MH1220210045678' })
+  @IsOptional()
   @IsString()
   @MinLength(4)
   @MaxLength(80)
-  licenceNumber!: string;
+  licenceNumber?: string | null;
 
   @ApiPropertyOptional({ example: 'HGV' })
   @IsOptional()
@@ -51,6 +57,11 @@ export class CreateDriverDto {
 }
 
 export class UpdateDriverDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Optional organization member User ID to bind driver login identity (null unbinds).' })
+  @IsOptional()
+  @IsUUID()
+  userId?: string | null;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -72,8 +83,27 @@ export class UpdateDriverDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @IsString()
+  @MinLength(4)
+  @MaxLength(80)
+  licenceNumber?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  licenceCategory?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsDateString()
   licenceExpiry?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  emergencyContact?: string;
 
   @ApiPropertyOptional({ example: 'ACTIVE' })
   @IsOptional()

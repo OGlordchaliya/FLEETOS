@@ -199,6 +199,12 @@ enum DeadLetterStatus {
   DISCARDED
 }
 
+enum DataOrigin {
+  DEVELOPMENT
+  DEMONSTRATION
+  PRODUCTION
+}
+
 model User {
   id                   String                   @id @default(uuid()) @db.Uuid
   email                String                   @unique @db.VarChar(320)
@@ -226,21 +232,28 @@ model User {
   uploadedDocuments    Document[]
   resolvedAlerts       Alert[]
   notifications        Notification[]
+  dataImportJobs       DataImportJob[]
 
   @@index([status])
   @@map("users")
 }
 
 model Organization {
-  id           String                   @id @default(uuid()) @db.Uuid
-  name         String                   @db.VarChar(160)
-  slug         String                   @unique @db.VarChar(120)
-  timezone     String                   @default("UTC") @db.VarChar(64)
-  currency     String                   @default("USD") @db.VarChar(8)
-  distanceUnit DistanceUnit             @default(KM) @map("distance_unit")
-  status       OrganizationStatus       @default(TRIAL)
-  createdAt    DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                    String             @id @default(uuid()) @db.Uuid
+  name                  String             @db.VarChar(160)
+  slug                  String             @unique @db.VarChar(120)
+  timezone              String             @default("UTC") @db.VarChar(64)
+  currency              String             @default("USD") @db.VarChar(8)
+  distanceUnit          DistanceUnit       @default(KM) @map("distance_unit")
+  contactEmail          String?            @map("contact_email") @db.VarChar(320)
+  contactPhone          String?            @map("contact_phone") @db.VarChar(40)
+  countryCode           String?            @map("country_code") @db.VarChar(8)
+  fleetSizeTarget       Int?               @map("fleet_size_target")
+  onboardingCompletedAt DateTime?          @map("onboarding_completed_at") @db.Timestamptz(6)
+  onboardingDismissedAt DateTime?          @map("onboarding_dismissed_at") @db.Timestamptz(6)
+  status                OrganizationStatus @default(TRIAL)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   memberships          OrganizationMembership[]
   invitations          OrganizationInvitation[]
@@ -271,6 +284,7 @@ model Organization {
   aiUsageRecords       AiUsageRecord[]
   reportExportJobs     ReportExportJob[]
   notificationPrefs    NotificationPreference[]
+  dataImportJobs       DataImportJob[]
 
   @@index([status])
   @@map("organizations")
@@ -447,13 +461,15 @@ model Vehicle {
   organizationId     String        @map("organization_id") @db.Uuid
   registrationNumber String        @map("registration_number") @db.VarChar(40)
   name               String        @db.VarChar(120)
-  vehicleType        String        @map("vehicle_type") @db.VarChar(60)
-  manufacturer       String        @db.VarChar(80)
-  model              String        @db.VarChar(80)
-  year               Int
+  vehicleType        String        @default("UNSPECIFIED") @map("vehicle_type") @db.VarChar(60)
+  manufacturer       String?       @db.VarChar(80)
+  model              String?       @db.VarChar(80)
+  year               Int?
   fuelType           FuelType      @default(DIESEL) @map("fuel_type")
   odometerKm         Float         @default(0) @map("odometer_km")
   status             VehicleStatus @default(ACTIVE)
+  notes              String?       @db.Text
+  dataOrigin         DataOrigin    @default(PRODUCTION) @map("data_origin")
   insurancePolicyNo  String?       @map("insurance_policy_no") @db.VarChar(80)
   insuranceExpiry    DateTime?     @map("insurance_expiry") @db.Timestamptz(6)
   registrationExpiry DateTime?     @map("registration_expiry") @db.Timestamptz(6)
@@ -479,26 +495,28 @@ model Vehicle {
 
   @@unique([organizationId, registrationNumber])
   @@index([organizationId, status])
+  @@index([organizationId, dataOrigin])
   @@map("vehicles")
 }
 
 model Driver {
-  id                 String    @id @default(uuid()) @db.Uuid
-  organizationId     String    @map("organization_id") @db.Uuid
-  userId             String?   @map("user_id") @db.Uuid
-  employeeId         String    @map("employee_id") @db.VarChar(60)
-  fullName           String    @map("full_name") @db.VarChar(160)
-  phone              String?   @db.VarChar(40)
-  email              String?   @db.VarChar(320)
-  licenceNumber      String    @map("licence_number") @db.VarChar(80)
-  licenceCategory    String?   @map("licence_category") @db.VarChar(40)
-  licenceExpiry      DateTime? @map("licence_expiry") @db.Timestamptz(6)
-  employmentStatus   String    @default("ACTIVE") @map("employment_status") @db.VarChar(40)
-  availabilityStatus String    @default("AVAILABLE") @map("availability_status") @db.VarChar(40)
-  emergencyContact   String?   @map("emergency_contact") @db.VarChar(160)
-  archivedAt         DateTime? @map("archived_at") @db.Timestamptz(6)
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                 String     @id @default(uuid()) @db.Uuid
+  organizationId     String     @map("organization_id") @db.Uuid
+  userId             String?    @map("user_id") @db.Uuid
+  employeeId         String     @map("employee_id") @db.VarChar(60)
+  fullName           String     @map("full_name") @db.VarChar(160)
+  phone              String?    @db.VarChar(40)
+  email              String?    @db.VarChar(320)
+  licenceNumber      String?    @map("licence_number") @db.VarChar(80)
+  licenceCategory    String?    @map("licence_category") @db.VarChar(40)
+  licenceExpiry      DateTime?  @map("licence_expiry") @db.Timestamptz(6)
+  employmentStatus   String     @default("ACTIVE") @map("employment_status") @db.VarChar(40)
+  availabilityStatus String     @default("AVAILABLE") @map("availability_status") @db.VarChar(40)
+  emergencyContact   String?    @map("emergency_contact") @db.VarChar(160)
+  dataOrigin         DataOrigin @default(PRODUCTION) @map("data_origin")
+  archivedAt         DateTime?  @map("archived_at") @db.Timestamptz(6)
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user         User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
@@ -509,6 +527,7 @@ model Driver {
 
   @@unique([organizationId, employeeId])
   @@index([organizationId, employmentStatus])
+  @@index([organizationId, dataOrigin])
   @@index([userId])
   @@map("drivers")
 }
@@ -532,16 +551,17 @@ model VehicleAssignment {
 }
 
 model Route {
-  id                   String   @id @default(uuid()) @db.Uuid
-  organizationId       String   @map("organization_id") @db.Uuid
-  name                 String   @db.VarChar(160)
-  originLabel          String   @map("origin_label") @db.VarChar(200)
-  destinationLabel     String   @map("destination_label") @db.VarChar(200)
-  waypointsJson        Json?    @map("waypoints_json")
-  plannedDistanceKm    Float?   @map("planned_distance_km")
-  estimatedDurationMin Int?     @map("estimated_duration_min")
-  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                   String     @id @default(uuid()) @db.Uuid
+  organizationId       String     @map("organization_id") @db.Uuid
+  name                 String     @db.VarChar(160)
+  originLabel          String     @map("origin_label") @db.VarChar(200)
+  destinationLabel     String     @map("destination_label") @db.VarChar(200)
+  waypointsJson        Json?      @map("waypoints_json")
+  plannedDistanceKm    Float?     @map("planned_distance_km")
+  estimatedDurationMin Int?       @map("estimated_duration_min")
+  dataOrigin           DataOrigin @default(PRODUCTION) @map("data_origin")
+  createdAt            DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   trips        Trip[]
@@ -554,7 +574,7 @@ model Trip {
   id                  String     @id @default(uuid()) @db.Uuid
   organizationId      String     @map("organization_id") @db.Uuid
   routeId             String?    @map("route_id") @db.Uuid
-  vehicleId           String     @map("vehicle_id") @db.Uuid
+  vehicleId           String?    @map("vehicle_id") @db.Uuid
   driverId            String?    @map("driver_id") @db.Uuid
   status              TripStatus @default(PLANNED)
   origin              String     @db.VarChar(200)
@@ -565,12 +585,13 @@ model Trip {
   actualArrival       DateTime?  @map("actual_arrival") @db.Timestamptz(6)
   distanceTravelledKm Float?     @map("distance_travelled_km")
   notes               String?    @db.Text
+  dataOrigin          DataOrigin @default(PRODUCTION) @map("data_origin")
   createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   route        Route?       @relation(fields: [routeId], references: [id], onDelete: SetNull)
-  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  vehicle      Vehicle?     @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
   driver       Driver?      @relation(fields: [driverId], references: [id], onDelete: SetNull)
   events       TripEvent[]
   alerts       Alert[]
@@ -578,6 +599,7 @@ model Trip {
   @@index([organizationId, status])
   @@index([organizationId, vehicleId])
   @@index([organizationId, driverId])
+  @@index([organizationId, dataOrigin])
   @@map("trips")
 }
 
@@ -609,6 +631,7 @@ model FuelRecord {
   stationName    String?        @map("station_name") @db.VarChar(160)
   dataSource     FuelDataSource @default(MANUAL_ENTRY) @map("data_source")
   isEstimated    Boolean        @default(false) @map("is_estimated")
+  dataOrigin     DataOrigin     @default(PRODUCTION) @map("data_origin")
   createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -630,9 +653,10 @@ model MaintenanceSchedule {
   lastServiceOdometerKm Float?    @map("last_service_odometer_km")
   lastServiceDate       DateTime? @map("last_service_date") @db.Timestamptz(6)
   nextDueOdometerKm     Float?    @map("next_due_odometer_km")
-  nextDueDate           DateTime? @map("next_due_date") @db.Timestamptz(6)
-  isActive              Boolean   @default(true) @map("is_active")
-  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  nextDueDate           DateTime?  @map("next_due_date") @db.Timestamptz(6)
+  isActive              Boolean    @default(true) @map("is_active")
+  dataOrigin            DataOrigin @default(PRODUCTION) @map("data_origin")
+  createdAt             DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -657,6 +681,7 @@ model MaintenanceRecord {
   totalCost       Float             @default(0) @map("total_cost")
   downtimeHours   Float             @default(0) @map("downtime_hours")
   servicedAt      DateTime          @default(now()) @map("serviced_at") @db.Timestamptz(6)
+  dataOrigin      DataOrigin        @default(PRODUCTION) @map("data_origin")
   createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -688,6 +713,7 @@ model Document {
   scannedAt      DateTime?          @map("scanned_at") @db.Timestamptz(6)
   quarantinedAt  DateTime?          @map("quarantined_at") @db.Timestamptz(6)
   expiryAlertedAt DateTime?         @map("expiry_alerted_at") @db.Timestamptz(6)
+  dataOrigin     DataOrigin         @default(PRODUCTION) @map("data_origin")
   createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -711,6 +737,7 @@ model Alert {
   status         AlertStatus   @default(OPEN)
   dedupKey       String?       @map("dedup_key") @db.VarChar(180)
   description    String        @db.VarChar(500)
+  dataOrigin     DataOrigin    @default(PRODUCTION) @map("data_origin")
   triggeredAt    DateTime      @default(now()) @map("triggered_at") @db.Timestamptz(6)
   resolvedAt     DateTime?     @map("resolved_at") @db.Timestamptz(6)
   resolvedById   String?       @map("resolved_by_id") @db.Uuid
@@ -769,7 +796,8 @@ model IntegrationConfig {
   credentialsEncrypted String                @map("credentials_encrypted") @db.Text
   webhookSecretHash    String?               @map("webhook_secret_hash") @db.VarChar(128)
   syncCursorJson       Json?                 @map("sync_cursor_json")
-  status               String                @default("ACTIVE") @db.VarChar(40)
+  status               String                @default("ACTIVE") @map("status") @db.VarChar(40)
+  dataOrigin           DataOrigin            @default(PRODUCTION) @map("data_origin")
   lastSyncedAt         DateTime?             @map("last_synced_at") @db.Timestamptz(6)
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -811,6 +839,18 @@ model GpsDevice {
   hardwareModel       String?                @map("hardware_model") @db.VarChar(120)
   connectionStatus    DeviceConnectionStatus @default(UNCONFIGURED) @map("connection_status")
   lastTelemetryAt     DateTime?              @map("last_telemetry_at") @db.Timestamptz(6)
+  lastLatitude        Float?                 @map("last_latitude")
+  lastLongitude       Float?                 @map("last_longitude")
+  lastSpeedKmh        Float?                 @map("last_speed_kmh")
+  lastHeading         Float?                 @map("last_heading")
+  lastIgnitionOn      Boolean?               @map("last_ignition_on")
+  lastOdometerKm      Float?                 @map("last_odometer_km")
+  lastAccuracyMeters  Float?                 @map("last_accuracy_meters")
+  lastFuelLevelPct    Float?                 @map("last_fuel_level_pct")
+  lastSensorsJson     Json?                  @map("last_sensors_json")
+  lastIngestProtocol  String?                @map("last_ingest_protocol") @db.VarChar(32)
+  lastDataSource      TelemetryDataSource?   @map("last_data_source")
+  dataOrigin          DataOrigin             @default(PRODUCTION) @map("data_origin")
   isSimulated         Boolean                @default(false) @map("is_simulated")
   createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -823,6 +863,7 @@ model GpsDevice {
 
   @@unique([organizationId, deviceIdentifier])
   @@index([organizationId, vehicleId])
+  @@index([organizationId, dataOrigin])
   @@map("gps_devices")
 }
 
@@ -843,6 +884,7 @@ model VehicleLocation {
   sensorsJson      Json?                  @map("sensors_json")
   ingestProtocol   String?                @map("ingest_protocol") @db.VarChar(32)
   dataSource       TelemetryDataSource    @map("data_source")
+  dataOrigin       DataOrigin             @default(PRODUCTION) @map("data_origin")
   isSimulated      Boolean                @default(false) @map("is_simulated")
   connectionStatus DeviceConnectionStatus @default(ONLINE) @map("connection_status")
   recordedAt       DateTime               @map("recorded_at") @db.Timestamptz(6)
@@ -859,7 +901,7 @@ model VehicleLocation {
 model TelemetryEvent {
   id               String                 @id @default(uuid()) @db.Uuid
   organizationId   String                 @map("organization_id") @db.Uuid
-  vehicleId        String                 @map("vehicle_id") @db.Uuid
+  vehicleId        String?                @map("vehicle_id") @db.Uuid
   deviceId         String                                @map("device_id") @db.Uuid
   latitude         Float
   longitude        Float
@@ -873,17 +915,20 @@ model TelemetryEvent {
   sensorsJson      Json?                  @map("sensors_json")
   ingestProtocol   String?                @map("ingest_protocol") @db.VarChar(32)
   dataSource       TelemetryDataSource    @map("data_source")
+  dataOrigin       DataOrigin             @default(PRODUCTION) @map("data_origin")
   isSimulated      Boolean                @default(false) @map("is_simulated")
   connectionStatus DeviceConnectionStatus @default(ONLINE) @map("connection_status")
   recordedAt       DateTime               @map("recorded_at") @db.Timestamptz(6)
   receivedAt       DateTime               @default(now()) @map("received_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  vehicle      Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  vehicle      Vehicle?     @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
   device       GpsDevice    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@unique([deviceId, recordedAt])
   @@index([organizationId, vehicleId, recordedAt(sort: Desc)])
+  @@index([organizationId, deviceId, recordedAt(sort: Desc)])
+  @@index([organizationId, dataOrigin])
   @@map("telemetry_events")
 }
 
@@ -1042,4 +1087,50 @@ model NotificationPreference {
   @@unique([organizationId, userId])
   @@index([organizationId, userId])
   @@map("notification_preferences")
+}
+
+enum ImportEntityType {
+  VEHICLES
+  DRIVERS
+  FUEL_RECORDS
+  ROUTES
+}
+
+enum ImportSourceFormat {
+  CSV
+  XLSX
+}
+
+enum ImportJobStatus {
+  PREVIEWED
+  COMPLETED
+  FAILED
+  ROLLED_BACK
+}
+
+model DataImportJob {
+  id                    String             @id @default(uuid()) @db.Uuid
+  organizationId        String             @map("organization_id") @db.Uuid
+  createdById           String?            @map("created_by_id") @db.Uuid
+  entityType            ImportEntityType   @map("entity_type")
+  sourceFormat          ImportSourceFormat @map("source_format")
+  fileName              String             @map("file_name") @db.VarChar(255)
+  fileSha256            String             @map("file_sha256") @db.VarChar(64)
+  status                ImportJobStatus    @default(PREVIEWED)
+  detectedHeadersJson   Json               @map("detected_headers_json")
+  columnMappingJson     Json               @map("column_mapping_json")
+  summaryJson           Json               @map("summary_json")
+  errorsJson            Json               @map("errors_json")
+  normalizedRowsJson    Json?              @map("normalized_rows_json")
+  importedRecordIdsJson Json?              @map("imported_record_ids_json")
+  executedAt            DateTime?          @map("executed_at") @db.Timestamptz(6)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([organizationId, status])
+  @@map("data_import_jobs")
 }

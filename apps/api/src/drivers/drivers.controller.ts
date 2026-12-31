@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AuthContext, DriverView, PermissionCode } from '@fleetos/shared-types';
+import { AuthContext, DriverView, PermissionCode, VehicleAssignmentHistoryView } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
 import { RequirePermissions } from '../security/decorators/permissions.decorator';
 import { CreateDriverDto, UpdateDriverDto } from './dto/driver.dto';
@@ -27,6 +27,16 @@ export class DriversController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<DriverView> {
     return this.driversService.getById(auth, id);
+  }
+
+  @Get(':id/assignments')
+  @RequirePermissions(PermissionCode.DRIVERS_READ)
+  @ApiOperation({ summary: 'List driver vehicle assignment history' })
+  async listAssignments(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<Array<VehicleAssignmentHistoryView & { vehicleRegistration?: string }>> {
+    return this.driversService.listAssignments(auth, id);
   }
 
   @Post()

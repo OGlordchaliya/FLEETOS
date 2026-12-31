@@ -199,13 +199,42 @@ export class GpsController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
-  @ApiOperation({ summary: 'Pair GPS device with an organization vehicle' })
+  @ApiOperation({ summary: 'Pair GPS device with an organization vehicle and optionally reconcile unassigned history' })
   async pairDevice(
     @CurrentAuth() auth: AuthContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: PairGpsDeviceDto,
   ): Promise<GpsDeviceView> {
     return this.gpsService.pairDevice(auth, id, dto);
+  }
+
+  @Post('devices/:id/unpair')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.INTEGRATIONS_MANAGE)
+  @ApiOperation({ summary: 'Unpair GPS device from vehicle while preserving historical telemetry' })
+  async unpairDevice(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<GpsDeviceView> {
+    return this.gpsService.unpairDevice(auth, id);
+  }
+
+  @Get('devices/:deviceId/history')
+  @ApiBearerAuth()
+  @RequirePermissions(PermissionCode.TELEMETRY_READ)
+  @ApiOperation({ summary: 'Inspect bounded historical telemetry for any registered GPS device (paired or unassigned)' })
+  async getDeviceHistory(
+    @CurrentAuth() auth: AuthContext,
+    @Param('deviceId', ParseUUIDPipe) deviceId: string,
+    @Query() query: VehiclePlaybackQueryDto,
+  ): Promise<Array<Omit<NormalizedTelemetry, 'vehicleId'> & { vehicleId: string | null }>> {
+    return this.gpsService.getDeviceHistory(auth, deviceId, {
+      limit: query.limit,
+      from: query.from,
+      to: query.to,
+      order: query.order,
+    });
   }
 
   @Get('live')

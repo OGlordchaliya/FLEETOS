@@ -46,6 +46,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api/v1/gps/webhooks', json({ limit: WEBHOOK_BODY_LIMIT, verify: captureRawRequestBody }));
   // Allow up to 10 MB base64-encoded binary document uploads strictly on the upload route (global parser stays 1mb).
   app.use('/api/v1/documents/upload', json({ limit: DOCUMENT_UPLOAD_BODY_LIMIT }));
+  app.use('/api/v1/imports/preview', json({ limit: '10mb' }));
   app.use(json({ limit: '1mb', verify: captureRawRequestBody }));
   app.use(urlencoded({ extended: true, limit: '1mb' }));
 

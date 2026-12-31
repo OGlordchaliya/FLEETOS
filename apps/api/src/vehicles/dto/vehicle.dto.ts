@@ -27,40 +27,55 @@ export class CreateVehicleDto {
   @MaxLength(120)
   name!: string;
 
-  @ApiProperty({ example: 'Heavy Truck' })
+  @ApiPropertyOptional({ example: 'Heavy Truck' })
+  @IsOptional()
   @IsString()
   @MinLength(2)
   @MaxLength(60)
-  vehicleType!: string;
+  vehicleType?: string;
 
-  @ApiProperty({ example: 'Tata Motors' })
+  @ApiPropertyOptional({ example: 'Tata Motors' })
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(80)
-  manufacturer!: string;
+  manufacturer?: string;
 
-  @ApiProperty({ example: 'Prima 5530.S' })
+  @ApiPropertyOptional({ example: 'Prima 5530.S' })
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(80)
-  model!: string;
+  model?: string;
 
-  @ApiProperty({ example: 2024 })
+  @ApiPropertyOptional({ example: 2024 })
+  @IsOptional()
   @IsInt()
   @Min(1950)
   @Max(2100)
-  year!: number;
+  year?: number;
 
   @ApiPropertyOptional({ enum: FuelType, default: FuelType.DIESEL })
   @IsOptional()
   @IsEnum(FuelType)
   fuelType?: FuelType;
 
+  @ApiPropertyOptional({ enum: VehicleStatus, default: VehicleStatus.ACTIVE })
+  @IsOptional()
+  @IsEnum(VehicleStatus)
+  status?: VehicleStatus;
+
   @ApiPropertyOptional({ example: 15240.5 })
   @IsOptional()
   @IsNumber()
   @Min(0)
   odometerKm?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -102,6 +117,37 @@ export class UpdateVehicleDto {
   @MaxLength(120)
   name?: string;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(60)
+  vehicleType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  manufacturer?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  model?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1950)
+  @Max(2100)
+  year?: number | null;
+
+  @ApiPropertyOptional({ enum: FuelType })
+  @IsOptional()
+  @IsEnum(FuelType)
+  fuelType?: FuelType;
+
   @ApiPropertyOptional({ enum: VehicleStatus })
   @IsOptional()
   @IsEnum(VehicleStatus)
@@ -112,6 +158,12 @@ export class UpdateVehicleDto {
   @IsNumber()
   @Min(0)
   odometerKm?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -2,7 +2,8 @@
  * Core fleet domain enums and typed contracts shared across FleetOS API, Web, and Mobile.
  */
 
-import type { PlanTier, VehicleStatus } from './index.js';
+import type { DataOrigin, LocationClassification, PlanTier, VehicleStatus, DeviceConnectionStatus } from './index.js';
+import type { EntityCompletenessSummary } from './completeness.js';
 
 export enum FuelType {
   DIESEL = 'DIESEL',
@@ -86,12 +87,14 @@ export interface VehicleView {
   registrationNumber: string;
   name: string;
   vehicleType: string;
-  manufacturer: string;
-  model: string;
-  year: number;
+  manufacturer: string | null;
+  model: string | null;
+  year: number | null;
   fuelType: FuelType;
   odometerKm: number;
   status: VehicleStatus;
+  notes?: string | null;
+  dataOrigin?: DataOrigin;
   insuranceExpiry: string | null;
   registrationExpiry: string | null;
   fitnessExpiry: string | null;
@@ -99,6 +102,13 @@ export interface VehicleView {
   pollutionExpiry: string | null;
   assignedDriverId: string | null;
   assignedDriverName: string | null;
+  gpsDeviceCount?: number;
+  primaryDeviceId?: string | null;
+  primaryDeviceIdentifier?: string | null;
+  gpsStatus?: DeviceConnectionStatus;
+  locationClassification?: LocationClassification;
+  lastLocationAt?: string | null;
+  completeness?: EntityCompletenessSummary;
   createdAt: string;
   updatedAt: string;
 }
@@ -106,6 +116,7 @@ export interface VehicleView {
 export interface DriverView {
   id: string;
   organizationId: string;
+  userId?: string | null;
   employeeId: string;
   fullName: string;
   phone: string | null;
@@ -115,9 +126,24 @@ export interface DriverView {
   licenceExpiry: string | null;
   employmentStatus: string;
   availabilityStatus: string;
+  assignedVehicleId?: string | null;
+  assignedVehicleRegistration?: string | null;
+  dataOrigin?: DataOrigin;
+  completeness?: EntityCompletenessSummary;
   piiRedacted: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface VehicleAssignmentHistoryView {
+  id: string;
+  vehicleId: string;
+  driverId: string;
+  driverName: string;
+  driverEmployeeId: string;
+  assignedAt: string;
+  unassignedAt: string | null;
+  isActive: boolean;
 }
 
 export interface RouteView {
@@ -135,8 +161,11 @@ export interface TripView {
   id: string;
   organizationId: string;
   routeId: string | null;
-  vehicleId: string;
+  vehicleId: string | null;
+  vehicleRegistration?: string | null;
+  vehicleName?: string | null;
   driverId: string | null;
+  driverName?: string | null;
   status: TripStatus;
   origin: string;
   destination: string;
@@ -145,7 +174,18 @@ export interface TripView {
   actualDeparture: string | null;
   actualArrival: string | null;
   distanceTravelledKm: number | null;
+  notes?: string | null;
+  dataOrigin?: DataOrigin;
+  completeness?: EntityCompletenessSummary;
   createdAt: string;
+}
+
+export interface TripEventView {
+  id: string;
+  tripId: string;
+  eventType: string;
+  notes: string | null;
+  occurredAt: string;
 }
 
 export interface FuelRecordView {
@@ -249,16 +289,51 @@ export interface DashboardSummaryView {
     moving: number;
     stopped: number;
     maintenance: number;
+    withoutDriver?: number;
+    withoutGps?: number;
+    staleGps?: number;
+    offlineGps?: number;
+    unavailableLocation?: number;
   };
   drivers: {
     total: number;
     available: number;
+    assigned?: number;
+    unassigned?: number;
+    incompleteProfiles?: number;
   };
   trips: {
     plannedOrAssigned: number;
+    planned?: number;
+    assigned?: number;
+    unassigned?: number;
     inProgress: number;
     delayed: number;
     completed: number;
+    cancelled?: number;
+  };
+  gps?: {
+    connectedDevices: number;
+    disconnectedDevices: number;
+    unassignedDevices: number;
+    lastKnownVehicles: number;
+    staleTelemetry: number;
+    vehiclesWithoutLocation: number;
+    unconfiguredVehicles: number;
+  };
+  completeness?: {
+    completeCount: number;
+    partialCount: number;
+    incompleteCount: number;
+    pendingVerificationCount: number;
+    regulatoryAlertsCount: number;
+  };
+  dataClassification?: {
+    activeDataMode: 'EMPTY' | 'PRODUCTION_ONLY' | 'DEMO_ONLY' | 'MIXED_ISOLATED';
+    productionVehicles: number;
+    demonstrationVehicles: number;
+    demonstrationRecordsTotal: number;
+    simulatedTelemetryEventsCount: number;
   };
   alerts: {
     open: number;

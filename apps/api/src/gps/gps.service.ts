@@ -9,15 +9,21 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import {
+  DataOrigin as PrismaDataOrigin,
   DeadLetterStatus as PrismaDeadLetterStatus,
+  DeviceConnectionStatus as PrismaDeviceConnectionStatus,
   GpsIntegrationMode as PrismaGpsIntegrationMode,
   HardwareOwnershipMode as PrismaHardwareOwnershipMode,
+  TelemetryDataSource as PrismaTelemetryDataSource,
   VehicleStatus,
 } from '@prisma/client';
 import {
   AuthContext,
+  classifyLocationStatus,
+  DataOrigin,
   DeadLetterStatus,
   DeviceConnectionStatus,
+  evaluateGpsDeviceCompleteness,
   GpsDeviceSyncResultView,
   GpsDeviceView,
   GpsIntegrationMode,
@@ -688,26 +694,64 @@ export class GpsService {
     });
   }
 
+  private toDeviceView(
+    row: {
+      id: string;
+      organizationId: string;
+      integrationConfigId: string;
+      vehicleId: string | null;
+      deviceIdentifier: string;
+      imeiOrSerial: string | null;
+      hardwareModel: string | null;
+      lastTelemetryAt: Date | null;
+      lastLatitude?: number | null;
+      lastLongitude?: number | null;
+      lastSpeedKmh?: number | null;
+      lastHeading?: number | null;
+      dataOrigin?: string;
+      isSimulated: boolean;
+      vehicle?: { registrationNumber: string } | null;
+    },
+    now = new Date(),
+  ): GpsDeviceView {
+    const connectionStatus = computeDeviceConnectionStatus(row.lastTelemetryAt, now);
+    const locationClassification = classifyLocationStatus(row.lastTelemetryAt, true, now);
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      integrationConfigId: row.integrationConfigId,
+      vehicleId: row.vehicleId,
+      assignedVehicleRegistration: row.vehicle?.registrationNumber ?? null,
+      deviceIdentifier: row.deviceIdentifier,
+      imeiOrSerial: row.imeiOrSerial,
+      hardwareModel: row.hardwareModel,
+      connectionStatus,
+      locationClassification,
+      lastTelemetryAt: row.lastTelemetryAt?.toISOString() ?? null,
+      lastLatitude: row.lastLatitude ?? null,
+      lastLongitude: row.lastLongitude ?? null,
+      lastSpeedKmh: row.lastSpeedKmh ?? null,
+      lastHeading: row.lastHeading ?? null,
+      dataOrigin: (row.dataOrigin as DataOrigin | undefined) ?? DataOrigin.PRODUCTION,
+      isSimulated: row.isSimulated,
+      completeness: evaluateGpsDeviceCompleteness({
+        vehicleId: row.vehicleId,
+        lastTelemetryAt: row.lastTelemetryAt,
+        connectionStatus,
+      }),
+    };
+  }
+
   async listDevices(auth: AuthContext): Promise<GpsDeviceView[]> {
     const now = new Date();
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       const rows = await tx.gpsDevice.findMany({
         where: { organizationId: auth.organizationId },
+        include: { vehicle: { select: { registrationNumber: true } } },
         orderBy: { createdAt: 'desc' },
       });
 
-      return rows.map((row) => ({
-        id: row.id,
-        organizationId: row.organizationId,
-        integrationConfigId: row.integrationConfigId,
-        vehicleId: row.vehicleId,
-        deviceIdentifier: row.deviceIdentifier,
-        imeiOrSerial: row.imeiOrSerial,
-        hardwareModel: row.hardwareModel,
-        connectionStatus: computeDeviceConnectionStatus(row.lastTelemetryAt, now),
-        lastTelemetryAt: row.lastTelemetryAt?.toISOString() ?? null,
-        isSimulated: row.isSimulated,
-      }));
+      return rows.map((row) => this.toDeviceView(row, now));
     });
   }
 
@@ -715,8 +759,6 @@ export class GpsService {
     const normalizedIdentifier = dto.deviceIdentifier.trim();
 
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
-      await this.entitlementService.assertGpsDeviceQuota(auth.organizationId, tx);
-
       const integration = await tx.integrationConfig.findFirst({
         where: { id: dto.integrationConfigId, organizationId: auth.organizationId },
         include: { provider: true },
@@ -725,12 +767,22 @@ export class GpsService {
         throw new NotFoundException('Integration configuration not found.');
       }
 
+      const deviceOrigin = integration.dataOrigin ?? PrismaDataOrigin.PRODUCTION;
+      if (deviceOrigin !== PrismaDataOrigin.DEMONSTRATION) {
+        await this.entitlementService.assertGpsDeviceQuota(auth.organizationId, tx);
+      }
+
       if (dto.vehicleId) {
         const vehicle = await tx.vehicle.findFirst({
           where: { id: dto.vehicleId, organizationId: auth.organizationId, archivedAt: null },
-          select: { id: true },
+          select: { id: true, dataOrigin: true },
         });
         if (!vehicle) throw new NotFoundException('Vehicle not found in organization.');
+        if ((vehicle.dataOrigin ?? PrismaDataOrigin.PRODUCTION) !== deviceOrigin) {
+          throw new BadRequestException(
+            'Cannot mix demonstration and production devices/vehicles.',
+          );
+        }
       }
 
       const existing = await tx.gpsDevice.findUnique({
@@ -747,7 +799,8 @@ export class GpsService {
       }
 
       const isSimulated =
-        integration.provider.integrationMode === PrismaGpsIntegrationMode.SIMULATOR;
+        integration.provider.integrationMode === PrismaGpsIntegrationMode.SIMULATOR ||
+        deviceOrigin === PrismaDataOrigin.DEMONSTRATION;
 
       const created = await tx.gpsDevice.create({
         data: {
@@ -757,8 +810,10 @@ export class GpsService {
           deviceIdentifier: normalizedIdentifier,
           imeiOrSerial: dto.imeiOrSerial?.trim() ?? null,
           hardwareModel: dto.hardwareModel?.trim() ?? null,
+          dataOrigin: deviceOrigin,
           isSimulated,
         },
+        include: { vehicle: { select: { registrationNumber: true } } },
       });
 
       await this.auditService.record(
@@ -768,23 +823,12 @@ export class GpsService {
           action: 'GPS_DEVICE_REGISTERED',
           resourceType: 'GpsDevice',
           resourceId: created.id,
-          metadata: { deviceIdentifier: normalizedIdentifier, isSimulated },
+          metadata: { deviceIdentifier: normalizedIdentifier, isSimulated, vehicleId: created.vehicleId },
         },
         tx,
       );
 
-      return {
-        id: created.id,
-        organizationId: created.organizationId,
-        integrationConfigId: created.integrationConfigId,
-        vehicleId: created.vehicleId,
-        deviceIdentifier: created.deviceIdentifier,
-        imeiOrSerial: created.imeiOrSerial,
-        hardwareModel: created.hardwareModel,
-        connectionStatus: DeviceConnectionStatus.UNCONFIGURED,
-        lastTelemetryAt: null,
-        isSimulated: created.isSimulated,
-      };
+      return this.toDeviceView(created);
     });
   }
 
@@ -793,6 +837,11 @@ export class GpsService {
     deviceId: string,
     dto: PairGpsDeviceDto,
   ): Promise<GpsDeviceView> {
+    const reconcileFromDate = dto.reconcileFrom ? new Date(dto.reconcileFrom) : undefined;
+    if (reconcileFromDate && Number.isNaN(reconcileFromDate.getTime())) {
+      throw new BadRequestException('Invalid reconcileFrom ISO timestamp.');
+    }
+
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       const [device, vehicle] = await Promise.all([
         tx.gpsDevice.findFirst({
@@ -806,35 +855,226 @@ export class GpsService {
       if (!device) throw new NotFoundException('GPS device not found.');
       if (!vehicle) throw new NotFoundException('Vehicle not found.');
 
+      const deviceOrigin = device.dataOrigin ?? PrismaDataOrigin.PRODUCTION;
+      const vehicleOrigin = vehicle.dataOrigin ?? PrismaDataOrigin.PRODUCTION;
+      if (deviceOrigin !== vehicleOrigin) {
+        throw new BadRequestException(
+          'Cannot pair a demonstration GPS device to a production vehicle (or vice versa).',
+        );
+      }
+
       const updated = await tx.gpsDevice.update({
         where: { id: device.id },
         data: { vehicleId: vehicle.id },
+        include: { vehicle: { select: { registrationNumber: true } } },
       });
+
+      let reconciledEventsCount = 0;
+      if (dto.reconcileUnassignedTelemetry) {
+        const reconciled = await tx.telemetryEvent.updateMany({
+          where: {
+            organizationId: auth.organizationId,
+            deviceId: device.id,
+            vehicleId: null,
+            ...(reconcileFromDate ? { recordedAt: { gte: reconcileFromDate } } : {}),
+          },
+          data: { vehicleId: vehicle.id },
+        });
+        reconciledEventsCount = reconciled.count;
+
+        if (
+          device.lastLatitude !== null &&
+          device.lastLongitude !== null &&
+          device.lastTelemetryAt !== null &&
+          (!reconcileFromDate || device.lastTelemetryAt >= reconcileFromDate)
+        ) {
+          const existingLoc = await tx.vehicleLocation.findUnique({
+            where: { vehicleId: vehicle.id },
+            select: { recordedAt: true },
+          });
+          if (!existingLoc || device.lastTelemetryAt >= existingLoc.recordedAt) {
+            const sensors = normalizeSensorsRecord(device.lastSensorsJson);
+            await tx.vehicleLocation.upsert({
+              where: { vehicleId: vehicle.id },
+              update: {
+                deviceId: device.id,
+                latitude: device.lastLatitude,
+                longitude: device.lastLongitude,
+                speedKmh: device.lastSpeedKmh ?? 0,
+                heading: device.lastHeading ?? null,
+                ignitionOn: device.lastIgnitionOn ?? null,
+                odometerKm: device.lastOdometerKm ?? null,
+                accuracyMeters: device.lastAccuracyMeters ?? null,
+                fuelLevelPct: device.lastFuelLevelPct ?? null,
+                sensorsJson: sensors ?? undefined,
+                ingestProtocol: device.lastIngestProtocol ?? null,
+                dataSource:
+                  device.lastDataSource ??
+                  (device.isSimulated
+                    ? PrismaTelemetryDataSource.SIMULATOR
+                    : PrismaTelemetryDataSource.WEBHOOK),
+                dataOrigin: deviceOrigin,
+                isSimulated: device.isSimulated,
+                connectionStatus: computeDeviceConnectionStatus(
+                  device.lastTelemetryAt,
+                ) as unknown as PrismaDeviceConnectionStatus,
+                recordedAt: device.lastTelemetryAt,
+              },
+              create: {
+                organizationId: auth.organizationId,
+                vehicleId: vehicle.id,
+                deviceId: device.id,
+                latitude: device.lastLatitude,
+                longitude: device.lastLongitude,
+                speedKmh: device.lastSpeedKmh ?? 0,
+                heading: device.lastHeading ?? null,
+                ignitionOn: device.lastIgnitionOn ?? null,
+                odometerKm: device.lastOdometerKm ?? null,
+                accuracyMeters: device.lastAccuracyMeters ?? null,
+                fuelLevelPct: device.lastFuelLevelPct ?? null,
+                sensorsJson: sensors ?? undefined,
+                ingestProtocol: device.lastIngestProtocol ?? null,
+                dataSource:
+                  device.lastDataSource ??
+                  (device.isSimulated
+                    ? PrismaTelemetryDataSource.SIMULATOR
+                    : PrismaTelemetryDataSource.WEBHOOK),
+                dataOrigin: deviceOrigin,
+                isSimulated: device.isSimulated,
+                connectionStatus: computeDeviceConnectionStatus(
+                  device.lastTelemetryAt,
+                ) as unknown as PrismaDeviceConnectionStatus,
+                recordedAt: device.lastTelemetryAt,
+              },
+            });
+          }
+        }
+      }
 
       await this.auditService.record(
         {
           organizationId: auth.organizationId,
           actorUserId: auth.userId,
-          action: 'GPS_DEVICE_PAIRED',
+          action: dto.reconcileUnassignedTelemetry
+            ? 'GPS_DEVICE_PAIRED_AND_RECONCILED'
+            : 'GPS_DEVICE_PAIRED',
           resourceType: 'GpsDevice',
           resourceId: device.id,
-          metadata: { vehicleId: vehicle.id },
+          metadata: {
+            vehicleId: vehicle.id,
+            reconcileUnassignedTelemetry: Boolean(dto.reconcileUnassignedTelemetry),
+            reconciledEventsCount,
+          },
         },
         tx,
       );
 
-      return {
-        id: updated.id,
-        organizationId: updated.organizationId,
-        integrationConfigId: updated.integrationConfigId,
-        vehicleId: updated.vehicleId,
-        deviceIdentifier: updated.deviceIdentifier,
-        imeiOrSerial: updated.imeiOrSerial,
-        hardwareModel: updated.hardwareModel,
-        connectionStatus: computeDeviceConnectionStatus(updated.lastTelemetryAt),
-        lastTelemetryAt: updated.lastTelemetryAt?.toISOString() ?? null,
-        isSimulated: updated.isSimulated,
-      };
+      return this.toDeviceView(updated);
+    });
+  }
+
+  async unpairDevice(auth: AuthContext, deviceId: string): Promise<GpsDeviceView> {
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const existing = await tx.gpsDevice.findFirst({
+        where: { id: deviceId, organizationId: auth.organizationId },
+      });
+      if (!existing) throw new NotFoundException('GPS device not found.');
+
+      const previousVehicleId = existing.vehicleId;
+      const updated = await tx.gpsDevice.update({
+        where: { id: existing.id },
+        data: { vehicleId: null },
+        include: { vehicle: { select: { registrationNumber: true } } },
+      });
+
+      if (previousVehicleId) {
+        await this.auditService.record(
+          {
+            organizationId: auth.organizationId,
+            actorUserId: auth.userId,
+            action: 'GPS_DEVICE_UNPAIRED',
+            resourceType: 'GpsDevice',
+            resourceId: existing.id,
+            metadata: { previousVehicleId },
+          },
+          tx,
+        );
+      }
+
+      return this.toDeviceView(updated);
+    });
+  }
+
+  async getDeviceHistory(
+    auth: AuthContext,
+    deviceId: string,
+    optionsOrLimit:
+      | number
+      | { limit?: number; from?: string; to?: string; order?: 'asc' | 'desc' } = 200,
+  ): Promise<Array<Omit<NormalizedTelemetry, 'vehicleId'> & { vehicleId: string | null }>> {
+    const opts =
+      typeof optionsOrLimit === 'number' ? { limit: optionsOrLimit } : optionsOrLimit;
+    const safeLimit = Math.min(Math.max(opts.limit ?? 200, 1), 1000);
+    const fromDate = opts.from ? new Date(opts.from) : undefined;
+    const toDate = opts.to ? new Date(opts.to) : undefined;
+    if (fromDate && Number.isNaN(fromDate.getTime())) {
+      throw new BadRequestException('Invalid "from" ISO timestamp.');
+    }
+    if (toDate && Number.isNaN(toDate.getTime())) {
+      throw new BadRequestException('Invalid "to" ISO timestamp.');
+    }
+    if (fromDate && toDate && fromDate > toDate) {
+      throw new BadRequestException('"from" timestamp must not exceed "to" timestamp.');
+    }
+
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const device = await tx.gpsDevice.findFirst({
+        where: { id: deviceId, organizationId: auth.organizationId },
+        select: { id: true, deviceIdentifier: true },
+      });
+      if (!device) {
+        throw new NotFoundException('GPS device not found.');
+      }
+
+      const rows = await tx.telemetryEvent.findMany({
+        where: {
+          organizationId: auth.organizationId,
+          deviceId: device.id,
+          ...(fromDate || toDate
+            ? {
+                recordedAt: {
+                  ...(fromDate ? { gte: fromDate } : {}),
+                  ...(toDate ? { lte: toDate } : {}),
+                },
+              }
+            : {}),
+        },
+        orderBy: { recordedAt: opts.order === 'asc' ? 'asc' : 'desc' },
+        take: safeLimit,
+      });
+
+      return rows.map((r) => ({
+        vehicleId: r.vehicleId ?? null,
+        deviceId: r.deviceId,
+        deviceIdentifier: device.deviceIdentifier,
+        latitude: r.latitude,
+        longitude: r.longitude,
+        speedKmh: r.speedKmh,
+        heading: r.heading,
+        ignitionOn: r.ignitionOn,
+        odometerKm: r.odometerKm,
+        accuracyMeters: r.accuracyMeters,
+        ...(r.fuelLevelPct !== null ? { fuelLevelPct: r.fuelLevelPct } : {}),
+        ...(normalizeSensorsRecord(r.sensorsJson)
+          ? { sensors: normalizeSensorsRecord(r.sensorsJson) }
+          : {}),
+        ...(r.ingestProtocol ? { ingestProtocol: r.ingestProtocol as IngestProtocol } : {}),
+        recordedAt: r.recordedAt.toISOString(),
+        receivedAt: r.receivedAt.toISOString(),
+        dataSource: r.dataSource as unknown as TelemetryDataSource,
+        isSimulated: r.isSimulated,
+        connectionStatus: r.connectionStatus as unknown as DeviceConnectionStatus,
+      }));
     });
   }
 
@@ -850,6 +1090,9 @@ export class GpsService {
         include: {
           location: {
             include: { device: { select: { deviceIdentifier: true } } },
+          },
+          gpsDevices: {
+            select: { id: true, lastTelemetryAt: true },
           },
           assignments: {
             where: { isActive: true, driver: { archivedAt: null } },
@@ -879,6 +1122,11 @@ export class GpsService {
               destination: activeTripRow.destination,
             }
           : null;
+        const configuredDeviceCount = Array.isArray(v.gpsDevices) ? v.gpsDevices.length : 0;
+        const hasConfiguredGps = configuredDeviceCount > 0;
+        const dataOrigin =
+          ((v as { dataOrigin?: string }).dataOrigin as DataOrigin | undefined) ??
+          DataOrigin.PRODUCTION;
 
         if (!v.location) {
           return {
@@ -891,12 +1139,21 @@ export class GpsService {
             telemetry: null,
             lastUpdatedAt: null,
             connectionStatus: DeviceConnectionStatus.UNCONFIGURED,
-            isSimulated: false,
+            locationClassification: classifyLocationStatus(null, hasConfiguredGps, now),
+            hasConfiguredGps,
+            configuredDeviceCount,
+            dataOrigin,
+            isSimulated: dataOrigin === DataOrigin.DEMONSTRATION,
             dataSource: null,
           };
         }
 
         const connectionStatus = computeDeviceConnectionStatus(v.location.recordedAt, now);
+        const locationClassification = classifyLocationStatus(
+          v.location.recordedAt,
+          hasConfiguredGps,
+          now,
+        );
         return {
           vehicleId: v.id,
           registrationNumber: v.registrationNumber,
@@ -906,6 +1163,10 @@ export class GpsService {
           activeTrip,
           lastUpdatedAt: v.location.recordedAt.toISOString(),
           connectionStatus,
+          locationClassification,
+          hasConfiguredGps,
+          configuredDeviceCount,
+          dataOrigin,
           isSimulated: v.location.isSimulated,
           dataSource: v.location.dataSource as unknown as TelemetryDataSource,
           telemetry: {
@@ -980,7 +1241,7 @@ export class GpsService {
       });
 
       return rows.map((r) => ({
-        vehicleId: r.vehicleId,
+        vehicleId: r.vehicleId ?? vehicleId,
         deviceId: r.deviceId,
         deviceIdentifier: r.device.deviceIdentifier,
         latitude: r.latitude,

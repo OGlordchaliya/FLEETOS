@@ -51,14 +51,15 @@ export class CreateTripDto {
   @IsUUID()
   routeId?: string;
 
-  @ApiProperty({ format: 'uuid' })
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
   @IsUUID()
-  vehicleId!: string;
+  vehicleId?: string | null;
 
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()
   @IsUUID()
-  driverId?: string;
+  driverId?: string | null;
 
   @ApiProperty({ example: 'Bhiwandi Hub, Mumbai' })
   @IsString()
@@ -97,6 +98,24 @@ export class UpdateTripStatusDto {
   @IsNumber()
   @Min(0)
   distanceTravelledKm?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  notes?: string;
+}
+
+export class AssignTripDto {
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  @IsOptional()
+  @IsUUID()
+  vehicleId?: string | null;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  @IsOptional()
+  @IsUUID()
+  driverId?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()

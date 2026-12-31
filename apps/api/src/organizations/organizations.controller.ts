@@ -15,6 +15,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuditLogSummary,
   AuthContext,
+  OnboardingStatusView,
   OrganizationSummary,
   PermissionCode,
   SubscriptionEntitlementsView,
@@ -26,6 +27,7 @@ import {
   CreateInvitationDto,
   SwitchOrganizationDto,
   UpdateMemberRoleDto,
+  UpdateOrganizationProfileDto,
 } from './dto/organization.dto';
 import {
   OrganizationInvitationView,
@@ -45,6 +47,23 @@ export class OrganizationsController {
   @ApiOperation({ summary: 'Get active tenant organization profile' })
   async getCurrent(@CurrentAuth() auth: AuthContext): Promise<OrganizationSummary> {
     return this.organizationsService.getCurrentOrganization(auth);
+  }
+
+  @Patch('current')
+  @RequirePermissions(PermissionCode.ORG_MANAGE)
+  @ApiOperation({ summary: 'Update tenant organization profile, locale, and onboarding state' })
+  async updateCurrent(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: UpdateOrganizationProfileDto,
+  ): Promise<OrganizationSummary> {
+    return this.organizationsService.updateOrganizationProfile(auth, dto);
+  }
+
+  @Get('onboarding')
+  @RequirePermissions(PermissionCode.ORG_READ)
+  @ApiOperation({ summary: 'Compute real database-backed customer onboarding checklist & progress' })
+  async getOnboardingStatus(@CurrentAuth() auth: AuthContext): Promise<OnboardingStatusView> {
+    return this.organizationsService.getOnboardingStatus(auth);
   }
 
   @Get('entitlements')

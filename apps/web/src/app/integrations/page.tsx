@@ -113,8 +113,10 @@ export default function IntegrationsPage() {
   const [hardwareModel, setHardwareModel] = useState('');
   const [pairVehicleId, setPairVehicleId] = useState('');
   const [pairingDeviceTargets, setPairingDeviceTargets] = useState<Record<string, string>>({});
+  const [reconcileTargets, setReconcileTargets] = useState<Record<string, boolean>>({});
   const [registeringDevice, setRegisteringDevice] = useState(false);
   const [pairingDeviceId, setPairingDeviceId] = useState<string | null>(null);
+  const [unpairingDeviceId, setUnpairingDeviceId] = useState<string | null>(null);
   const [simulatingDeviceId, setSimulatingDeviceId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -416,10 +418,13 @@ export default function IntegrationsPage() {
     setError(null);
     setNotice(null);
     setPairingDeviceId(deviceId);
+    const reconcile = Boolean(reconcileTargets[deviceId]);
     try {
       await apiCall(`/gps/devices/${deviceId}/pair`, {
         method: 'POST',
-        body: { vehicleId: targetVehicleId },
+        body: reconcile
+          ? { vehicleId: targetVehicleId, reconcileUnassignedTelemetry: true }
+          : { vehicleId: targetVehicleId },
       });
       setNotice('GPS device paired to vehicle cleanly.');
       await load();
@@ -427,6 +432,22 @@ export default function IntegrationsPage() {
       setError(err instanceof ApiClientError ? err.message : 'Unable to pair GPS device.');
     } finally {
       setPairingDeviceId(null);
+    }
+  };
+
+  const handleUnpairDevice = async (deviceId: string) => {
+    if (unpairingDeviceId === deviceId) return;
+    setError(null);
+    setNotice(null);
+    setUnpairingDeviceId(deviceId);
+    try {
+      await apiCall(`/gps/devices/${deviceId}/unpair`, { method: 'POST' });
+      setNotice('GPS device unpaired cleanly while preserving historical telemetry.');
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to unpair GPS device.');
+    } finally {
+      setUnpairingDeviceId(null);
     }
   };
 
@@ -989,14 +1010,30 @@ export default function IntegrationsPage() {
                 <div>
                   <p className="font-semibold text-slate-900">{d.deviceIdentifier}</p>
                   <p className="text-xs text-slate-500">
-                    Vehicle: {d.vehicleId ?? 'Unpaired'}
+                    Vehicle: {d.assignedVehicleRegistration ?? d.vehicleId ?? 'Unpaired'}
                     {d.hardwareModel ? ` · Model: ${d.hardwareModel}` : ''}
                     {' · '}Last telemetry:{' '}
                     {d.lastTelemetryAt ? new Date(d.lastTelemetryAt).toLocaleString() : 'Never'}
+                    {d.lastLatitude != null && d.lastLongitude != null
+                      ? ` · Last coords: ${d.lastLatitude.toFixed(4)}, ${d.lastLongitude.toFixed(4)}`
+                      : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {d.isSimulated ? <StatusBadge label="SIMULATED" tone="warning" /> : null}
+                  {d.locationClassification ? (
+                    <StatusBadge
+                      label={d.locationClassification}
+                      tone={
+                        d.locationClassification === 'LIVE'
+                          ? 'success'
+                          : d.locationClassification === 'STALE' ||
+                              d.locationClassification === 'LAST_KNOWN'
+                            ? 'warning'
+                            : 'neutral'
+                      }
+                    />
+                  ) : null}
                   <StatusBadge label={d.connectionStatus} />
                   {canManage && !d.vehicleId && vehicles.length > 0 ? (
                     <>
@@ -1016,6 +1053,17 @@ export default function IntegrationsPage() {
                           </option>
                         ))}
                       </select>
+                      <label className="flex items-center gap-1 text-xs text-slate-600">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(reconcileTargets[d.id])}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setReconcileTargets((prev) => ({ ...prev, [d.id]: checked }));
+                          }}
+                        />
+                        Reconcile pings
+                      </label>
                       <Button
                         variant="secondary"
                         disabled={!pairingDeviceTargets[d.id] || pairingDeviceId === d.id}
@@ -1025,7 +1073,16 @@ export default function IntegrationsPage() {
                       </Button>
                     </>
                   ) : null}
-                  {canManage && d.isSimulated && d.vehicleId ? (
+                  {canManage && d.vehicleId ? (
+                    <Button
+                      variant="secondary"
+                      disabled={unpairingDeviceId === d.id}
+                      onClick={() => void handleUnpairDevice(d.id)}
+                    >
+                      {unpairingDeviceId === d.id ? 'Unpairing...' : 'Unpair'}
+                    </Button>
+                  ) : null}
+                  {canManage && d.isSimulated ? (
                     <Button
                       variant="secondary"
                       disabled={simulatingDeviceId === d.id}

@@ -196,15 +196,19 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
             const candidates = await tx.gpsDevice.findMany({
               where: {
                 organizationId,
-                vehicleId: { not: null },
                 lastTelemetryAt: { not: null },
                 connectionStatus: {
                   in: [PrismaDeviceConnectionStatus.ONLINE, PrismaDeviceConnectionStatus.STALE],
                 },
-                vehicle: {
-                  archivedAt: null,
-                  status: { not: VehicleStatus.ARCHIVED },
-                },
+                OR: [
+                  { vehicleId: null },
+                  {
+                    vehicle: {
+                      archivedAt: null,
+                      status: { not: VehicleStatus.ARCHIVED },
+                    },
+                  },
+                ],
               },
               select: {
                 id: true,
@@ -225,7 +229,7 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
             const offlineDeviceIds: string[] = [];
 
             for (const device of candidates) {
-              if (!device.vehicleId || !device.lastTelemetryAt) continue;
+              if (!device.lastTelemetryAt) continue;
               const nextStatus = computeDeviceConnectionStatus(device.lastTelemetryAt, now);
 
               if (
@@ -236,40 +240,44 @@ export class MaintenanceSweeperWorker implements OnModuleInit, OnModuleDestroy {
                   where: { id: device.id },
                   data: { connectionStatus: PrismaDeviceConnectionStatus.STALE },
                 });
-                await tx.vehicleLocation.updateMany({
-                  where: { organizationId, vehicleId: device.vehicleId },
-                  data: { connectionStatus: PrismaDeviceConnectionStatus.STALE },
-                });
+                if (device.vehicleId) {
+                  await tx.vehicleLocation.updateMany({
+                    where: { organizationId, vehicleId: device.vehicleId },
+                    data: { connectionStatus: PrismaDeviceConnectionStatus.STALE },
+                  });
+                }
                 orgStale++;
               } else if (nextStatus === DeviceConnectionStatus.OFFLINE) {
                 await tx.gpsDevice.update({
                   where: { id: device.id },
                   data: { connectionStatus: PrismaDeviceConnectionStatus.OFFLINE },
                 });
-                await tx.vehicleLocation.updateMany({
-                  where: { organizationId, vehicleId: device.vehicleId },
-                  data: { connectionStatus: PrismaDeviceConnectionStatus.OFFLINE },
-                });
+                if (device.vehicleId) {
+                  await tx.vehicleLocation.updateMany({
+                    where: { organizationId, vehicleId: device.vehicleId },
+                    data: { connectionStatus: PrismaDeviceConnectionStatus.OFFLINE },
+                  });
 
-                const registrationNumber =
-                  device.vehicle?.registrationNumber ?? device.deviceIdentifier;
-                // Commit alert atomically inside the same tenant transaction so transient alert errors
-                // roll back device OFFLINE transition cleanly rather than suppressing future sweeps.
-                const alertResult = await this.alertsService.createOrDeduplicate(
-                  {
-                    organizationId,
-                    vehicleId: device.vehicleId,
-                    type: AlertType.DEVICE_OFFLINE,
-                    priority: AlertPriority.MEDIUM,
-                    dedupKey: `device-offline:${device.id}`,
-                    description: `GPS device ${device.deviceIdentifier} (${registrationNumber}) has been offline since ${device.lastTelemetryAt.toISOString()}.`,
-                  },
-                  tx,
-                );
-                if (alertResult.deduplicated) {
-                  orgAlertsDeduplicated++;
-                } else {
-                  orgAlertsRaised++;
+                  const registrationNumber =
+                    device.vehicle?.registrationNumber ?? device.deviceIdentifier;
+                  // Commit alert atomically inside the same tenant transaction so transient alert errors
+                  // roll back device OFFLINE transition cleanly rather than suppressing future sweeps.
+                  const alertResult = await this.alertsService.createOrDeduplicate(
+                    {
+                      organizationId,
+                      vehicleId: device.vehicleId,
+                      type: AlertType.DEVICE_OFFLINE,
+                      priority: AlertPriority.MEDIUM,
+                      dedupKey: `device-offline:${device.id}`,
+                      description: `GPS device ${device.deviceIdentifier} (${registrationNumber}) has been offline since ${device.lastTelemetryAt.toISOString()}.`,
+                    },
+                    tx,
+                  );
+                  if (alertResult.deduplicated) {
+                    orgAlertsDeduplicated++;
+                  } else {
+                    orgAlertsRaised++;
+                  }
                 }
 
                 orgOffline++;

@@ -51,9 +51,12 @@ export default function MobileTripsScreen() {
             {t.origin} → {t.destination}
           </Text>
           <Text style={styles.meta}>
-            Status: {t.status} · Planned: {new Date(t.plannedDeparture).toLocaleString()}
+            Status: {t.status} · Vehicle: {t.vehicleRegistration ?? (t.vehicleId ? 'Assigned' : 'Pending')} · Planned:{' '}
+            {new Date(t.plannedDeparture).toLocaleString()}
           </Text>
-          {canWrite && (t.status === TripStatus.PLANNED || t.status === TripStatus.ASSIGNED) ? (
+          {canWrite &&
+          Boolean(t.vehicleId && t.driverId) &&
+          (t.status === TripStatus.PLANNED || t.status === TripStatus.ASSIGNED) ? (
             <Pressable
               style={styles.btn}
               onPress={() => void updateStatus(t.id, TripStatus.IN_PROGRESS)}

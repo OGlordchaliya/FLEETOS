@@ -195,14 +195,23 @@ describeDb('Phase E Complete Live PostgreSQL Fleet Operations Suite (E-01 to E-0
     const unmaskedDrivers = await driversService.list(aCtx);
     expect(unmaskedDrivers[0]!.licenceNumber).toBe('DL-SECRET-999');
 
-    // E-03: Vehicle-Driver assignment rules + cross-tenant block
+    // E-03: Vehicle-Driver single active assignment rule + unassign + cross-tenant block
     await vehiclesService.assignDriver(aCtx, v1.id, { driverId: d1.id });
     await expect(vehiclesService.assignDriver(bCtx, v1.id, { driverId: d1.id })).rejects.toThrow(
       NotFoundException,
     );
-    await vehiclesService.assignDriver(aCtx, v2.id, { driverId: d1.id });
+    await expect(vehiclesService.assignDriver(aCtx, v2.id, { driverId: d1.id })).rejects.toThrow(
+      ConflictException,
+    );
     const v1After = await vehiclesService.getById(aCtx, v1.id);
     expect(v1After.assignedDriverId).toBe(d1.id);
+    await vehiclesService.unassignDriver(aCtx, v1.id);
+    await vehiclesService.assignDriver(aCtx, v2.id, { driverId: d1.id });
+    const historyV1 = await vehiclesService.listAssignments(aCtx, v1.id);
+    expect(historyV1.length).toBe(1);
+    expect(historyV1[0]!.isActive).toBe(false);
+    await vehiclesService.unassignDriver(aCtx, v2.id);
+    await vehiclesService.assignDriver(aCtx, v1.id, { driverId: d1.id });
 
     // E-04: Trips state machine + illegal transition rejection
     const trip = await tripsService.createTrip(aCtx, {

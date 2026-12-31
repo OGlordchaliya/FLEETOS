@@ -133,6 +133,74 @@ describe('Wave 3 Frontend Regression Suite (Documents, Settings, Auth Pages, Adm
     });
   });
 
+  it('AUDIT-NEW-16: DocumentsPage supports selecting DRIVER & ORGANIZATION entity types instead of hardcoding VEHICLE', async () => {
+    harness.apiCall.mockImplementation(async (path: string, opts?: { method?: string; body?: Record<string, unknown> }) => {
+      if (path === '/documents') return [];
+      if (path === '/vehicles') {
+        return [{ id: 'veh-1', registrationNumber: 'MH-01', name: 'Truck 1' }];
+      }
+      if (path === '/drivers') {
+        return [{ id: 'drv-1', employeeId: 'EMP-01', fullName: 'Rohan Sharma' }];
+      }
+      if (path === '/documents/upload' && opts?.method === 'POST') {
+        return {
+          id: 'doc-drv-1',
+          organizationId: harness.session.activeOrganization.id,
+          entityType: opts.body?.['entityType'],
+          entityId: opts.body?.['entityId'],
+          title: opts.body?.['title'],
+          category: opts.body?.['category'],
+          mimeType: 'application/pdf',
+          sizeBytes: 12,
+          scanStatus: DocumentScanStatus.QUARANTINED,
+          downloadAllowed: false,
+          expiresAt: null,
+          createdAt: '2026-12-30T00:00:00.000Z',
+        };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    render(<DocumentsPage />);
+    await screen.findByText('Upload Compliance Document');
+
+    const typeSelect = screen.getByLabelText('Entity Type') as HTMLSelectElement;
+    expect(typeSelect.value).toBe(DocumentEntityType.VEHICLE);
+
+    fireEvent.change(typeSelect, { target: { value: DocumentEntityType.DRIVER } });
+    await screen.findByText('EMP-01 — Rohan Sharma');
+
+    const recordSelect = screen.getByLabelText('Associated Record') as HTMLSelectElement;
+    expect(recordSelect.value).toBe('');
+    fireEvent.change(recordSelect, { target: { value: 'drv-1' } });
+    fireEvent.change(screen.getByLabelText('Document Title'), { target: { value: 'Heavy Licence PDF' } });
+
+    const pdfFile = new File(['%PDF-1.7\nhello'], 'licence.pdf', { type: 'application/pdf' });
+    const fileInput = screen.getByLabelText('Select File') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+    fireEvent.submit(fileInput.closest('form')!);
+
+    await waitFor(() => {
+      expect(harness.apiCall).toHaveBeenCalledWith(
+        '/documents/upload',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.objectContaining({
+            entityType: DocumentEntityType.DRIVER,
+            entityId: 'drv-1',
+            title: 'Heavy Licence PDF',
+          }),
+        }),
+      );
+    });
+
+    // Switching to ORGANIZATION auto-binds active organization UUID cleanly
+    fireEvent.change(typeSelect, { target: { value: DocumentEntityType.ORGANIZATION } });
+    expect((screen.getByLabelText('Associated Record') as HTMLSelectElement).value).toBe(
+      harness.session.activeOrganization.id,
+    );
+  });
+
   it('SettingsPage updates notification preferences and manages active sessions', async () => {
     harness.hasPermission.mockImplementation((p: PermissionCode) => p !== PermissionCode.AUDIT_READ);
     harness.apiCall.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {

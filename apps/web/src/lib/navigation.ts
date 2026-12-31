@@ -12,6 +12,13 @@ export interface NavItem {
 export const FLEETOS_NAVIGATION: readonly NavItem[] = [
   { id: 'overview', label: 'Overview', href: '/', group: 'operations' },
   {
+    id: 'inbox',
+    label: 'Operations Inbox',
+    href: '/inbox',
+    requiredPermission: PermissionCode.ORG_READ,
+    group: 'operations',
+  },
+  {
     id: 'live-tracking',
     label: 'Live Tracking',
     href: '/live-tracking',
@@ -93,6 +100,13 @@ export const FLEETOS_NAVIGATION: readonly NavItem[] = [
     label: 'Documents',
     href: '/documents',
     requiredPermission: PermissionCode.DOCUMENTS_READ,
+    group: 'fleet',
+  },
+  {
+    id: 'imports',
+    label: 'Data Imports',
+    href: '/imports',
+    requiredPermission: PermissionCode.ORG_READ,
     group: 'fleet',
   },
   {

@@ -63,6 +63,16 @@ function slugifyOrganizationName(name: string): string {
   return base.length >= 2 ? base : 'fleet-org';
 }
 
+export function assertValidIanaTimezone(rawTimezone: string): string {
+  const tz = rawTimezone.trim();
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return tz;
+  } catch {
+    throw new BadRequestException(`Unsupported or invalid timezone identifier: ${rawTimezone}`);
+  }
+}
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -132,11 +142,23 @@ export class AuthService {
         },
       });
 
+      const resolvedTimezone = dto.timezone?.trim()
+        ? assertValidIanaTimezone(dto.timezone)
+        : 'UTC';
+      const resolvedCurrency = dto.currency?.trim() ? dto.currency.trim().toUpperCase() : 'USD';
+      const resolvedCountry = dto.countryCode?.trim() ? dto.countryCode.trim().toUpperCase() : null;
+
       const organization = await tx.organization.create({
         data: {
           name: dto.organizationName.trim(),
           slug,
-          timezone: dto.timezone?.trim() || 'UTC',
+          timezone: resolvedTimezone,
+          currency: resolvedCurrency,
+          distanceUnit: dto.distanceUnit ?? 'KM',
+          countryCode: resolvedCountry,
+          contactEmail: normalizedEmail,
+          contactPhone: dto.phone?.trim() ?? null,
+          fleetSizeTarget: dto.fleetSizeTarget ?? null,
           status: OrganizationStatus.TRIAL,
         },
       });
@@ -925,6 +947,12 @@ export class AuthService {
     timezone: string;
     currency: string;
     distanceUnit: 'KM' | 'MI';
+    contactEmail?: string | null;
+    contactPhone?: string | null;
+    countryCode?: string | null;
+    fleetSizeTarget?: number | null;
+    onboardingCompletedAt?: Date | null;
+    onboardingDismissedAt?: Date | null;
   }): OrganizationSummary {
     return {
       id: org.id,
@@ -933,6 +961,16 @@ export class AuthService {
       timezone: org.timezone,
       currency: org.currency,
       distanceUnit: org.distanceUnit,
+      ...(org.contactEmail !== undefined ? { contactEmail: org.contactEmail } : {}),
+      ...(org.contactPhone !== undefined ? { contactPhone: org.contactPhone } : {}),
+      ...(org.countryCode !== undefined ? { countryCode: org.countryCode } : {}),
+      ...(org.fleetSizeTarget !== undefined ? { fleetSizeTarget: org.fleetSizeTarget } : {}),
+      ...(org.onboardingCompletedAt !== undefined
+        ? { onboardingCompletedAt: org.onboardingCompletedAt?.toISOString() ?? null }
+        : {}),
+      ...(org.onboardingDismissedAt !== undefined
+        ? { onboardingDismissedAt: org.onboardingDismissedAt?.toISOString() ?? null }
+        : {}),
     };
   }
 }

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthContext,
@@ -24,7 +24,7 @@ export class MaintenanceController {
   @ApiOperation({ summary: 'List maintenance schedules and due reminders' })
   async listSchedules(
     @CurrentAuth() auth: AuthContext,
-    @Query('vehicleId') vehicleId?: string,
+    @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId?: string,
   ): Promise<MaintenanceScheduleView[]> {
     return this.maintenanceService.listSchedules(auth, vehicleId);
   }
@@ -44,7 +44,7 @@ export class MaintenanceController {
   @ApiOperation({ summary: 'List maintenance and repair records' })
   async listRecords(
     @CurrentAuth() auth: AuthContext,
-    @Query('vehicleId') vehicleId?: string,
+    @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId?: string,
   ): Promise<MaintenanceRecordView[]> {
     return this.maintenanceService.listRecords(auth, vehicleId);
   }

@@ -3,7 +3,10 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
+  ParseEnumPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -13,6 +16,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthContext,
   PermissionCode,
+  VehicleAssignmentHistoryView,
   VehicleStatus,
   VehicleView,
 } from '@fleetos/shared-types';
@@ -32,7 +36,7 @@ export class VehiclesController {
   @ApiOperation({ summary: 'List tenant vehicles' })
   async list(
     @CurrentAuth() auth: AuthContext,
-    @Query('status') status?: VehicleStatus,
+    @Query('status', new ParseEnumPipe(VehicleStatus, { optional: true })) status?: VehicleStatus,
   ): Promise<VehicleView[]> {
     return this.vehiclesService.list(auth, status);
   }
@@ -45,6 +49,16 @@ export class VehiclesController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<VehicleView> {
     return this.vehiclesService.getById(auth, id);
+  }
+
+  @Get(':id/assignments')
+  @RequirePermissions(PermissionCode.VEHICLES_READ)
+  @ApiOperation({ summary: 'List vehicle driver assignment history' })
+  async listAssignments(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<VehicleAssignmentHistoryView[]> {
+    return this.vehiclesService.listAssignments(auth, id);
   }
 
   @Post()
@@ -80,12 +94,23 @@ export class VehiclesController {
 
   @Post(':id/assign-driver')
   @RequirePermissions(PermissionCode.VEHICLES_WRITE)
-  @ApiOperation({ summary: 'Assign driver to vehicle' })
+  @ApiOperation({ summary: 'Assign driver to vehicle (enforces one active assignment per driver)' })
   async assignDriver(
     @CurrentAuth() auth: AuthContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AssignDriverDto,
   ): Promise<{ assigned: boolean; vehicleId: string; driverId: string }> {
     return this.vehiclesService.assignDriver(auth, id, dto);
+  }
+
+  @Post(':id/unassign-driver')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.VEHICLES_WRITE)
+  @ApiOperation({ summary: 'Unassign active driver from vehicle preserving history' })
+  async unassignDriver(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<{ unassigned: boolean; vehicleId: string }> {
+    return this.vehiclesService.unassignDriver(auth, id);
   }
 }

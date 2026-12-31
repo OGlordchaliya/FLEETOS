@@ -12,6 +12,7 @@ import {
   FileBarChart2,
   FileText,
   Fuel,
+  Inbox,
   LayoutDashboard,
   LogOut,
   Map as MapIcon,
@@ -24,6 +25,7 @@ import {
   Settings,
   Shield,
   Truck,
+  Upload,
   Users,
   Wrench,
   X,
@@ -35,6 +37,7 @@ import { Button, LoadingState, StatusBadge } from './DesignSystem';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   overview: LayoutDashboard,
+  inbox: Inbox,
   'live-tracking': MapPin,
   vehicles: Truck,
   drivers: Users,
@@ -47,6 +50,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   reports: ClipboardList,
   analytics: FileBarChart2,
   documents: FileText,
+  imports: Upload,
   users: Shield,
   integrations: PlugZap,
   'ai-assistant': Bot,

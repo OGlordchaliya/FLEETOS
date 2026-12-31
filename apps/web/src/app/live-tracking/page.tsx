@@ -664,11 +664,33 @@ export default function LiveTrackingPage() {
                     {selectedVehicle.vehicleType ? ` · ${selectedVehicle.vehicleType}` : ''}
                   </p>
                 </div>
-                <StatusBadge label={selectedVehicle.connectionStatus} />
+                <div className="flex flex-wrap gap-1">
+                  <StatusBadge
+                    label={selectedVehicle.locationClassification ?? selectedVehicle.connectionStatus}
+                    tone={
+                      selectedVehicle.locationClassification === 'LIVE' ||
+                      selectedVehicle.connectionStatus === 'ONLINE'
+                        ? 'success'
+                        : selectedVehicle.locationClassification === 'STALE' ||
+                            selectedVehicle.locationClassification === 'LAST_KNOWN'
+                          ? 'warning'
+                          : 'neutral'
+                    }
+                  />
+                </div>
               </div>
 
               {selectedVehicle.isSimulated ? (
                 <StatusBadge label="SIMULATED GPS DATA" tone="warning" />
+              ) : null}
+
+              {(selectedVehicle.locationClassification === 'LAST_KNOWN' ||
+                selectedVehicle.locationClassification === 'STALE' ||
+                (selectedVehicle.telemetry && selectedVehicle.connectionStatus !== 'ONLINE')) ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                  <strong>Historical / Last-Known Position:</strong> Last telemetry is{' '}
+                  {selectedVehicle.locationClassification ?? selectedVehicle.connectionStatus} and must not be interpreted as a real-time live coordinate.
+                </div>
               ) : null}
 
               <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-slate-700">
@@ -684,8 +706,14 @@ export default function LiveTrackingPage() {
                       Updated: {new Date(selectedVehicle.telemetry.recordedAt).toLocaleString()}
                     </p>
                   </>
+                ) : selectedVehicle.hasConfiguredGps ? (
+                  <p className="text-amber-700">
+                    GPS device paired — awaiting first coordinate transmission (UNAVAILABLE).
+                  </p>
                 ) : (
-                  <p className="text-slate-500">No GPS fix received yet.</p>
+                  <p className="text-slate-500">
+                    No GPS hardware configured for this vehicle yet (NOT_CONFIGURED).
+                  </p>
                 )}
                 <p>
                   Driver:{' '}

@@ -1,12 +1,18 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
+  IsEnum,
+  IsInt,
   IsOptional,
   IsString,
+  Length,
   Matches,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
+import { DistanceUnit } from '@prisma/client';
 import type {
   LoginRequest,
   RefreshSessionRequest,
@@ -52,6 +58,32 @@ export class RegisterDto implements RegisterRequest {
   @IsString()
   @MaxLength(64)
   timezone?: string;
+
+  @ApiPropertyOptional({ example: 'USD' })
+  @IsOptional()
+  @IsString()
+  @Length(3, 8)
+  @Matches(/^[A-Za-z]{3}$/, { message: 'Currency must be a 3-letter ISO code (e.g., USD, EUR, INR).' })
+  currency?: string;
+
+  @ApiPropertyOptional({ enum: ['KM', 'MI'], default: 'KM' })
+  @IsOptional()
+  @IsEnum(DistanceUnit)
+  distanceUnit?: 'KM' | 'MI';
+
+  @ApiPropertyOptional({ example: 'US' })
+  @IsOptional()
+  @IsString()
+  @Length(2, 8)
+  @Matches(/^[A-Za-z]{2,8}$/, { message: 'Country code must be 2-8 letters.' })
+  countryCode?: string;
+
+  @ApiPropertyOptional({ example: 25 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  fleetSizeTarget?: number;
 }
 
 export class LoginDto implements LoginRequest {

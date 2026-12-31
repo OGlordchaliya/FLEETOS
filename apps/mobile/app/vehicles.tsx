@@ -40,7 +40,8 @@ export default function MobileVehiclesScreen() {
           <View key={v.id} style={styles.card}>
             <Text style={styles.reg}>{v.registrationNumber}</Text>
             <Text style={styles.sub}>
-              {v.name} · {v.manufacturer} {v.model} ({v.year})
+              {v.name} · {v.manufacturer ?? 'Make pending'} {v.model ?? ''}{' '}
+              {v.year ? `(${v.year})` : ''}
             </Text>
             <Text style={styles.meta}>
               Status: {v.status} · Odometer: {v.odometerKm} km · Driver:{' '}

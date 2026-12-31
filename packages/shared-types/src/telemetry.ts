@@ -3,11 +3,14 @@
  */
 
 import type {
+  DataOrigin,
   DeviceConnectionStatus,
   IngestProtocol,
+  LocationClassification,
   NormalizedTelemetry,
   TelemetryDataSource,
 } from './index.js';
+import type { EntityCompletenessSummary } from './completeness.js';
 
 export type HardwareVerificationStatus =
   | 'VERIFIED'
@@ -271,12 +274,20 @@ export interface GpsDeviceView {
   organizationId: string;
   integrationConfigId: string;
   vehicleId: string | null;
+  assignedVehicleRegistration?: string | null;
   deviceIdentifier: string;
   imeiOrSerial: string | null;
   hardwareModel: string | null;
   connectionStatus: DeviceConnectionStatus;
+  locationClassification?: LocationClassification;
   lastTelemetryAt: string | null;
+  lastLatitude?: number | null;
+  lastLongitude?: number | null;
+  lastSpeedKmh?: number | null;
+  lastHeading?: number | null;
   isSimulated: boolean;
+  dataOrigin?: DataOrigin;
+  completeness?: EntityCompletenessSummary;
 }
 
 export interface ActiveTripSummary {
@@ -296,6 +307,10 @@ export interface LiveVehicleTrackingView {
   telemetry: NormalizedTelemetry | null;
   lastUpdatedAt: string | null;
   connectionStatus: DeviceConnectionStatus;
+  locationClassification?: LocationClassification;
+  hasConfiguredGps?: boolean;
+  configuredDeviceCount?: number;
+  dataOrigin?: DataOrigin;
   isSimulated: boolean;
   dataSource: TelemetryDataSource | null;
 }

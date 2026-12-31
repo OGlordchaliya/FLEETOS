@@ -79,6 +79,22 @@ export class PairGpsDeviceDto {
   @ApiProperty({ format: 'uuid' })
   @IsUUID()
   vehicleId!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'When true, links pre-existing unassigned telemetry from this device to the paired vehicle and seeds VehicleLocation from latest device snapshot.',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  reconcileUnassignedTelemetry?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Optional ISO 8601 cutoff limiting historical unassigned telemetry reconciliation.',
+  })
+  @IsOptional()
+  @IsISO8601()
+  reconcileFrom?: string;
 }
 
 export class SimulatorTickDto {

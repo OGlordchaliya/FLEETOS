@@ -175,7 +175,7 @@ export class ReportsService {
 
           const rows: ReportRow[] = trips.map((t) => ({
             tripId: t.id,
-            vehicleRegistration: t.vehicle.registrationNumber,
+            vehicleRegistration: t.vehicle?.registrationNumber ?? 'Unassigned',
             driverName: t.driver?.fullName ?? 'Unassigned',
             origin: t.origin,
             destination: t.destination,

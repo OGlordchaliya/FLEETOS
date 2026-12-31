@@ -11,6 +11,7 @@ import { FleetOsThrottlerGuard } from './common/throttle/fleetos-throttler.guard
 import { RedisThrottlerStorage } from './common/throttle/redis-throttler.storage';
 import { TenantRateLimitGuard } from './common/throttle/tenant-rate-limit.guard';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { DemoDataModule } from './demo-data/demo-data.module';
 import { DocumentsModule } from './documents/documents.module';
 import { DriversModule } from './drivers/drivers.module';
 import { EntitlementsModule } from './entitlements/entitlements.module';
@@ -18,6 +19,7 @@ import { FuelModule } from './fuel/fuel.module';
 import { GeofencesModule } from './geofences/geofences.module';
 import { GpsModule } from './gps/gps.module';
 import { HealthModule } from './health/health.module';
+import { ImportsModule } from './imports/imports.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { CorrelationMiddleware } from './observability/correlation.middleware';
@@ -71,12 +73,14 @@ import { VehiclesModule } from './vehicles/vehicles.module';
     AuthModule,
     OrganizationsModule,
     DashboardModule,
+    DemoDataModule,
     VehiclesModule,
     DriversModule,
     TripsModule,
     FuelModule,
     MaintenanceModule,
     DocumentsModule,
+    ImportsModule,
     AlertsModule,
     GeofencesModule,
     GpsModule,

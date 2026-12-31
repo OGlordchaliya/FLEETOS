@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsBase64,
   IsDateString,
   IsEnum,
   IsInt,
@@ -88,7 +89,7 @@ export class UploadDocumentDto {
   mimeType!: string;
 
   @ApiProperty({ description: 'Base64-encoded document bytes (validated by binary magic bytes server-side).' })
-  @IsString()
+  @IsBase64()
   @MinLength(4)
   @MaxLength(15_000_000)
   contentBase64!: string;

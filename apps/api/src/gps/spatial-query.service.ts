@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { VehicleStatus } from '@prisma/client';
 import {
   ActiveTripSummary,
+  classifyLocationStatus,
+  DataOrigin,
   DeviceConnectionStatus,
   GeofenceSpatialVehiclesView,
   IngestProtocol,
@@ -45,6 +47,8 @@ interface RawSpatialLocationRow {
   recorded_at: Date;
   assigned_driver_name: string | null;
   active_trip_json: ActiveTripSummary | null;
+  configured_device_count?: number;
+  data_origin?: string | null;
   distance_meters?: number;
 }
 
@@ -84,6 +88,12 @@ export class SpatialQueryService {
           vl."ingest_protocol",
           vl."data_source"::text AS data_source,
           vl."is_simulated",
+          v."data_origin"::text AS data_origin,
+          (
+            SELECT COUNT(*)::int
+            FROM "public"."gps_devices" gd2
+            WHERE gd2."vehicle_id" = v."id"
+          ) AS configured_device_count,
           vl."recorded_at",
           (
             SELECT d."full_name"
@@ -156,6 +166,12 @@ export class SpatialQueryService {
           vl."ingest_protocol",
           vl."data_source"::text AS data_source,
           vl."is_simulated",
+          v."data_origin"::text AS data_origin,
+          (
+            SELECT COUNT(*)::int
+            FROM "public"."gps_devices" gd2
+            WHERE gd2."vehicle_id" = v."id"
+          ) AS configured_device_count,
           vl."recorded_at",
           (
             SELECT d."full_name"
@@ -352,7 +368,7 @@ export class SpatialQueryService {
       }
 
       const points: NormalizedTelemetry[] = pageRows.map((r) => ({
-        vehicleId: r.vehicleId,
+        vehicleId: r.vehicleId ?? vehicleId,
         deviceId: r.deviceId,
         deviceIdentifier: r.device.deviceIdentifier,
         latitude: r.latitude,
@@ -394,6 +410,9 @@ export class SpatialQueryService {
 
   private mapLocationRow(row: RawSpatialLocationRow, now: Date): LiveVehicleTrackingView {
     const connectionStatus = computeDeviceConnectionStatus(row.recorded_at, now);
+    const configuredDeviceCount = Number(row.configured_device_count ?? 1);
+    const hasConfiguredGps = configuredDeviceCount > 0;
+    const locationClassification = classifyLocationStatus(row.recorded_at, hasConfiguredGps, now);
     const dataSource = row.data_source as TelemetryDataSource;
     return {
       vehicleId: row.vehicle_id,
@@ -404,6 +423,10 @@ export class SpatialQueryService {
       activeTrip: row.active_trip_json ?? null,
       lastUpdatedAt: row.recorded_at.toISOString(),
       connectionStatus,
+      locationClassification,
+      hasConfiguredGps,
+      configuredDeviceCount,
+      dataOrigin: (row.data_origin as DataOrigin | undefined) ?? DataOrigin.PRODUCTION,
       isSimulated: row.is_simulated,
       dataSource,
       telemetry: {

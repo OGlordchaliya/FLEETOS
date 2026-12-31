@@ -266,7 +266,7 @@ jobs:
                 ].join("\n") + "\n",
               );
             }
-            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 27) {
+            if (anyFail || failed > 0 || pending > 0 || todo > 0 || passed < 29) {
               console.error(`Integration gate failed: total=${total}, passed=${passed}, failed=${failed}, skipped=${pending}, todo=${todo}`);
               process.exit(1);
             }
@@ -292,8 +292,8 @@ jobs:
             echo "M-01 verified: ${VERIFY_OUT}"
             echo "::notice title=M-01 Restore Drill::${VERIFY_OUT}"
             RLS_COUNT="$(printf '%s' "${VERIFY_OUT}" | sed -E 's/.*rls_tables=([0-9]+).*/\1/')"
-            if [ "${RLS_COUNT:-0}" -lt 29 ]; then
-              echo "ERROR: Expected >=29 RLS tables after restore, got ${RLS_COUNT:-0}" >&2
+            if [ "${RLS_COUNT:-0}" -lt 30 ]; then
+              echo "ERROR: Expected >=30 RLS tables after restore, got ${RLS_COUNT:-0}" >&2
               exit 1
             fi
             psql "${ADMIN_PG_URL}" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS "fleetos_restore_check";'

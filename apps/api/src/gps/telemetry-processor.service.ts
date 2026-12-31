@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  DataOrigin as PrismaDataOrigin,
   DeviceConnectionStatus as PrismaDeviceConnectionStatus,
   Prisma,
   TelemetryDataSource as PrismaTelemetryDataSource,
@@ -93,6 +94,7 @@ export class TelemetryProcessorService {
           vehicleId: true,
           deviceIdentifier: true,
           isSimulated: true,
+          dataOrigin: true,
           lastTelemetryAt: true,
           integrationConfig: {
             select: {
@@ -121,18 +123,22 @@ export class TelemetryProcessorService {
       const orgSuspended =
         device?.integrationConfig?.organization?.status === 'SUSPENDED';
 
-      if (
-        !device ||
-        !device.vehicleId ||
-        !device.vehicle ||
-        device.vehicle.organizationId !== organizationId ||
-        device.vehicle.archivedAt !== null ||
-        device.vehicle.status === VehicleStatus.ARCHIVED ||
-        configInactive ||
-        orgSuspended
-      ) {
+      if (!device || configInactive || orgSuspended) {
         rejected++;
         continue;
+      }
+
+      const targetVehicleId = device.vehicleId ?? null;
+      if (targetVehicleId) {
+        if (
+          !device.vehicle ||
+          device.vehicle.organizationId !== organizationId ||
+          device.vehicle.archivedAt !== null ||
+          device.vehicle.status === VehicleStatus.ARCHIVED
+        ) {
+          rejected++;
+          continue;
+        }
       }
 
       const existingEvent = await tx.telemetryEvent.findUnique({
@@ -150,7 +156,11 @@ export class TelemetryProcessorService {
         continue;
       }
 
-      const isSimulated = reading.isSimulated || device.isSimulated;
+      const dataOrigin = device.dataOrigin ?? PrismaDataOrigin.PRODUCTION;
+      const isSimulated =
+        reading.isSimulated ||
+        device.isSimulated ||
+        dataOrigin === PrismaDataOrigin.DEMONSTRATION;
       const speedKmh = reading.speedKmh ?? 0;
       const ingestProtocol =
         reading.ingestProtocol ??
@@ -165,7 +175,7 @@ export class TelemetryProcessorService {
         data: [
           {
             organizationId,
-            vehicleId: device.vehicleId,
+            vehicleId: targetVehicleId,
             deviceId: device.id,
             latitude: reading.latitude,
             longitude: reading.longitude,
@@ -178,6 +188,7 @@ export class TelemetryProcessorService {
             sensorsJson,
             ingestProtocol,
             dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
+            dataOrigin,
             isSimulated,
             connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
             recordedAt,
@@ -193,52 +204,56 @@ export class TelemetryProcessorService {
         continue;
       }
 
-      // Out-of-order guard: only overwrite latest VehicleLocation if this reading is newer or equal.
-      const currentLocation = await tx.vehicleLocation.findUnique({
-        where: { vehicleId: device.vehicleId },
-        select: { recordedAt: true },
-      });
-
-      if (!currentLocation || recordedAt >= currentLocation.recordedAt) {
-        await tx.vehicleLocation.upsert({
-          where: { vehicleId: device.vehicleId },
-          update: {
-            deviceId: device.id,
-            latitude: reading.latitude,
-            longitude: reading.longitude,
-            speedKmh,
-            heading: reading.heading ?? null,
-            ignitionOn: reading.ignitionOn ?? null,
-            odometerKm: reading.odometerKm ?? null,
-            accuracyMeters: reading.accuracyMeters ?? null,
-            fuelLevelPct: reading.fuelLevelPct ?? null,
-            sensorsJson: sensorsJson ?? Prisma.DbNull,
-            ingestProtocol,
-            dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
-            isSimulated,
-            connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-            recordedAt,
-          },
-          create: {
-            organizationId,
-            vehicleId: device.vehicleId,
-            deviceId: device.id,
-            latitude: reading.latitude,
-            longitude: reading.longitude,
-            speedKmh,
-            heading: reading.heading ?? null,
-            ignitionOn: reading.ignitionOn ?? null,
-            odometerKm: reading.odometerKm ?? null,
-            accuracyMeters: reading.accuracyMeters ?? null,
-            fuelLevelPct: reading.fuelLevelPct ?? null,
-            sensorsJson,
-            ingestProtocol,
-            dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
-            isSimulated,
-            connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
-            recordedAt,
-          },
+      // Out-of-order guard: only overwrite VehicleLocation when device is mapped to an active vehicle.
+      if (targetVehicleId) {
+        const currentLocation = await tx.vehicleLocation.findUnique({
+          where: { vehicleId: targetVehicleId },
+          select: { recordedAt: true },
         });
+
+        if (!currentLocation || recordedAt >= currentLocation.recordedAt) {
+          await tx.vehicleLocation.upsert({
+            where: { vehicleId: targetVehicleId },
+            update: {
+              deviceId: device.id,
+              latitude: reading.latitude,
+              longitude: reading.longitude,
+              speedKmh,
+              heading: reading.heading ?? null,
+              ignitionOn: reading.ignitionOn ?? null,
+              odometerKm: reading.odometerKm ?? null,
+              accuracyMeters: reading.accuracyMeters ?? null,
+              fuelLevelPct: reading.fuelLevelPct ?? null,
+              sensorsJson: sensorsJson ?? Prisma.DbNull,
+              ingestProtocol,
+              dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
+              dataOrigin,
+              isSimulated,
+              connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+              recordedAt,
+            },
+            create: {
+              organizationId,
+              vehicleId: targetVehicleId,
+              deviceId: device.id,
+              latitude: reading.latitude,
+              longitude: reading.longitude,
+              speedKmh,
+              heading: reading.heading ?? null,
+              ignitionOn: reading.ignitionOn ?? null,
+              odometerKm: reading.odometerKm ?? null,
+              accuracyMeters: reading.accuracyMeters ?? null,
+              fuelLevelPct: reading.fuelLevelPct ?? null,
+              sensorsJson,
+              ingestProtocol,
+              dataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
+              dataOrigin,
+              isSimulated,
+              connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
+              recordedAt,
+            },
+          });
+        }
       }
 
       if (!device.lastTelemetryAt || recordedAt >= device.lastTelemetryAt) {
@@ -247,33 +262,44 @@ export class TelemetryProcessorService {
           data: {
             connectionStatus: PrismaDeviceConnectionStatus.ONLINE,
             lastTelemetryAt: recordedAt,
+            lastLatitude: reading.latitude,
+            lastLongitude: reading.longitude,
+            lastSpeedKmh: speedKmh,
+            lastHeading: reading.heading ?? null,
+            lastIgnitionOn: reading.ignitionOn ?? null,
+            lastOdometerKm: reading.odometerKm ?? null,
+            lastAccuracyMeters: reading.accuracyMeters ?? null,
+            lastFuelLevelPct: reading.fuelLevelPct ?? null,
+            ...(sensorsJson !== undefined ? { lastSensorsJson: sensorsJson } : {}),
+            lastIngestProtocol: ingestProtocol,
+            lastDataSource: reading.dataSource as unknown as PrismaTelemetryDataSource,
           },
         });
       }
 
-
-
       accepted++;
-      telemetryOut.push({
-        vehicleId: device.vehicleId,
-        deviceId: device.id,
-        deviceIdentifier: device.deviceIdentifier,
-        latitude: reading.latitude,
-        longitude: reading.longitude,
-        speedKmh,
-        heading: reading.heading ?? null,
-        ignitionOn: reading.ignitionOn ?? null,
-        odometerKm: reading.odometerKm ?? null,
-        accuracyMeters: reading.accuracyMeters ?? null,
-        ...(reading.fuelLevelPct !== undefined ? { fuelLevelPct: reading.fuelLevelPct ?? null } : {}),
-        ...(reading.sensors !== undefined ? { sensors: reading.sensors ?? null } : {}),
-        ingestProtocol,
-        recordedAt: recordedAt.toISOString(),
-        receivedAt: receivedAt.toISOString(),
-        dataSource: reading.dataSource as TelemetryDataSource,
-        isSimulated,
-        connectionStatus: DeviceConnectionStatus.ONLINE,
-      });
+      if (targetVehicleId) {
+        telemetryOut.push({
+          vehicleId: targetVehicleId,
+          deviceId: device.id,
+          deviceIdentifier: device.deviceIdentifier,
+          latitude: reading.latitude,
+          longitude: reading.longitude,
+          speedKmh,
+          heading: reading.heading ?? null,
+          ignitionOn: reading.ignitionOn ?? null,
+          odometerKm: reading.odometerKm ?? null,
+          accuracyMeters: reading.accuracyMeters ?? null,
+          ...(reading.fuelLevelPct !== undefined ? { fuelLevelPct: reading.fuelLevelPct ?? null } : {}),
+          ...(reading.sensors !== undefined ? { sensors: reading.sensors ?? null } : {}),
+          ingestProtocol,
+          recordedAt: recordedAt.toISOString(),
+          receivedAt: receivedAt.toISOString(),
+          dataSource: reading.dataSource as TelemetryDataSource,
+          isSimulated,
+          connectionStatus: DeviceConnectionStatus.ONLINE,
+        });
+      }
     }
 
     if ((accepted > 0 || duplicates > 0) && typeof tx.integrationConfig?.update === 'function') {

@@ -247,7 +247,8 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
       getAllAndOverride: vi
         .fn()
         .mockReturnValueOnce(false)
-        .mockReturnValueOnce([PermissionCode.AUDIT_READ]),
+        .mockReturnValueOnce([PermissionCode.AUDIT_READ])
+        .mockReturnValueOnce(undefined),
     } as unknown as Reflector;
 
     const guard = new PermissionsGuard(reflector);
@@ -264,5 +265,44 @@ describe('Security Guards (JWT, Tenant Isolation, RBAC)', () => {
     };
 
     expect(() => guard.canActivate(createMockContext(req))).toThrow(ForbiddenException);
+  });
+
+  it('PermissionsGuard allows DRIVER with TRIPS_SELF_UPDATE via @RequireAnyPermissions while blocking VIEWER', () => {
+    const makeReflector = () =>
+      ({
+        getAllAndOverride: vi
+          .fn()
+          .mockReturnValueOnce(false)
+          .mockReturnValueOnce(undefined)
+          .mockReturnValueOnce([PermissionCode.TRIPS_WRITE, PermissionCode.TRIPS_SELF_UPDATE]),
+      }) as unknown as Reflector;
+
+    const driverReq: Partial<AuthenticatedExpressRequest> = {
+      auth: {
+        userId: 'driver-1',
+        sessionId: 'sess-1',
+        organizationId: 'org-1',
+        email: 'driver@org-a.com',
+        role: Role.DRIVER,
+        permissions: [PermissionCode.TRIPS_READ, PermissionCode.TRIPS_SELF_UPDATE],
+        isPlatformSuperAdmin: false,
+      },
+    };
+    const viewerReq: Partial<AuthenticatedExpressRequest> = {
+      auth: {
+        userId: 'viewer-1',
+        sessionId: 'sess-2',
+        organizationId: 'org-1',
+        email: 'viewer@org-a.com',
+        role: Role.VIEWER,
+        permissions: [PermissionCode.TRIPS_READ],
+        isPlatformSuperAdmin: false,
+      },
+    };
+
+    expect(new PermissionsGuard(makeReflector()).canActivate(createMockContext(driverReq))).toBe(true);
+    expect(() =>
+      new PermissionsGuard(makeReflector()).canActivate(createMockContext(viewerReq)),
+    ).toThrow(ForbiddenException);
   });
 });

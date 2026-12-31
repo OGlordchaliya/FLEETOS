@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthContext,
@@ -22,7 +22,7 @@ export class FuelController {
   @ApiOperation({ summary: 'List fuel entries with source and estimation flags' })
   async list(
     @CurrentAuth() auth: AuthContext,
-    @Query('vehicleId') vehicleId?: string,
+    @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId?: string,
   ): Promise<FuelRecordView[]> {
     return this.fuelService.list(auth, vehicleId);
   }
@@ -42,7 +42,7 @@ export class FuelController {
   @ApiOperation({ summary: 'Compute fuel consumption, efficiency, and cost per km' })
   async summary(
     @CurrentAuth() auth: AuthContext,
-    @Query('vehicleId') vehicleId?: string,
+    @Query('vehicleId', new ParseUUIDPipe({ optional: true })) vehicleId?: string,
   ): Promise<FuelSummaryView> {
     return this.fuelService.getSummary(auth, vehicleId);
   }

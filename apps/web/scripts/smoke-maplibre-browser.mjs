@@ -52,6 +52,7 @@ const ALL_ORG_PERMISSIONS = [
 
 const PRESENTATION_ROUTES = [
   '/',
+  '/inbox',
   '/live-tracking',
   '/geofencing',
   '/vehicles',
@@ -64,6 +65,7 @@ const PRESENTATION_ROUTES = [
   '/reports',
   '/analytics',
   '/documents',
+  '/imports',
   '/users',
   '/integrations',
   '/ai-assistant',
@@ -575,6 +577,40 @@ async function main() {
         });
       } else if (url.includes('/dashboard/summary')) {
         await fulfillJson(cdp, params.requestId, 200, origin, DASHBOARD_FIXTURE);
+      } else if (url.includes('/dashboard/inbox')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, {
+          generatedAt: '2026-12-31T00:00:00.000Z',
+          totals: {
+            all: 0,
+            unmappedGpsDevices: 0,
+            vehiclesWithoutDriver: 0,
+            vehiclesWithoutGps: 0,
+            unassignedDrivers: 0,
+            unassignedTrips: 0,
+            incompleteProfiles: 0,
+            regulatoryRisks: 0,
+          },
+          items: [],
+        });
+      } else if (url.includes('/demo-data/status')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, {
+          organizationId: TEST_ORG_ID,
+          hasDemoData: false,
+          hasProductionData: true,
+          counts: {
+            vehicles: 0,
+            drivers: 0,
+            routes: 0,
+            trips: 0,
+            gpsDevices: 0,
+            telemetryEvents: 0,
+            fuelRecords: 0,
+            maintenanceRecords: 0,
+            alerts: 0,
+            total: 0,
+          },
+          notice: 'No synthetic demonstration records present in this organization.',
+        });
       } else if (url.includes('/gps/live') || url.includes('/gps/spatial/viewport')) {
         await fulfillJson(cdp, params.requestId, 200, origin, LIVE_VEHICLES);
       } else if (url.includes('/geofences/events')) {
@@ -592,6 +628,17 @@ async function main() {
           containsSimulatedData: false,
           containsEstimatedData: false,
         });
+      } else if (url.includes('/organizations/onboarding')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, {
+          organization: { id: TEST_ORG_ID, name: 'Smoke Org', slug: 'smoke', timezone: 'UTC', currency: 'INR', distanceUnit: 'KM' },
+          completedRequiredSteps: 6,
+          totalRequiredSteps: 6,
+          percentComplete: 100,
+          isCompleted: true,
+          completedAt: '2026-12-30T00:00:00.000Z',
+          dismissedAt: null,
+          steps: [],
+        });
       } else if (url.includes('/organizations/entitlements')) {
         await fulfillJson(cdp, params.requestId, 200, origin, {
           planTier: 'PRO',
@@ -599,6 +646,8 @@ async function main() {
           usage: { vehicles: 2, users: 1 },
           limits: { maxVehicles: 50, maxUsers: 25, maxGpsDevices: 50, telemetryRetentionDays: 180 },
         });
+      } else if (url.includes('/imports/specs')) {
+        await fulfillJson(cdp, params.requestId, 200, origin, []);
       } else if (url.includes('/organizations/current') || url.includes('/settings')) {
         await fulfillJson(cdp, params.requestId, 200, origin, {
           id: TEST_ORG_ID,

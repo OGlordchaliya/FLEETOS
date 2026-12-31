@@ -18,9 +18,11 @@ import {
   DocumentEntityType,
   DocumentScanStatus,
   DocumentView,
+  PermissionCode,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { isRestrictedDriverCaller, resolveLinkedDriverScope } from '../security/driver-scope';
 import {
   ALLOWED_DOCUMENT_MIME_TYPES,
   MAX_DOCUMENT_BYTES,
@@ -135,19 +137,47 @@ export class DocumentsService {
     entityId?: string,
   ): Promise<DocumentView[]> {
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      let driverScopeFilter: Prisma.DocumentWhereInput = {};
+      if (
+        isRestrictedDriverCaller(auth) &&
+        !auth.permissions.includes(PermissionCode.DOCUMENTS_WRITE)
+      ) {
+        const scope = await resolveLinkedDriverScope(tx, auth);
+        if (!scope.driverId) return [];
+        driverScopeFilter = {
+          OR: [
+            { entityType: PrismaDocumentEntityType.DRIVER, entityId: scope.driverId },
+            ...(scope.assignedVehicleIds.length > 0
+              ? [{ entityType: PrismaDocumentEntityType.VEHICLE, entityId: { in: scope.assignedVehicleIds } }]
+              : []),
+          ],
+        };
+      }
+
       const rows = await tx.document.findMany({
         where: {
           organizationId: auth.organizationId,
+          ...driverScopeFilter,
           ...(entityType
             ? { entityType: entityType as unknown as PrismaDocumentEntityType }
             : {}),
           ...(entityId ? { entityId } : {}),
         },
         orderBy: { createdAt: 'desc' },
+        take: 200,
       });
 
       return rows.map((row) => mapDocumentView(row));
     });
+  }
+
+  private parseOptionalExpiry(expiresAt?: string): Date | null {
+    if (!expiresAt) return null;
+    const parsed = new Date(expiresAt);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(`Invalid expiresAt date: ${expiresAt}`);
+    }
+    return parsed;
   }
 
   async register(auth: AuthContext, dto: RegisterDocumentDto): Promise<DocumentView> {
@@ -166,6 +196,7 @@ export class DocumentsService {
     }
 
     const storageKey = `org/${auth.organizationId}/docs/${randomUUID()}`;
+    const parsedExpiresAt = this.parseOptionalExpiry(dto.expiresAt);
 
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       await this.assertTenantEntityExists(tx, auth.organizationId, dto.entityType, dto.entityId);
@@ -180,7 +211,7 @@ export class DocumentsService {
           storageKey,
           mimeType: dto.mimeType,
           sizeBytes: dto.sizeBytes,
-          expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+          expiresAt: parsedExpiresAt,
           uploadedById: auth.userId,
         },
       });
@@ -210,7 +241,9 @@ export class DocumentsService {
       throw new ServiceUnavailableException('Object storage (S3/MinIO) is not configured.');
     }
 
-    const buffer = Buffer.from(dto.contentBase64, 'base64');
+    const parsedExpiresAt = this.parseOptionalExpiry(dto.expiresAt);
+    const cleanedBase64 = dto.contentBase64.replace(/\s+/g, '');
+    const buffer = Buffer.from(cleanedBase64, 'base64');
     const validated = validateDocumentSignature(buffer, dto.mimeType);
 
     // Pre-check tenant entity existence before storing any object bytes.
@@ -255,7 +288,7 @@ export class DocumentsService {
             scanDetail: scanResult.detail.slice(0, 500),
             scannedAt: now,
             quarantinedAt: isQuarantined ? now : null,
-            expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+            expiresAt: parsedExpiresAt,
             uploadedById: auth.userId,
           },
         });
@@ -306,11 +339,32 @@ export class DocumentsService {
       throw new ServiceUnavailableException('Object storage (S3/MinIO) is not configured.');
     }
 
-    const doc = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
-      tx.document.findFirst({
+    const doc = await this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const found = await tx.document.findFirst({
         where: { id: documentId, organizationId: auth.organizationId },
-      }),
-    );
+      });
+      if (!found) return null;
+
+      if (
+        isRestrictedDriverCaller(auth) &&
+        !auth.permissions.includes(PermissionCode.DOCUMENTS_WRITE)
+      ) {
+        const scope = await resolveLinkedDriverScope(tx, auth);
+        const ownsDriverDoc =
+          found.entityType === PrismaDocumentEntityType.DRIVER &&
+          scope.driverId !== null &&
+          found.entityId === scope.driverId;
+        const ownsAssignedVehicleDoc =
+          found.entityType === PrismaDocumentEntityType.VEHICLE &&
+          scope.assignedVehicleIds.includes(found.entityId);
+        if (!ownsDriverDoc && !ownsAssignedVehicleDoc) {
+          throw new ForbiddenException(
+            'Drivers can only download their own profile documents or documents for actively assigned vehicles.',
+          );
+        }
+      }
+      return found;
+    });
     if (!doc) {
       throw new NotFoundException('Document not found.');
     }

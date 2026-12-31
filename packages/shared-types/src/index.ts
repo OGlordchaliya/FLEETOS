@@ -7,12 +7,29 @@ export * from './api.js';
 export * from './fleet.js';
 export * from './telemetry.js';
 export * from './analytics.js';
+export * from './imports.js';
+export * from './completeness.js';
 
 export enum PlanTier {
   FREE_TRIAL = 'FREE_TRIAL',
   STARTER = 'STARTER',
   PROFESSIONAL = 'PROFESSIONAL',
   ENTERPRISE = 'ENTERPRISE',
+}
+
+export enum DataOrigin {
+  DEVELOPMENT = 'DEVELOPMENT',
+  DEMONSTRATION = 'DEMONSTRATION',
+  PRODUCTION = 'PRODUCTION',
+}
+
+export enum LocationClassification {
+  LIVE = 'LIVE',
+  LAST_KNOWN = 'LAST_KNOWN',
+  STALE = 'STALE',
+  OFFLINE = 'OFFLINE',
+  UNAVAILABLE = 'UNAVAILABLE',
+  NOT_CONFIGURED = 'NOT_CONFIGURED',
 }
 
 export enum VehicleStatus {

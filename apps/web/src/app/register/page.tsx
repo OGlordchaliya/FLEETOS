@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Truck } from 'lucide-react';
@@ -16,15 +16,35 @@ export default function RegisterPage() {
   const [organizationName, setOrganizationName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [timezone, setTimezone] = useState('UTC');
+  const [currency, setCurrency] = useState('USD');
+  const [distanceUnit, setDistanceUnit] = useState<'KM' | 'MI'>('KM');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    try {
+      const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (detected) setTimezone(detected);
+    } catch {
+      // Keep default UTC if browser Intl timezone lookup is unavailable
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await register({ fullName, organizationName, email, password });
+      await register({
+        fullName,
+        organizationName,
+        email,
+        password,
+        timezone: timezone.trim() || 'UTC',
+        currency: currency.trim().toUpperCase() || 'USD',
+        distanceUnit,
+      });
       router.push('/');
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to register organization.');
@@ -54,8 +74,8 @@ export default function RegisterPage() {
               <span className="text-red-500">In Seconds.</span>
             </h2>
             <p className="mt-2 max-w-md text-xs text-stone-200">
-              Every organization launches with isolated Row-Level Security policies, RBAC role
-              governance, and MapLibre real-time tracking.
+              Launch with PostgreSQL Row-Level Security, RBAC team governance, and guided setup—even
+              before connecting GPS devices or importing fleet sheets.
             </p>
           </ClipDiv>
         </div>
@@ -139,6 +159,48 @@ export default function RegisterPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-3.5 py-2.5 text-sm text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
               />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label htmlFor="reg-timezone" className="block text-[11px] font-semibold text-stone-700">
+                  Timezone
+                </label>
+                <input
+                  id="reg-timezone"
+                  type="text"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-2.5 py-2 text-xs text-[#111111]"
+                />
+              </div>
+              <div>
+                <label htmlFor="reg-currency" className="block text-[11px] font-semibold text-stone-700">
+                  Currency
+                </label>
+                <input
+                  id="reg-currency"
+                  type="text"
+                  maxLength={3}
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                  className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-2.5 py-2 text-xs text-[#111111]"
+                />
+              </div>
+              <div>
+                <label htmlFor="reg-unit" className="block text-[11px] font-semibold text-stone-700">
+                  Units
+                </label>
+                <select
+                  id="reg-unit"
+                  value={distanceUnit}
+                  onChange={(e) => setDistanceUnit(e.target.value as 'KM' | 'MI')}
+                  className="mt-1 w-full rounded-xl border border-[#dcd7d0] bg-[#faf9f7] px-2 py-2 text-xs text-[#111111]"
+                >
+                  <option value="KM">KM</option>
+                  <option value="MI">MI</option>
+                </select>
+              </div>
             </div>
 
             <Button type="submit" disabled={submitting} className="w-full py-2.5">

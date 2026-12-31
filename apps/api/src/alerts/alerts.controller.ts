@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpStatus, Param, ParseEnumPipe, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AlertStatus, AlertView, AuthContext, PermissionCode } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
@@ -16,7 +16,7 @@ export class AlertsController {
   @ApiOperation({ summary: 'List tenant alerts' })
   async listAlerts(
     @CurrentAuth() auth: AuthContext,
-    @Query('status') status?: AlertStatus,
+    @Query('status', new ParseEnumPipe(AlertStatus, { optional: true })) status?: AlertStatus,
   ): Promise<AlertView[]> {
     return this.alertsService.listAlerts(auth, status);
   }

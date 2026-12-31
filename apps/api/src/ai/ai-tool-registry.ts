@@ -158,7 +158,7 @@ export class AiToolRegistry {
           summaryText:
             delayed.length === 0
               ? 'There are currently 0 delayed trips in your organization.'
-              : `${delayed.length} delayed trip(s): ${delayed.map((t) => `${t.vehicle.registrationNumber} (${t.origin} -> ${t.destination})`).join('; ')}.`,
+              : `${delayed.length} delayed trip(s): ${delayed.map((t) => `${t.vehicle?.registrationNumber ?? 'Unassigned Vehicle'} (${t.origin} -> ${t.destination})`).join('; ')}.`,
           citations: [{ label: 'Delayed trips', entityType: 'Trip', count: delayed.length, toolName, queriedAt }],
           metrics: { delayedTripCount: delayed.length },
           queriedAt,

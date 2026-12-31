@@ -31,10 +31,10 @@ function isExecutableHeader(buf: Buffer): boolean {
 
 function isSafeCsvContent(buf: Buffer): boolean {
   if (buf.length === 0) return false;
-  // Reject binary NUL bytes or control characters outside tab/LF/CR
-  for (let i = 0; i < Math.min(buf.length, 4096); i++) {
+  // Inspect full CSV payload to reject binary NUL bytes or control characters anywhere in the file (AUDIT-NEW-41).
+  for (let i = 0; i < buf.length; i++) {
     const byte = buf[i]!;
-    if (byte === 0x00 || (byte < 0x09) || (byte > 0x0d && byte < 0x20)) {
+    if (byte === 0x00 || byte < 0x09 || (byte > 0x0d && byte < 0x20)) {
       return false;
     }
   }

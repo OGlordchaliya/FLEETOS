@@ -1,13 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { FuelDataSource as PrismaFuelDataSource } from '@prisma/client';
 import {
   AuthContext,
   FuelDataSource,
   FuelRecordView,
   FuelSummaryView,
+  PermissionCode,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { isRestrictedDriverCaller, resolveLinkedDriverScope } from '../security/driver-scope';
 import { CreateFuelRecordDto } from './dto/fuel.dto';
 
 export function computeFuelSummary(
@@ -94,6 +96,11 @@ export class FuelService {
   }
 
   async create(auth: AuthContext, dto: CreateFuelRecordDto): Promise<FuelRecordView> {
+    const recordedAt = dto.recordedAt ? new Date(dto.recordedAt) : new Date();
+    if (Number.isNaN(recordedAt.getTime())) {
+      throw new BadRequestException('Invalid recordedAt timestamp.');
+    }
+
     return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
       const vehicle = await tx.vehicle.findFirst({
         where: { id: dto.vehicleId, organizationId: auth.organizationId, archivedAt: null },
@@ -101,13 +108,34 @@ export class FuelService {
       });
       if (!vehicle) throw new NotFoundException('Vehicle not found in organization.');
 
+      let resolvedDriverId: string | null = dto.driverId ?? null;
+      if (
+        isRestrictedDriverCaller(auth) &&
+        !auth.permissions.includes(PermissionCode.FUEL_READ)
+      ) {
+        const scope = await resolveLinkedDriverScope(tx, auth);
+        if (!scope.driverId) {
+          throw new ForbiddenException('Driver account is not linked to a driver profile.');
+        }
+        if (resolvedDriverId && resolvedDriverId !== scope.driverId) {
+          throw new ForbiddenException('Drivers may only log fuel entries under their own driver profile.');
+        }
+        resolvedDriverId = scope.driverId;
+      } else if (resolvedDriverId) {
+        const driver = await tx.driver.findFirst({
+          where: { id: resolvedDriverId, organizationId: auth.organizationId, archivedAt: null },
+          select: { id: true },
+        });
+        if (!driver) throw new NotFoundException('Driver not found in organization.');
+      }
+
       const dataSource = dto.dataSource ?? FuelDataSource.MANUAL_ENTRY;
       const created = await tx.fuelRecord.create({
         data: {
           organizationId: auth.organizationId,
           vehicleId: dto.vehicleId,
-          driverId: dto.driverId ?? null,
-          recordedAt: dto.recordedAt ? new Date(dto.recordedAt) : new Date(),
+          driverId: resolvedDriverId,
+          recordedAt,
           liters: dto.liters,
           costAmount: dto.costAmount,
           currency: dto.currency?.trim().toUpperCase() || 'USD',

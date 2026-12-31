@@ -11,19 +11,21 @@ import { MembershipStatus, OrganizationStatus, RoleCode } from '@prisma/client';
 import {
   AuditLogSummary,
   AuthContext,
+  OnboardingStatusView,
+  OnboardingStepView,
   OrganizationSummary,
   Role,
   SubscriptionEntitlementsView,
 } from '@fleetos/shared-types';
 import { AuditService } from '../audit/audit.service';
-import { AuthService } from '../auth/auth.service';
+import { assertValidIanaTimezone, AuthService } from '../auth/auth.service';
 import { getSecurityConfig } from '../common/config/security.config';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { MailerService } from '../notifications/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { sanitizeConnectionErrorMessage } from '../queues/queue.config';
-import { CreateInvitationDto } from './dto/organization.dto';
+import { CreateInvitationDto, UpdateOrganizationProfileDto } from './dto/organization.dto';
 
 export interface OrganizationMemberView {
   membershipId: string;
@@ -65,6 +67,36 @@ export class OrganizationsService {
     @Optional() private readonly mailerService?: MailerService,
   ) {}
 
+  private toOrgSummary(org: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    currency: string;
+    distanceUnit: 'KM' | 'MI';
+    contactEmail?: string | null;
+    contactPhone?: string | null;
+    countryCode?: string | null;
+    fleetSizeTarget?: number | null;
+    onboardingCompletedAt?: Date | null;
+    onboardingDismissedAt?: Date | null;
+  }): OrganizationSummary {
+    return {
+      id: org.id,
+      name: org.name,
+      slug: org.slug,
+      timezone: org.timezone,
+      currency: org.currency,
+      distanceUnit: org.distanceUnit,
+      contactEmail: org.contactEmail ?? null,
+      contactPhone: org.contactPhone ?? null,
+      countryCode: org.countryCode ?? null,
+      fleetSizeTarget: org.fleetSizeTarget ?? null,
+      onboardingCompletedAt: org.onboardingCompletedAt?.toISOString() ?? null,
+      onboardingDismissedAt: org.onboardingDismissedAt?.toISOString() ?? null,
+    };
+  }
+
   async getCurrentOrganization(auth: AuthContext): Promise<OrganizationSummary> {
     const org = await this.prisma.runInTenantTransaction(auth.organizationId, (tx) =>
       tx.organization.findUnique({
@@ -75,14 +107,224 @@ export class OrganizationsService {
       throw new NotFoundException('Organization not found.');
     }
 
-    return {
-      id: org.id,
-      name: org.name,
-      slug: org.slug,
-      timezone: org.timezone,
-      currency: org.currency,
-      distanceUnit: org.distanceUnit,
-    };
+    return this.toOrgSummary(org);
+  }
+
+  async updateOrganizationProfile(
+    auth: AuthContext,
+    dto: UpdateOrganizationProfileDto,
+  ): Promise<OrganizationSummary> {
+    const timezone = dto.timezone !== undefined ? assertValidIanaTimezone(dto.timezone) : undefined;
+    const currency = dto.currency !== undefined ? dto.currency.trim().toUpperCase() : undefined;
+    const countryCode =
+      dto.countryCode !== undefined
+        ? dto.countryCode === null
+          ? null
+          : dto.countryCode.trim().toUpperCase()
+        : undefined;
+
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const existing = await tx.organization.findUnique({
+        where: { id: auth.organizationId },
+      });
+      if (!existing) {
+        throw new NotFoundException('Organization not found.');
+      }
+
+      const updated = await tx.organization.update({
+        where: { id: auth.organizationId },
+        data: {
+          ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+          ...(timezone !== undefined ? { timezone } : {}),
+          ...(currency !== undefined ? { currency } : {}),
+          ...(dto.distanceUnit !== undefined ? { distanceUnit: dto.distanceUnit } : {}),
+          ...(dto.contactEmail !== undefined
+            ? { contactEmail: dto.contactEmail === null ? null : dto.contactEmail.trim().toLowerCase() }
+            : {}),
+          ...(dto.contactPhone !== undefined
+            ? { contactPhone: dto.contactPhone === null ? null : dto.contactPhone.trim() || null }
+            : {}),
+          ...(countryCode !== undefined ? { countryCode } : {}),
+          ...(dto.fleetSizeTarget !== undefined ? { fleetSizeTarget: dto.fleetSizeTarget } : {}),
+          ...(dto.dismissOnboarding === true ? { onboardingDismissedAt: new Date() } : {}),
+          ...(dto.dismissOnboarding === false ? { onboardingDismissedAt: null } : {}),
+        },
+      });
+
+      await this.auditService.record(
+        {
+          organizationId: auth.organizationId,
+          actorUserId: auth.userId,
+          action: 'ORG_PROFILE_UPDATED',
+          resourceType: 'Organization',
+          resourceId: auth.organizationId,
+          metadata: {
+            updatedFields: Object.keys(dto).filter((k) => (dto as Record<string, unknown>)[k] !== undefined),
+          },
+        },
+        tx,
+      );
+
+      return this.toOrgSummary(updated);
+    });
+  }
+
+  async getOnboardingStatus(auth: AuthContext): Promise<OnboardingStatusView> {
+    return this.prisma.runInTenantTransaction(auth.organizationId, async (tx) => {
+      const org = await tx.organization.findUnique({
+        where: { id: auth.organizationId },
+      });
+      if (!org) {
+        throw new NotFoundException('Organization not found.');
+      }
+
+      const [
+        vehicleCount,
+        driverCount,
+        activeAssignmentCount,
+        tripCount,
+        routeCount,
+        fuelCount,
+        scheduleCount,
+        memberCount,
+        pendingInviteCount,
+        gpsIntegrationCount,
+        authUser,
+      ] = await Promise.all([
+        tx.vehicle.count({ where: { organizationId: auth.organizationId, archivedAt: null } }),
+        tx.driver.count({ where: { organizationId: auth.organizationId, archivedAt: null } }),
+        tx.vehicleAssignment.count({ where: { organizationId: auth.organizationId, isActive: true } }),
+        tx.trip.count({ where: { organizationId: auth.organizationId } }),
+        tx.route.count({ where: { organizationId: auth.organizationId } }),
+        tx.fuelRecord.count({ where: { organizationId: auth.organizationId } }),
+        tx.maintenanceSchedule.count({ where: { organizationId: auth.organizationId, isActive: true } }),
+        tx.organizationMembership.count({
+          where: { organizationId: auth.organizationId, status: MembershipStatus.ACTIVE },
+        }),
+        tx.organizationInvitation.count({
+          where: {
+            organizationId: auth.organizationId,
+            acceptedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+        }),
+        tx.integrationConfig.count({
+          where: {
+            organizationId: auth.organizationId,
+            status: 'ACTIVE',
+            provider: { code: { not: 'SIMULATOR' } },
+          },
+        }),
+        typeof this.prisma.getAuthClient === 'function'
+          ? this.prisma.getAuthClient().user.findUnique({
+              where: { id: auth.userId },
+              select: { mfaEnabled: true },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const profileConfigured = Boolean(
+        org.contactEmail ||
+          org.countryCode ||
+          org.fleetSizeTarget ||
+          org.timezone !== 'UTC' ||
+          org.currency !== 'USD',
+      );
+      const hasOpsRecord = tripCount + routeCount + fuelCount + scheduleCount > 0;
+      const teamOrSecurityReady =
+        memberCount + pendingInviteCount >= 2 || Boolean(authUser?.mfaEnabled);
+
+      const steps: OnboardingStepView[] = [
+        {
+          key: 'organization_profile',
+          title: 'Configure Organization Profile & Locale',
+          description: 'Confirm timezone, billing currency, distance unit (KM/MI), and operations contact details.',
+          required: true,
+          completed: profileConfigured,
+          href: '/settings',
+          ctaLabel: 'Configure Organization',
+        },
+        {
+          key: 'first_vehicle',
+          title: 'Add or Import Your First Vehicle',
+          description: 'Register vehicles manually or bulk-import a fleet sheet via CSV or Excel.',
+          required: true,
+          completed: vehicleCount > 0,
+          href: vehicleCount > 0 ? '/vehicles' : '/imports',
+          ctaLabel: vehicleCount > 0 ? 'Manage Vehicles' : 'Import or Add Vehicle',
+        },
+        {
+          key: 'first_driver',
+          title: 'Add Your First Driver',
+          description: 'Create driver profiles with licence numbers, expiry dates, or import your driver roster.',
+          required: true,
+          completed: driverCount > 0,
+          href: '/drivers',
+          ctaLabel: 'Add Driver',
+        },
+        {
+          key: 'driver_assigned',
+          title: 'Assign a Driver to a Vehicle',
+          description: 'Bind one primary driver per active vehicle while preserving complete assignment history.',
+          required: true,
+          completed: activeAssignmentCount > 0,
+          href: '/vehicles',
+          ctaLabel: 'Assign Driver',
+        },
+        {
+          key: 'first_dispatch_or_log',
+          title: 'Record First Trip, Route, Fuel, or Maintenance Schedule',
+          description: 'Operate FleetOS immediately using manual dispatches and logs—no GPS hardware needed first.',
+          required: true,
+          completed: hasOpsRecord,
+          href: '/trips',
+          ctaLabel: 'Create Trip or Log',
+        },
+        {
+          key: 'team_or_security',
+          title: 'Invite Team Members or Enable MFA',
+          description: 'Invite dispatchers/managers with RBAC roles or secure your admin login with TOTP MFA.',
+          required: true,
+          completed: teamOrSecurityReady,
+          href: '/users',
+          ctaLabel: 'Manage Team & Roles',
+        },
+        {
+          key: 'optional_gps',
+          title: 'Connect GPS Provider (Optional)',
+          description: 'Optionally onboard webhooks, Samsara, MyGeotab, or supported trackers when ready.',
+          required: false,
+          completed: gpsIntegrationCount > 0,
+          href: '/integrations',
+          ctaLabel: 'Configure GPS',
+        },
+      ];
+
+      const requiredSteps = steps.filter((s) => s.required);
+      const completedRequiredSteps = requiredSteps.filter((s) => s.completed).length;
+      const totalRequiredSteps = requiredSteps.length;
+      const isCompleted = completedRequiredSteps === totalRequiredSteps;
+      let completedAt = org.onboardingCompletedAt;
+
+      if (isCompleted && !completedAt) {
+        completedAt = new Date();
+        await tx.organization.update({
+          where: { id: org.id },
+          data: { onboardingCompletedAt: completedAt },
+        });
+      }
+
+      return {
+        organization: this.toOrgSummary({ ...org, onboardingCompletedAt: completedAt }),
+        completedRequiredSteps,
+        totalRequiredSteps,
+        percentComplete: Math.round((completedRequiredSteps / Math.max(1, totalRequiredSteps)) * 100),
+        isCompleted,
+        completedAt: completedAt?.toISOString() ?? null,
+        dismissedAt: org.onboardingDismissedAt?.toISOString() ?? null,
+        steps,
+      };
+    });
   }
 
   async getEntitlements(auth: AuthContext): Promise<SubscriptionEntitlementsView> {

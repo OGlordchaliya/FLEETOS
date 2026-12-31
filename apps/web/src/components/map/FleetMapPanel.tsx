@@ -23,6 +23,7 @@ import {
 } from '@fleetos/map-core';
 import {
   DeviceConnectionStatus,
+  LocationClassification,
   type GeofenceView,
   type LiveVehicleTrackingView,
   type NormalizedTelemetry,
@@ -139,15 +140,19 @@ export function buildVehiclePopupNode(vehicle: LiveVehicleTrackingView): HTMLEle
   const title = document.createElement('strong');
   title.className = 'text-xs font-semibold text-slate-900';
   title.textContent = vehicle.registrationNumber;
+  const classification = vehicle.locationClassification ?? vehicle.connectionStatus;
   const statusPill = document.createElement('span');
   statusPill.className =
     'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ' +
-    (vehicle.connectionStatus === DeviceConnectionStatus.ONLINE
+    (classification === LocationClassification.LIVE ||
+    classification === DeviceConnectionStatus.ONLINE
       ? 'bg-emerald-100 text-emerald-800'
-      : vehicle.connectionStatus === DeviceConnectionStatus.STALE
+      : classification === LocationClassification.STALE ||
+          classification === LocationClassification.LAST_KNOWN
         ? 'bg-amber-100 text-amber-800'
         : 'bg-rose-100 text-rose-800');
-  statusPill.textContent = vehicle.connectionStatus;
+  statusPill.textContent =
+    classification === 'LAST_KNOWN' ? 'LAST KNOWN (NOT LIVE)' : String(classification);
   header.append(title, statusPill);
   root.appendChild(header);
 

@@ -1,15 +1,16 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthContext,
   PermissionCode,
   RouteView,
+  TripEventView,
   TripStatus,
   TripView,
 } from '@fleetos/shared-types';
 import { CurrentAuth } from '../security/decorators/current-auth.decorator';
-import { RequirePermissions } from '../security/decorators/permissions.decorator';
-import { CreateRouteDto, CreateTripDto, UpdateTripStatusDto } from './dto/trip.dto';
+import { RequireAnyPermissions, RequirePermissions } from '../security/decorators/permissions.decorator';
+import { AssignTripDto, CreateRouteDto, CreateTripDto, UpdateTripStatusDto } from './dto/trip.dto';
 import { TripsService } from './trips.service';
 
 @ApiTags('Trips & Routes')
@@ -37,17 +38,17 @@ export class TripsController {
 
   @Get('trips')
   @RequirePermissions(PermissionCode.TRIPS_READ)
-  @ApiOperation({ summary: 'List organization trips' })
+  @ApiOperation({ summary: 'List organization trips (scoped to own assigned trips for DRIVER role)' })
   async listTrips(
     @CurrentAuth() auth: AuthContext,
-    @Query('status') status?: TripStatus,
+    @Query('status', new ParseEnumPipe(TripStatus, { optional: true })) status?: TripStatus,
   ): Promise<TripView[]> {
     return this.tripsService.listTrips(auth, status);
   }
 
   @Post('trips')
   @RequirePermissions(PermissionCode.TRIPS_WRITE)
-  @ApiOperation({ summary: 'Create and assign a trip' })
+  @ApiOperation({ summary: 'Plan or assign a trip (vehicle and driver may be attached progressively)' })
   async createTrip(
     @CurrentAuth() auth: AuthContext,
     @Body() dto: CreateTripDto,
@@ -55,9 +56,30 @@ export class TripsController {
     return this.tripsService.createTrip(auth, dto);
   }
 
-  @Patch('trips/:id/status')
+  @Patch('trips/:id/assign')
   @RequirePermissions(PermissionCode.TRIPS_WRITE)
-  @ApiOperation({ summary: 'Transition trip status with backend state-machine validation' })
+  @ApiOperation({ summary: 'Assign or reassign vehicle and/or driver on a trip with audit/event history' })
+  async assignTrip(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignTripDto,
+  ): Promise<TripView> {
+    return this.tripsService.assignTrip(auth, id, dto);
+  }
+
+  @Get('trips/:id/events')
+  @RequirePermissions(PermissionCode.TRIPS_READ)
+  @ApiOperation({ summary: 'List chronological trip assignment and lifecycle events' })
+  async getTripEvents(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<TripEventView[]> {
+    return this.tripsService.getTripEvents(auth, id);
+  }
+
+  @Patch('trips/:id/status')
+  @RequireAnyPermissions(PermissionCode.TRIPS_WRITE, PermissionCode.TRIPS_SELF_UPDATE)
+  @ApiOperation({ summary: 'Transition trip status with backend state-machine & driver-self-update validation' })
   async updateStatus(
     @CurrentAuth() auth: AuthContext,
     @Param('id', ParseUUIDPipe) id: string,

@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
-import { MembershipStatus, PlanTier, Prisma, SubscriptionStatus, VehicleStatus } from '@prisma/client';
+import { DataOrigin, MembershipStatus, PlanTier, Prisma, SubscriptionStatus, VehicleStatus } from '@prisma/client';
 import { PlanTier as SharedPlanTier, SubscriptionEntitlementsView } from '@fleetos/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -78,7 +78,11 @@ export class EntitlementService {
       const [subscription, vehicles, users] = await Promise.all([
         tx.subscription.findUnique({ where: { organizationId } }),
         tx.vehicle.count({
-          where: { organizationId, status: { not: VehicleStatus.ARCHIVED } },
+          where: {
+            organizationId,
+            status: { not: VehicleStatus.ARCHIVED },
+            dataOrigin: { not: DataOrigin.DEMONSTRATION },
+          },
         }),
         tx.organizationMembership.count({
           where: { organizationId, status: MembershipStatus.ACTIVE },
@@ -144,23 +148,35 @@ export class EntitlementService {
     this.assertSubscriptionActive(subscription);
   }
 
-  async assertVehicleQuota(organizationId: string, tx?: Prisma.TransactionClient): Promise<void> {
+  async assertVehicleCapacityForBatch(
+    organizationId: string,
+    additionalCount: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
     const client = tx ?? this.prisma;
     const [subscription, currentCount] = await Promise.all([
       client.subscription.findUnique({ where: { organizationId } }),
       client.vehicle.count({
-        where: { organizationId, status: { not: VehicleStatus.ARCHIVED } },
+        where: {
+          organizationId,
+          status: { not: VehicleStatus.ARCHIVED },
+          dataOrigin: { not: DataOrigin.DEMONSTRATION },
+        },
       }),
     ]);
     this.assertSubscriptionActive(subscription);
 
     const maxVehicles =
       subscription?.maxVehicles ?? PLAN_LIMITS_TABLE[PlanTier.FREE_TRIAL].maxVehicles;
-    if (currentCount >= maxVehicles) {
+    if (currentCount + additionalCount > maxVehicles) {
       throw new ForbiddenException(
-        `Subscription vehicle limit reached (${currentCount}/${maxVehicles}). Upgrade your plan to add more vehicles.`,
+        `Import batch of ${additionalCount} vehicle(s) exceeds subscription limit (${currentCount}/${maxVehicles}). Upgrade your plan or reduce batch size.`,
       );
     }
+  }
+
+  async assertVehicleQuota(organizationId: string, tx?: Prisma.TransactionClient): Promise<void> {
+    return this.assertVehicleCapacityForBatch(organizationId, 1, tx);
   }
 
   async assertUserQuota(organizationId: string, tx?: Prisma.TransactionClient): Promise<void> {
@@ -188,7 +204,12 @@ export class EntitlementService {
     const client = tx ?? this.prisma;
     const [subscription, currentCount] = await Promise.all([
       client.subscription.findUnique({ where: { organizationId } }),
-      client.gpsDevice.count({ where: { organizationId } }),
+      client.gpsDevice.count({
+        where: {
+          organizationId,
+          dataOrigin: { not: DataOrigin.DEMONSTRATION },
+        },
+      }),
     ]);
     this.assertSubscriptionActive(subscription);
 

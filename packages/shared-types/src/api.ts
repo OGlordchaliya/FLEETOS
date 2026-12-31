@@ -51,6 +51,52 @@ export interface OrganizationSummary {
   timezone: string;
   currency: string;
   distanceUnit: 'KM' | 'MI';
+  contactEmail?: string | null;
+  contactPhone?: string | null;
+  countryCode?: string | null;
+  fleetSizeTarget?: number | null;
+  onboardingCompletedAt?: string | null;
+  onboardingDismissedAt?: string | null;
+}
+
+export interface UpdateOrganizationProfileRequest {
+  name?: string;
+  timezone?: string;
+  currency?: string;
+  distanceUnit?: 'KM' | 'MI';
+  contactEmail?: string | null;
+  contactPhone?: string | null;
+  countryCode?: string | null;
+  fleetSizeTarget?: number | null;
+  dismissOnboarding?: boolean;
+}
+
+export interface OnboardingStepView {
+  key:
+    | 'organization_profile'
+    | 'first_vehicle'
+    | 'first_driver'
+    | 'driver_assigned'
+    | 'first_dispatch_or_log'
+    | 'team_or_security'
+    | 'optional_gps';
+  title: string;
+  description: string;
+  required: boolean;
+  completed: boolean;
+  href: string;
+  ctaLabel: string;
+}
+
+export interface OnboardingStatusView {
+  organization: OrganizationSummary;
+  completedRequiredSteps: number;
+  totalRequiredSteps: number;
+  percentComplete: number;
+  isCompleted: boolean;
+  completedAt: string | null;
+  dismissedAt: string | null;
+  steps: OnboardingStepView[];
 }
 
 export interface MembershipSummary {
@@ -84,6 +130,10 @@ export interface RegisterRequest {
   phone?: string;
   organizationName: string;
   timezone?: string;
+  currency?: string;
+  distanceUnit?: 'KM' | 'MI';
+  countryCode?: string;
+  fleetSizeTarget?: number;
 }
 
 export interface LoginRequest {

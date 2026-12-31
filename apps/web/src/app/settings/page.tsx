@@ -6,6 +6,7 @@ import {
   PermissionCode,
   type AuditLogSummary,
   type MfaSetupResponse,
+  type OrganizationSummary,
   type SubscriptionEntitlementsView,
   type UserSessionView,
 } from '@fleetos/shared-types';
@@ -31,6 +32,16 @@ interface NotificationPreferencesState {
 export default function SettingsPage() {
   const { apiCall, hasPermission, refreshSession, session } = useAuth();
   const [entitlements, setEntitlements] = useState<SubscriptionEntitlementsView | null>(null);
+  const [orgName, setOrgName] = useState('');
+  const [orgTimezone, setOrgTimezone] = useState('UTC');
+  const [orgCurrency, setOrgCurrency] = useState('USD');
+  const [orgDistanceUnit, setOrgDistanceUnit] = useState<'KM' | 'MI'>('KM');
+  const [orgContactEmail, setOrgContactEmail] = useState('');
+  const [orgContactPhone, setOrgContactPhone] = useState('');
+  const [orgCountryCode, setOrgCountryCode] = useState('');
+  const [orgFleetSizeTarget, setOrgFleetSizeTarget] = useState('');
+  const [savingOrg, setSavingOrg] = useState(false);
+
   const [auditLogs, setAuditLogs] = useState<AuditLogSummary[]>([]);
   const [sessions, setSessions] = useState<UserSessionView[]>([]);
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferencesState>({
@@ -50,8 +61,9 @@ export default function SettingsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ent, logs, activeSessions, prefs] = await Promise.all([
+      const [ent, orgProfile, logs, activeSessions, prefs] = await Promise.all([
         apiCall<SubscriptionEntitlementsView>('/organizations/entitlements'),
+        apiCall<OrganizationSummary>('/organizations/current').catch(() => null),
         hasPermission(PermissionCode.AUDIT_READ)
           ? apiCall<AuditLogSummary[]>('/organizations/audit-logs?limit=25').catch(() => [])
           : Promise.resolve([]),
@@ -59,6 +71,20 @@ export default function SettingsPage() {
         apiCall<NotificationPreferencesState>('/notifications/preferences').catch(() => null),
       ]);
       setEntitlements(ent);
+      if (orgProfile) {
+        setOrgName(orgProfile.name);
+        setOrgTimezone(orgProfile.timezone);
+        setOrgCurrency(orgProfile.currency);
+        setOrgDistanceUnit(orgProfile.distanceUnit);
+        setOrgContactEmail(orgProfile.contactEmail ?? '');
+        setOrgContactPhone(orgProfile.contactPhone ?? '');
+        setOrgCountryCode(orgProfile.countryCode ?? '');
+        setOrgFleetSizeTarget(
+          orgProfile.fleetSizeTarget !== null && orgProfile.fleetSizeTarget !== undefined
+            ? String(orgProfile.fleetSizeTarget)
+            : '',
+        );
+      }
       setAuditLogs(logs);
       setSessions(activeSessions);
       if (prefs) setNotifPrefs(prefs);
@@ -72,6 +98,37 @@ export default function SettingsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleSaveOrgProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setSavingOrg(true);
+    try {
+      const parsedTarget = orgFleetSizeTarget.trim()
+        ? Number.parseInt(orgFleetSizeTarget.trim(), 10)
+        : null;
+      await apiCall<OrganizationSummary>('/organizations/current', {
+        method: 'PATCH',
+        body: {
+          name: orgName.trim(),
+          timezone: orgTimezone.trim(),
+          currency: orgCurrency.trim().toUpperCase(),
+          distanceUnit: orgDistanceUnit,
+          contactEmail: orgContactEmail.trim() || null,
+          contactPhone: orgContactPhone.trim() || null,
+          countryCode: orgCountryCode.trim().toUpperCase() || null,
+          fleetSizeTarget: Number.isFinite(parsedTarget) ? parsedTarget : null,
+        },
+      });
+      setNotice('Organization profile & locale preferences updated.');
+      await refreshSession();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to update organization profile.');
+    } finally {
+      setSavingOrg(false);
+    }
+  };
 
   const handleSetupMfa = async () => {
     setError(null);
@@ -147,16 +204,146 @@ export default function SettingsPage() {
     }
   };
 
+  const canManageOrg = hasPermission(PermissionCode.ORG_MANAGE);
   if (loading) return <LoadingState label="Loading settings & security..." />;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Settings & Security"
-        description="Subscription entitlements, multi-factor authentication, and organization audit trail."
+        description="Organization configuration, subscription entitlements, multi-factor authentication, and audit trail."
       />
       {error ? <ErrorBanner message={error} /> : null}
       {notice ? <SuccessBanner message={notice} /> : null}
+
+      {orgName ? (
+        <Panel
+          title="Organization Profile & Fleet Defaults"
+          subtitle="Tenant-isolated operational settings used across dispatches, fuel reports, and timestamps."
+        >
+          <form onSubmit={handleSaveOrgProfile} className="grid gap-3 sm:grid-cols-4">
+            <div>
+              <label htmlFor="org-name" className="mb-1 block text-xs font-medium text-slate-700">
+                Organization Name
+              </label>
+              <input
+                id="org-name"
+                required
+                disabled={!canManageOrg}
+                value={orgName}
+                onChange={(e) => setOrgName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label htmlFor="org-timezone" className="mb-1 block text-xs font-medium text-slate-700">
+                Timezone (IANA)
+              </label>
+              <input
+                id="org-timezone"
+                required
+                disabled={!canManageOrg}
+                value={orgTimezone}
+                onChange={(e) => setOrgTimezone(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+                placeholder="Asia/Kolkata"
+              />
+            </div>
+            <div>
+              <label htmlFor="org-currency" className="mb-1 block text-xs font-medium text-slate-700">
+                Currency (ISO)
+              </label>
+              <input
+                id="org-currency"
+                required
+                minLength={3}
+                maxLength={8}
+                disabled={!canManageOrg}
+                value={orgCurrency}
+                onChange={(e) => setOrgCurrency(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+                placeholder="USD"
+              />
+            </div>
+            <div>
+              <label htmlFor="org-distance-unit" className="mb-1 block text-xs font-medium text-slate-700">
+                Distance Unit
+              </label>
+              <select
+                id="org-distance-unit"
+                disabled={!canManageOrg}
+                value={orgDistanceUnit}
+                onChange={(e) => setOrgDistanceUnit(e.target.value as 'KM' | 'MI')}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+              >
+                <option value="KM">Kilometers (KM)</option>
+                <option value="MI">Miles (MI)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="org-contact-email" className="mb-1 block text-xs font-medium text-slate-700">
+                Operations Email
+              </label>
+              <input
+                id="org-contact-email"
+                type="email"
+                disabled={!canManageOrg}
+                value={orgContactEmail}
+                onChange={(e) => setOrgContactEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label htmlFor="org-contact-phone" className="mb-1 block text-xs font-medium text-slate-700">
+                Operations Phone
+              </label>
+              <input
+                id="org-contact-phone"
+                disabled={!canManageOrg}
+                value={orgContactPhone}
+                onChange={(e) => setOrgContactPhone(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label htmlFor="org-country" className="mb-1 block text-xs font-medium text-slate-700">
+                Country Code
+              </label>
+              <input
+                id="org-country"
+                maxLength={8}
+                disabled={!canManageOrg}
+                value={orgCountryCode}
+                onChange={(e) => setOrgCountryCode(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+                placeholder="IN / US"
+              />
+            </div>
+            <div className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <label htmlFor="org-fleet-target" className="mb-1 block text-xs font-medium text-slate-700">
+                  Target Fleet Size
+                </label>
+                <input
+                  id="org-fleet-target"
+                  type="number"
+                  min={1}
+                  max={100000}
+                  disabled={!canManageOrg}
+                  value={orgFleetSizeTarget}
+                  onChange={(e) => setOrgFleetSizeTarget(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+                />
+              </div>
+              {canManageOrg ? (
+                <Button type="submit" disabled={savingOrg}>
+                  {savingOrg ? 'Saving...' : 'Save Organization Profile'}
+                </Button>
+              ) : null}
+            </div>
+          </form>
+        </Panel>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Panel title="Subscription & Plan Entitlements">
