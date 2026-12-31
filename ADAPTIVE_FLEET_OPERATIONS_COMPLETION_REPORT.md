@@ -45,9 +45,11 @@
     - `@fleetos/map-core`: `1/1` file passed — **`3 passed`**.
     - Combined: **`53 passed | 12 skipped (65 files)` — `262 passed | 29 skipped | 0 failed`**.
   - Edge WebGL & Presentation Audit (`smoke:maplibre`): PASS (`exit 0`) — WebGL 2.0 canvas (`5` sources, `11` layers), `77/77` local PNG tiles OK (`0` failed), `0` uncaught/console errors, and **`19` desktop routes + `4` mobile routes all `overflowPx: 0`**.
-- **Pending Live Container Verification (GitHub Actions CI Next Step):**
-  - Local Windows host lacks Docker, PostgreSQL 16 + PostGIS 3.4, Redis 7, and MinIO. Live execution of migrations `20261231000001` & `20261231000002`, `phase-e-batch1-rls.integration.spec.ts`, and `adaptive-fleet-ops.integration.spec.ts` awaits the GitHub Actions CI run after push.
-- **Blocked External Items (Unchanged):** Live Samsara/Geotab vendor sandboxes (`D-04`/`D-05`), physical GPS device/TLS proxy verification (`D-06`), live ClamAV (`F-05`), Cloud KMS credentials (`AUDIT-NEW-23`), external pentest, and `AUDIT-NEW-31` `@fleetos/mobile` transitive advisories (`tar`/`image-size`, `approvedByOwner: false`).
+- **Live GitHub Actions CI Verification (`Run #68`, `52902821907` on `2dbeb935268b91513257754cd6dbf99fc1ac1bdc`):**
+  - `app-verify` (`App Verify, Unit Tests, MapLibre Smoke, Live Integration & M-01 Restore`, Job `163781451271`): **PASS (`completed / success`, `15/15` steps)** — applied `20261231000001` & `20261231000002` against live `postgis/postgis:16-3.4`, passed Ubuntu Chrome `smoke:maplibre`, passed **`total=29 passed=29 failed=0 skipped=0`** (`adaptive-fleet-ops.integration.spec.ts: 1/1`, `phase-e-batch1-rls.integration.spec.ts: 1/1`, `phase-e-fleet-ops.integration.spec.ts: 1/1`, plus all 9 other live integration suites), and verified **`M-01` Restore Drill (`postgis=3.4 rls_tables=30 force_rls=30 roles=10`)**.
+  - `build-api-image` (`163781451267`) & `build-web-image` (`163781450924`): **PASS (`completed / success`)**.
+  - Security / Supply-Chain Jobs (`dependency-audit`, `trivy-api`, `trivy-web`, `release-gate`): **FAIL / BLOCKED (`AUDIT-NEW-31` & `AUDIT-NEW-54`)** — GitHub Advisory DB newly flagged `ws@8.23.1` & `js-yaml` High advisories (`task-10633`), and Trivy `0.77.0` flagged `critical=0 (fixable=0), high=2 (fixable=2)` on built `fleetos-api` and `fleetos-web` containers alongside existing `@fleetos/mobile` `tar`/`image-size` (`AUDIT-NEW-31`).
+- **Blocked External Items (Unchanged):** Live Samsara/Geotab vendor sandboxes (`D-04`/`D-05`), physical GPS device/TLS proxy verification (`D-06`), live ClamAV (`F-05`), Cloud KMS credentials (`AUDIT-NEW-23`), external pentest, `AUDIT-NEW-31` (`tar`/`image-size`), and `AUDIT-NEW-54` (`ws`/`js-yaml`/Trivy image refresh).
 
 ## 6. Deferred Future Stages Roadmap (**Stages 2–6 — NOT Implemented**)
 - **Stage 2 — Dispatch & Operational Polish (`Batches 2–3`):** Route corridor Waypoint/MapLibre CRUD (`AUDIT-NEW-45`), Trip schedule overlap checks (`AUDIT-NEW-47`), Vehicle diagnostics completion (`AUDIT-NEW-39`), server-side pagination, and remaining domain PATCH strictness (`AUDIT-NEW-42`, `AUDIT-NEW-49`).
@@ -57,4 +59,4 @@
 - **Stage 6 — Load & Production Launch Readiness (`L-01`–`L-04`, `M-05`+):** K6 load & soak benchmarks, Cloud KMS live keyrings, live `clamd` scanning, external penetration test, third-party vendor sandboxes, and Owner `ACCEPTED` sign-off (`NO-GO` lifted only upon closure).
 
 ## 7. Master Issue Register Reconciliation (`MASTER_ISSUE_REGISTER.md`)
-- Preserved all `164` prior IDs without deleting or altering historical IDs; added `ADAPT-01`–`ADAPT-08` (**`172` unique IDs total, `0` duplicates**: `VERIFIED: 114`, `IMPLEMENTED: 26`, `IN_PROGRESS: 4`, `OPEN: 19`, `BLOCKED: 6`, `ACCEPTED_RISK: 1`, `DEFERRED: 2`, `ACCEPTED: 0`).
+- Preserved all `164` prior IDs without deleting or altering historical IDs; added `ADAPT-01`–`ADAPT-08` and `AUDIT-NEW-54`, and promoted `AUDIT-NEW-40`, `52`, `53`, and `ADAPT-01`–`ADAPT-07` to `VERIFIED` after **Run `#68` (`52902821907`)** (**`173` unique IDs total, `0` duplicates**: `VERIFIED: 124`, `IMPLEMENTED: 16`, `IN_PROGRESS: 4`, `OPEN: 20`, `BLOCKED: 6`, `ACCEPTED_RISK: 1`, `DEFERRED: 2`, `ACCEPTED: 0`).
