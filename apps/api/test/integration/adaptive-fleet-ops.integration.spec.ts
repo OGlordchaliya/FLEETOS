@@ -509,17 +509,17 @@ describeDb('Adaptive Fleet Operations Live PostgreSQL, PostGIS & FORCE RLS Suite
     });
 
     const [veh1, veh2, drv1, drv2] = await Promise.all([
-      vehiclesService.create(ctxA, { registrationNumber: 'MH20-CONC-1', name: 'Conc Vehicle 1' }),
-      vehiclesService.create(ctxA, { registrationNumber: 'MH20-CONC-2', name: 'Conc Vehicle 2' }),
+      vehiclesService.create(ctxA, { registrationNumber: 'MH20-LOCK-1', name: 'Lock Order Vehicle 1' }),
+      vehiclesService.create(ctxA, { registrationNumber: 'MH20-LOCK-2', name: 'Lock Order Vehicle 2' }),
       driversService.create(ctxA, {
-        employeeId: 'CONC-DRV-1',
-        fullName: 'Concurrent Driver 1',
+        employeeId: 'CONC-LOCK-DRV-1',
+        fullName: 'Concurrent Lock Driver 1',
         licenceNumber: 'MH20-11223344',
         licenceExpiry: '2030-12-31T00:00:00Z',
       }),
       driversService.create(ctxA, {
-        employeeId: 'CONC-DRV-2',
-        fullName: 'Concurrent Driver 2',
+        employeeId: 'CONC-LOCK-DRV-2',
+        fullName: 'Concurrent Lock Driver 2',
         licenceNumber: 'MH20-55667788',
         licenceExpiry: '2030-12-31T00:00:00Z',
       }),
